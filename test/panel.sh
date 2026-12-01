@@ -1282,11 +1282,14 @@ cat >"$T/ask.sh" <<'ASK'
 # "Chat about this", which Claude Code shows only under a free-text one. As in Claude Code, it
 # asks for bracketed paste, takes a paste on the free-text choice as text (line breaks and
 # all), Ctrl-U there takes the line before the cursor (or the break before it), and Enter on
-# it with nothing in it declines the whole question.
-out=$1 sel=1 n=6 typed="" free=1
+# it with nothing in it declines the whole question. With tabs, Left and Right go between two
+# tabs, each with its own free-text choice.
+out=$1 sel=1 n=6 typed="" free=1 tab=0 tabs=0
+TY=("" "")
 opts=("Yes" "No" "Maybe" "Later" "Type something." "Chat about this")
 [[ ${2:-} == nofree ]] && opts[4]="Not now" opts[5]="Never" free=0
 [[ ${2:-} == written ]] && typed="written before" # its free-text choice written in already
+[[ ${2:-} == tabs ]] && tabs=1
 stty -icanon -echo
 printf '\e[?2004h'
 show() {
@@ -1295,7 +1298,10 @@ show() {
 	# Claude Code's real layout: a rule, the header and question, choices 1-5, ANOTHER rule
 	# before the last choice, then the footer. (A rule inside the dialog broke the old view.)
 	echo; printf '─%.0s' {1..50}; echo
-	printf '←  \e[48;5;153m ☐ Cleanup \e[49m  ✔ Submit  →\n'; echo; echo " Bash command:   rm -rf build"; echo " Do you want to proceed?"; echo
+	if ((!tabs)); then printf '←  \e[48;5;153m ☐ Cleanup \e[49m  ✔ Submit  →\n'
+	elif ((tab)); then printf '←  ☐ One  \e[48;5;153m ☐ Two \e[49m  ✔ Submit  →\n'
+	else printf '←  \e[48;5;153m ☐ One \e[49m  ☐ Two  ✔ Submit  →\n'; fi
+	echo; echo " Bash command:   rm -rf build"; echo " Do you want to proceed?"; echo
 	for i in 1 2 3 4 5 6; do
 		((i == 6)) && { printf '─%.0s' {1..50}; echo; }
 		label=${opts[i-1]}
@@ -1322,6 +1328,7 @@ while :; do
 	case $k in
 	$'\e[A') ((sel > 1)) && ((sel--)) ;;
 	$'\e[B') ((sel < n)) && ((sel++)) ;;
+	$'\e[C' | $'\e[D') ((tabs)) && { TY[tab]=$typed; tab=$((!tab)); typed=${TY[tab]}; } ;;
 	"") ((free && sel == 5)) && [[ -z $typed ]] && { echo declined >"$out"; clear; echo "User declined to answer questions"; sleep 300; }; break ;;
 	$'\x7f' | $'\b') ((sel == 5)) && typed=${typed%?} ;;
 	$'\x15') ((sel == 5)) && if [[ $typed == *$'\n' ]]; then typed=${typed%$'\n'}; elif [[ $typed == *$'\n'* ]]; then typed=${typed%$'\n'*}$'\n'; else typed=""; fi ;;
@@ -1515,10 +1522,35 @@ tm respawn-pane -k -t work:asker "$T/bin/codex $T/ask.sh $T/ans9 written"
 wait_q 'QUESTION · asker' 30 >/dev/null
 tm send-keys -t work:qpanel Enter; wait_q 'ANSWERING asker' >/dev/null
 tm send-keys -t work:qpanel -l 'jjjj'
-check "written in before, it's still the free-text choice: j moves to it and [E]nter is offered" "wait_q '❯ 5. written before' 15 && wait_q '[E]nter' 15 && ! grep -qxE '[jk]' $T/ans9.keys"
+check "written in before, it's still the free-text choice: j moves to it and [E]dit is offered, not [E]nter" "wait_q '❯ 5. written before' 15 && wait_q '[E]dit' 15 && ! qhas '[E]nter' && ! grep -qxE '[jk]' $T/ans9.keys"
+tm send-keys -t work:qpanel -l 'x'
+check "a letter on it says [E]dit too" "wait_q '[E]dit your answer' 15 && ! grep -qx x $T/ans9.keys"
 tm send-keys -t work:qpanel E
-check "and E opens the box to write its answer in" "wait_q 'Esc closes' 15 && qhas 'ANSWER · asker' && ! grep -qxE 'E|e' $T/ans9.keys"
+check "and E opens the box with what its row says, to change it" "wait_q 'Esc closes' 15 && qhas 'ANSWER · asker' && qhas '║ written before' && ! grep -qxE 'E|e' $T/ans9.keys"
 tm send-keys -t work:qpanel Escape; wait_q 'closed; nothing was sent' 15 >/dev/null
+tm send-keys -t work:qpanel C-]; wait_q 'left the question' >/dev/null
+# A question of two tabs: each tab's answer written in the box, then back to the first. E there
+# opens the box with the first tab's answer, not the last one written, and not empty.
+tm respawn-pane -k -t work:asker "$T/bin/codex $T/ask.sh $T/ans7 tabs"
+wait_q 'QUESTION · asker' 30 >/dev/null
+wait_q '☐ One' 30 >/dev/null
+tm send-keys -t work:qpanel Enter; wait_q 'ANSWERING asker' >/dev/null
+tm send-keys -t work:qpanel -l 'jjjj'; wait_q '❯ 5. Type something.' 15 >/dev/null
+tm send-keys -t work:qpanel E; wait_q 'Esc closes' 15 >/dev/null
+tm send-keys -t work:qpanel -l 'first tab answer'; tm send-keys -t work:qpanel Enter
+check "written in on a tab, its row offers [E]dit, not [E]nter" "wait_q '❯ 5. first tab answer' 15 && wait_q '[E]dit' 15 && ! qhas '[E]nter'"
+tm send-keys -t work:qpanel Right
+check "on the next tab's empty free-text choice, [E]nter again" "wait_q '❯ 5. Type something.' 15 && wait_q '[E]nter' 15 && ! qhas '[E]dit'"
+tm send-keys -t work:qpanel E; wait_q 'Esc closes' 15 >/dev/null
+check "E on the empty one opens an empty box" "qhas 'ANSWER · asker' && ! qhas '║ first tab answer'"
+tm send-keys -t work:qpanel -l 'second tab answer'; tm send-keys -t work:qpanel Enter
+wait_q '❯ 5. second tab answer' 15 >/dev/null
+tm send-keys -t work:qpanel Left
+wait_q '❯ 5. first tab answer' 15 >/dev/null
+tm send-keys -t work:qpanel E
+check "back on the first tab, E opens the box with its own answer, not the last written" "wait_q 'Esc closes' 15 && qhas '║ first tab answer' && ! qhas '║ second tab answer'"
+tm send-keys -t work:qpanel -l ' changed'; tm send-keys -t work:qpanel Enter
+check "and Enter on the box replaces it with the change" "wait_q '❯ 5. first tab answer changed' 15 && grep -qxF -- \"paste:\$(printf %q 'first tab answer changed')\" $T/ans7.keys && [[ ! -e $T/ans7 ]]"
 tm send-keys -t work:qpanel C-]; wait_q 'left the question' >/dev/null
 # A dialog with no free-text choice: letters go to it as they always have.
 tm respawn-pane -k -t work:asker "$T/bin/codex $T/ask.sh $T/ans8 nofree"
