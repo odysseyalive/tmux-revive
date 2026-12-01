@@ -16,9 +16,12 @@ impl Ctx {
         let name = self.p.sel_name();
         let host = self.p.sel_host();
         let keys = if self.p.answering != 0 {
-            // On a free-text choice, [E]nter opens the box to write its answer in.
-            let kc = if self.p.qon != 0 {
+            // On a free-text choice, [E]nter opens the box to write its answer in; [E]dit, once it
+            // holds one (Enter there would pick it).
+            let kc = if self.p.qon != 0 && self.p.qempty != 0 {
                 self.kcs(&[b"E", b"nter", b"Esc", b" or", b"Ctrl-]", b" leaves"])
+            } else if self.p.qon != 0 {
+                self.kcs(&[b"E", b"dit", b"Esc", b" or", b"Ctrl-]", b" leaves"])
             } else {
                 self.kcs(&[b"Esc", b" or", b"Ctrl-]", b" leaves"])
             };

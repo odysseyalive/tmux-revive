@@ -210,7 +210,8 @@ in its pane, typed answers included, until it has its answer or you press
 anything you ticked, until you come back and submit it. On a free-form choice
 ("Type something"), **j** and **k** still move. Press **E** to write your answer
 in a box: **Enter** puts it in the choice without sending it, **Alt-Enter** starts
-a new line, and **Esc** closes the box. The box colours `/skill` commands,
+a new line, and **Esc** closes the box. On a choice you have already answered,
+**E** reopens your answer so you can change it. The box colours `/skill` commands,
 `@` names, backtick code and links as you write; only the plain text is sent.
 Then move on as usual. For a real chat with the agent, **O** takes you to its pane.
 

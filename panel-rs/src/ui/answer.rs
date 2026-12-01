@@ -4,7 +4,7 @@
 //!
 //! Enter on an asking pane freezes its target, (host, P_ID, P_RID) and its name, and starts one
 //! send worker for it, a thread that owns the question's state (QFREE, QFREEN, QFTXT, QON, QEMPTY,
-//! QHAS, QCUR, QASK, QLAST) and runs answer()'s whole loop: it reads the keys from the terminal
+//! QHAS, QCUR, QASK, QWROTE) and runs answer()'s whole loop: it reads the keys from the terminal
 //! itself, in order and with answer()'s own timeouts (the UI thread reads none meanwhile), turns
 //! them into tokens by answer()'s rules, sends them to the frozen pane, and looks at it every
 //! 40 ms for 12 looks after a send, else every 0.3 s. Every decision that turns on the screen
@@ -105,7 +105,7 @@ pub fn paste_ok(h: &[u8]) -> Option<Bytes> {
 // ------------------------------------------------------------------ the question's state
 
 /// What answer() keeps of the question while it runs: the last look (QL, QRAW, QSHOT), what
-/// question_free and q_fresh made of it, and what the panel last wrote in (QLAST)
+/// question_free and q_fresh made of it, and what the panel wrote in since it began (QWROTE)
 #[derive(Default, Clone, Debug)]
 pub struct Q {
     pub ql: Vec<Bytes>,
@@ -119,7 +119,7 @@ pub struct Q {
     pub qhas: bool,
     pub qcur: Bytes,
     pub qask: bool,
-    pub qlast: Bytes,
+    pub qwrote: Vec<Bytes>,
 }
 
 /// question_free -> QFREE, QFREEN, QON, QEMPTY, QHAS, QCUR, QFTXT: the question's free-text
@@ -235,8 +235,9 @@ fn digit(k: &[u8]) -> bool {
 
 /// free_answer NAME: E on a dialog with a free-text choice, or Enter on its empty row. The answer
 /// is written in a box over the panel (edit_box), then put in the choice's own box as a paste,
-/// newlines and all, and not sent. What the panel put there before is in the box again to
-/// change; anything else there is cleared first.
+/// newlines and all, and not sent. An answer already in it is in the box again to change: the
+/// one the panel wrote there (on any tab, since answering began), or else what its row says. On
+/// Enter, the choice is cleared first.
 pub fn free_answer(io: &mut dyn AnsIo, q: &mut Q, name: &[u8]) {
     io.q_fresh(q);
     if !(q.qask && q.qhas) {
@@ -244,13 +245,7 @@ pub fn free_answer(io: &mut dyn AnsIo, q: &mut Q, name: &[u8]) {
         io.draw(q);
         return;
     }
-    // Its row shows the answer's lines run together, or only the first of them.
-    let f: Bytes = q.qlast.iter().copied().filter(|&c| c != b'\n' && c != b'\t').collect();
-    let n = blen(&q.qftxt).min(20);
-    let mut t: Bytes = Vec::new();
-    if !q.qempty && n > 0 && !q.qlast.is_empty() && substr(&f, 0, Some(n)) == substr(&q.qftxt, 0, Some(n)) {
-        t = q.qlast.clone();
-    }
+    let mut t = prefill(q);
     let title = cat(&["ANSWER · ".as_bytes(), name]);
     match io.edit_box(&title, "Enter done · Alt-Enter new line · Esc closes".as_bytes(), &t) {
         None => {
@@ -302,9 +297,25 @@ pub fn free_answer(io: &mut dyn AnsIo, q: &mut Q, name: &[u8]) {
         io.draw(q);
         return;
     }
-    q.qlast = t;
+    q.qwrote.push(t);
     io.flash(b"written in; not sent yet");
     io.draw(q);
+}
+
+/// What free_answer's box opens with. Its row shows the answer's lines run together, or only the
+/// first of them; the newest written that starts the same way is the one there.
+pub fn prefill(q: &Q) -> Bytes {
+    let n = blen(&q.qftxt).min(20);
+    if q.qempty || n == 0 {
+        return Vec::new();
+    }
+    for w in q.qwrote.iter().rev() {
+        let f: Bytes = w.iter().copied().filter(|&c| c != b'\n' && c != b'\t').collect();
+        if substr(&f, 0, Some(n)) == substr(&q.qftxt, 0, Some(n)) {
+            return w.clone();
+        }
+    }
+    q.qftxt.clone()
 }
 
 /// answer()'s loop, from its first look: keys go to the question as if typed in its own console
@@ -395,7 +406,7 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
                     }
                 }
                 _ => {
-                    io.flash(b"[E]nter to type");
+                    io.flash(if q.qon && !q.qempty { b"[E]dit your answer".as_slice() } else { b"[E]nter to type" });
                     io.draw(q);
                     continue;
                 }
@@ -505,8 +516,8 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
 /// What the worker tells the UI, in order
 pub enum Ev {
     /// draw: the look to draw the question from (QL; the pane's coloured capture for qhi when
-    /// its screen has a tab bar), QON
-    Look { ql: Vec<Bytes>, screen_e: Option<Vec<Bytes>>, qon: bool },
+    /// its screen has a tab bar), QON, QEMPTY
+    Look { ql: Vec<Bytes>, screen_e: Option<Vec<Bytes>>, qon: bool, qempty: bool },
     /// flash TEXT ("" clears it)
     Flash(Bytes),
     /// free_answer's box: open it, and send its text back (None: closed)
@@ -828,7 +839,7 @@ impl AnsIo for Live {
         let tb = re("^[[:space:]]*←.*→[[:space:]]*$");
         let screen_e = (self.h.is_empty() && !self.pid.is_empty() && q.ql.iter().any(|l| tb.is_match(l)))
             .then(|| sh::mapfile(&sh::tm(&[b"capture-pane", b"-e", b"-p", b"-t", &self.pid]).out));
-        self.line.send(Ev::Look { ql: q.ql.clone(), screen_e, qon: q.qon });
+        self.line.send(Ev::Look { ql: q.ql.clone(), screen_e, qon: q.qon, qempty: q.qempty });
     }
     fn edit_box(&mut self, title: &[u8], hint: &[u8], text: &[u8]) -> Option<Bytes> {
         self.line.send(Ev::Box { title: title.to_vec(), hint: hint.to_vec(), text: text.to_vec() });
@@ -862,6 +873,7 @@ impl Ui {
         self.c.p.snap.arrays.insert("QL", Default::default());
         self.c.p.pb = 0;
         self.c.p.qon = 0;
+        self.c.p.qempty = 0;
         self.c.p.flash.clear();
         self.c.p.ans = Some(AnsPane { id: pid.clone(), host: h.clone(), name: name.clone() });
         self.ans_on = true;
@@ -926,7 +938,7 @@ impl Ui {
                 let e = events.lock().unwrap().pop_front();
                 let Some(e) = e else { break };
                 match e {
-                    Ev::Look { ql, screen_e, qon } => {
+                    Ev::Look { ql, screen_e, qon, qempty } => {
                         let to_map = |v: Vec<Bytes>| v.into_iter().enumerate().map(|(i, x)| (i as i64, x)).collect();
                         self.c.p.snap.arrays.insert("QL", to_map(ql));
                         if let Some(e) = screen_e {
@@ -934,6 +946,7 @@ impl Ui {
                             self.c.p.snap.arrays.insert("SCREEN_E", to_map(e));
                         }
                         self.c.p.qon = qon as i64;
+                        self.c.p.qempty = qempty as i64;
                         self.c.p.answering = 1;
                         self.draw_box_lines();
                         self.paint_now();
@@ -975,12 +988,13 @@ impl Ui {
             libc::close(ctl_r);
             libc::close(ctl_w);
         }
-        // ANSWERING=0 PEEK_EVERY=$REFRESH PREV=() ATOP=() QFREE=0 QFREEN="" QON=0 ... QLAST=""
+        // ANSWERING=0 PEEK_EVERY=$REFRESH PREV=() ATOP=() QFREE=0 QFREEN="" QON=0 ... QWROTE=()
         self.modal_on = false;
         self.ans_on = false;
         self.c.p.answering = 0;
         self.c.p.ans = None;
         self.c.p.qon = 0;
+        self.c.p.qempty = 0;
         self.c.p.atop.clear();
         self.c.p.snap.arrays.insert("QL", Default::default());
         self.prev.clear();
@@ -1153,6 +1167,43 @@ mod tests {
         }
     }
 
+    /// What free_answer's box opens with, as bash's free_answer has it: empty on an empty row;
+    /// on a written one the newest answer written since answering began that starts as its row
+    /// does (on another tab, or written before the last), or else the row's own text.
+    #[test]
+    fn prefill_as_bash() {
+        setup();
+        let stubs = r#"
+P_NAME=(asker) SEL=0
+q_fresh() { QASK=1 QHAS=1; }
+flash() { :; }
+draw() { :; }
+edit_box() { printf '%s' "$3"; return 1; }
+"#;
+        let f = format!("{}
+{}
+{}", bash_fn("free_answer"), stubs, "QEMPTY=$1 QFTXT=$2; shift 2; QWROTE=(\"$@\"); free_answer");
+        let w = |v: &[&str]| v.iter().map(|x| x.as_bytes().to_vec()).collect::<Vec<Bytes>>();
+        let cases: Vec<(bool, &str, Vec<Bytes>)> = vec![
+            (true, "Type something.", w(&["first tab answer"])),
+            (false, "first tab answer", w(&[])),
+            (false, "first tab answer", w(&["first tab answer", "second tab answer"])),
+            (false, "second tab answer", w(&["first tab answer", "second tab answer"])),
+            (false, "line one", w(&["line one\nline two"])),
+            (false, "line oneline two", w(&["line one\nline two"])),
+            (false, "an answer an answer an answer", w(&["an answer an answer an answer", "an answer an answer an answer changed"])),
+            (false, "typed in the pane", w(&["something else"])),
+            (false, "", w(&["x"])),
+        ];
+        for (e, ftxt, wrote) in cases {
+            let mut args: Vec<&[u8]> = vec![if e { b"1" } else { b"0" }, ftxt.as_bytes()];
+            args.extend(wrote.iter().map(|x| x.as_slice()));
+            let theirs = bash(&f, &args);
+            let q = Q { qempty: e, qftxt: ftxt.as_bytes().to_vec(), qwrote: wrote.clone(), ..Default::default() };
+            assert_eq!(String::from_utf8_lossy(&prefill(&q)), String::from_utf8_lossy(&theirs), "{} {:?} {:?}", e, ftxt, wrote);
+        }
+    }
+
     /// Keys as a pipe gives them to bash's read: all there at once, then the end of input
     struct Script(VecDeque<u8>);
     impl Keys for Script {
@@ -1254,7 +1305,7 @@ edit_box() { return 1; }
             prims(),
             bash_fn("lit_tokens"),
             bash_fn("free_answer").replace("FLASH=\"\"", "flash \"\""),
-            bash_fn("answer").replace("FLASH=\"\"; free_answer", "flash \"\"; free_answer").replace("QLAST=\"\" FLASH=\"\"", "QLAST=\"\""),
+            bash_fn("answer").replace("FLASH=\"\"; free_answer", "flash \"\"; free_answer").replace("QWROTE=() FLASH=\"\"", "QWROTE=()"),
             stubs,
             "printf '%b' \"$1\" | answer"
         );
@@ -1290,6 +1341,9 @@ edit_box() { return 1; }
             ("\\rx", "1000"),
             ("E", "1111"),
             ("e", "1000"),
+            // a letter on it: [E]nter while it's empty, [E]dit once it holds an answer
+            ("x", "1111"),
+            ("x", "1101"),
         ];
         for (keys, t) in cases {
             let tb = t.as_bytes();

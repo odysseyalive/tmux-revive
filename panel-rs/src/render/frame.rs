@@ -104,6 +104,7 @@ impl Ctx {
         p.atop = snap.list("ATOP");
         p.atop_bh = n("ATOP_BH", 3);
         p.qon = n("QON", 0);
+        p.qempty = n("QEMPTY", 0);
         p.mold = n("MOLD", 0);
         p.mwait = n("MWAIT", -1);
         p.msg_intro = v("MSG_INTRO").unwrap_or_else(|| b"0".to_vec());

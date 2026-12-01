@@ -2317,7 +2317,7 @@ xssh_sort() { # X_SSH and X_WHERE, as pairs, in order of host and then where
 
 # ------------------------------------------------------------------ sections
 SEL=0 SEL_ID="" PEEK=${REVIVE_PANEL_PEEK:-0} PEEK_SEL="" PEEK_ALL=${REVIVE_PANEL_PEEK:-0} ANSWERING=0 FLASH="" FLASH_T=0 TICK=0
-QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QFTXT="" QCUR="" QASK=0 QLAST="" # answering a free-text choice: see question_free
+QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QFTXT="" QCUR="" QASK=0 QWROTE=() # answering a free-text choice: see question_free
 # nav: this frame only moves the selection. Then the messages, links and saves (MSG, SIDE) are
 # kept from the last frame, unless MSG_OLD says they're due a look (new panes were gathered,
 # or they were hidden). TCOLS and TLINES: the terminal's size, asked again with the panes.
@@ -2882,8 +2882,10 @@ peek_rows() {
 draw_question() { # draw_question LINES
 	local id=${P_ID[SEL]:-} i keys name=${P_NAME[SEL]:-${P_LOC[SEL]:-}} ft=""
 	if ((ANSWERING)); then
-		# On a free-text choice, [E]nter opens the box to write its answer in.
-		if ((QON)); then kcs "E" "nter" "Esc" " or" "Ctrl-]" " leaves"
+		# On a free-text choice, [E]nter opens the box to write its answer in; [E]dit, once it
+		# holds one (Enter there would pick it).
+		if ((QON && QEMPTY)); then kcs "E" "nter" "Esc" " or" "Ctrl-]" " leaves"
+		elif ((QON)); then kcs "E" "dit" "Esc" " or" "Ctrl-]" " leaves"
 		else kcs "Esc" " or" "Ctrl-]" " leaves"; fi
 		keys="$B${BMAG}keys go to $name$R  $KC"
 	else
@@ -4231,16 +4233,24 @@ q_fresh() {
 # free_answer: E on a dialog with a free-text choice, or Enter on its empty row. The answer is
 # written in a box over the panel (edit_box), as long as it needs to be, then put in the
 # choice's own box as a paste, newlines and all, and not sent: the question shows it, and you
-# move on (Enter picks it, then the next tab or Submit). What the panel put there before is in
-# the box again to change; anything else there is cleared first.
+# move on (Enter picks it, then the next tab or Submit). An answer already in it is in the box
+# again to change: the one the panel wrote there (on any tab, since answering began), or else
+# what its row says. On Enter, the choice is cleared first.
 free_answer() {
-	local t="" n f name=${P_NAME[SEL]:-${P_LOC[SEL]:-}}
+	local t="" n f i name=${P_NAME[SEL]:-${P_LOC[SEL]:-}}
 	q_fresh
 	((QASK && QHAS)) || { flash "no Type something here"; draw; return; }
-	# Its row shows the answer's lines run together, or only the first of them.
-	f=${QLAST//[$'\n\t']/} n=${#QFTXT}
+	# Its row shows the answer's lines run together, or only the first of them. The newest
+	# written that starts the same way is the one there.
+	n=${#QFTXT}
 	((n > 20)) && n=20
-	((!QEMPTY && n)) && [[ -n $QLAST && ${f:0:n} == "${QFTXT:0:n}" ]] && t=$QLAST
+	if ((!QEMPTY && n)); then
+		t=$QFTXT
+		for ((i = ${#QWROTE[@]} - 1; i >= 0; i--)); do
+			f=${QWROTE[i]//[$'\n\t']/}
+			[[ ${f:0:n} == "${QFTXT:0:n}" ]] && { t=${QWROTE[i]}; break; }
+		done
+	fi
 	if ! EBC=m edit_box "ANSWER · $name" "Enter done · Alt-Enter new line · Esc closes" "$t"; then
 		PREV=(); flash "closed; nothing was sent"; draw; return
 	fi
@@ -4261,7 +4271,7 @@ free_answer() {
 	done
 	((QASK && QON && QEMPTY)) || { flash "couldn't get into Type something; nothing more was sent"; draw; return; }
 	paste_answer "$t" || { draw; return; }
-	QLAST=$t
+	QWROTE+=("$t")
 	flash "written in; not sent yet"
 	draw
 }
@@ -4280,7 +4290,7 @@ answer() {
 	[[ -n $h ]] && id=${P_RID[SEL]:-}
 	[[ $id =~ ^%[0-9]+$ ]] || return 0
 	ANSWERING=1 PEEK_EVERY=0 PREV=() ATOP=() QL=() QRAW=() QSHOT="" PB=0 # the dialog, at the bottom
-	QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QLAST="" FLASH="" # the bar shows only this question's flash
+	QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QWROTE=() FLASH="" # the bar shows only this question's flash
 	trap 'INTR=1' INT
 	while :; do
 		# Keys already waiting behind the ones just sent go first, so they reach the agent together
@@ -4336,7 +4346,7 @@ answer() {
 			[eE]) FLASH=""; free_answer; continue ;;
 			[0-9]) ((QON)) || lit_tokens "$k" ;;
 			' ') ((QON)) || TOKS=(Space) ;; # it may tick a choice; on the box it would be typed
-			*) flash "[E]nter to type"; draw; continue ;;
+			*) if ((QON && !QEMPTY)); then flash "[E]dit your answer"; else flash "[E]nter to type"; fi; draw; continue ;;
 			esac
 		else case $k in
 		$'\x1d') break ;;                    # Ctrl-]
@@ -4394,7 +4404,7 @@ answer() {
 		[[ -n $h ]] && peek_drop "$h" "$id"
 		sent=1 poll=12
 	done
-	ANSWERING=0 PEEK_EVERY=$REFRESH PREV=() ATOP=() QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QLAST=""
+	ANSWERING=0 PEEK_EVERY=$REFRESH PREV=() ATOP=() QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QWROTE=()
 	trap 'exit 0' INT
 	case $why in
 	left) flash "left the question; nothing more was sent" ;;
