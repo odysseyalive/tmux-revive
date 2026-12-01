@@ -187,8 +187,8 @@ SSH
 	# under a kitty, one not) and one to zeta.example, out of order.
 	{
 		printf '#!/bin/bash\nif [[ $* != *uid=* ]]; then exec %q "$@"; fi\n' "$(command -v ps)"
-		printf '%q "$@" | awk '"'"'$6 !~ /(^|\\/)ssh$/'"'"'\n' "$(command -v ps)"
-		printf 'printf "%%s\\n" " 999993 1 %s 0 0.0 ssh me@zeta.example" " 999990 1 %s 0 0.0 kitty" " 999991 999990 %s 0 0.0 ssh alpha.example" " 999992 1 %s 0 0.0 ssh alpha.example"\n' "$UID" "$UID" "$UID" "$UID"
+		printf '%q "$@" | awk '"'"'$7 !~ /(^|\\/)ssh$/'"'"'\n' "$(command -v ps)"
+		printf 'printf "%%s\\n" " 999993 1 %s 0 0.0 S ssh me@zeta.example" " 999990 1 %s 0 0.0 S kitty" " 999991 999990 %s 0 0.0 S ssh alpha.example" " 999992 1 %s 0 0.0 S ssh alpha.example"\n' "$UID" "$UID" "$UID" "$UID"
 	} >"$d/fakeps/ps"
 	chmod +x "$d/fakeps/ps"
 }

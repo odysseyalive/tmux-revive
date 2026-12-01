@@ -1738,7 +1738,7 @@ kill $o1 $o2 $o3 $o4 2>/dev/null; wait $o1 $o2 $o3 $o4 2>/dev/null
 mkdir -p "$T/fakeps"
 {
 	printf '#!/bin/bash\n%q "$@"; st=$?\n' "$(command -v ps)"
-	printf '[[ $* == *uid=* ]] && printf "%%s\\n" " 999990 1 %s 0 0.0 kitty" " 999991 999990 %s 0 0.0 ssh evil.example" " 999992 1 %s 0 0.0 ssh mine.example"\n' $((UID + 4242)) $((UID + 4242)) "$UID"
+	printf '[[ $* == *uid=* ]] && printf "%%s\\n" " 999990 1 %s 0 0.0 S kitty" " 999991 999990 %s 0 0.0 S ssh evil.example" " 999992 1 %s 0 0.0 S ssh mine.example"\n' $((UID + 4242)) $((UID + 4242)) "$UID"
 	printf 'exit $st\n'
 } >"$T/fakeps/ps"
 chmod +x "$T/fakeps/ps"

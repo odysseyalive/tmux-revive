@@ -1,5 +1,5 @@
 //! The process table gather reads (scripts/panel.sh gather: `ps -ww -eo
-//! pid=,ppid=,uid=,rss=,pcpu=,args=`), and what it reads of each process from /proc
+//! pid=,ppid=,uid=,rss=,pcpu=,stat=,args=`), and what it reads of each process from /proc
 //! (tree_ticks, shell_job's tpgid, proc_cwd, proc_start).
 //!
 //! On Linux it comes from /proc directly, each row as ps would print it (args from cmdline,
@@ -10,7 +10,7 @@
 use super::sh::{self, Bytes};
 use std::collections::HashMap;
 
-/// One row as `read -r pid ppid uid rss pcpu args` takes it from ps's line: each a string.
+/// One row as `read -r pid ppid uid rss pcpu stat args` takes it from ps's line: each a string.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Row {
     pub pid: Bytes,
@@ -18,10 +18,12 @@ pub struct Row {
     pub uid: Bytes,
     pub rss: Bytes,
     pub pcpu: Bytes,
+    /// ps's STAT; from /proc, only its first letter (the state), all gather reads of it
+    pub stat: Bytes,
     pub args: Bytes,
 }
 
-/// gather's PCHILD PARGS PRSS PCPU PPAR PUID, keyed as bash keys them (the strings ps gave)
+/// gather's PCHILD PARGS PRSS PCPU PPAR PUID PSTAT, keyed as bash keys them (the strings ps gave)
 #[derive(Default, Clone)]
 pub struct Table {
     /// PCHILD[ppid]: its children's pids, in the order ps listed them
@@ -31,6 +33,7 @@ pub struct Table {
     pub pcpu: HashMap<Bytes, Bytes>,
     pub par: HashMap<Bytes, Bytes>,
     pub uid: HashMap<Bytes, Bytes>,
+    pub stat: HashMap<Bytes, Bytes>,
 }
 
 impl Table {
@@ -47,6 +50,7 @@ impl Table {
             t.pcpu.insert(r.pid.clone(), r.pcpu.clone());
             t.par.insert(r.pid.clone(), r.ppid.clone());
             t.uid.insert(r.pid.clone(), r.uid.clone());
+            t.stat.insert(r.pid.clone(), r.stat.clone());
         }
         t
     }
@@ -58,12 +62,16 @@ impl Table {
     pub fn children(&self, p: &[u8]) -> &[Bytes] {
         self.child.get(p).map(|v| v.as_slice()).unwrap_or(&[])
     }
+    /// `[[ ${PSTAT[$p]:-} == T* ]]`: stopped (Ctrl-Z)
+    pub fn stopped(&self, p: &[u8]) -> bool {
+        self.stat.get(p).is_some_and(|s| s.first() == Some(&b'T'))
+    }
 }
 
-/// ps's line read as bash reads it: `read -r pid ppid uid rss pcpu args` (default IFS)
+/// ps's line read as bash reads it: `read -r pid ppid uid rss pcpu stat args` (default IFS)
 pub fn read_row(line: &[u8]) -> Row {
-    let f = sh::read_ws(line, 6, b" \t\n");
-    Row { pid: f[0].clone(), ppid: f[1].clone(), uid: f[2].clone(), rss: f[3].clone(), pcpu: f[4].clone(), args: f[5].clone() }
+    let f = sh::read_ws(line, 7, b" \t\n");
+    Row { pid: f[0].clone(), ppid: f[1].clone(), uid: f[2].clone(), rss: f[3].clone(), pcpu: f[4].clone(), stat: f[5].clone(), args: f[6].clone() }
 }
 
 /// Which backend: ps when REVIVE_PANEL_PROCS=ps or there is no /proc
@@ -80,9 +88,9 @@ pub fn rows() -> Vec<Row> {
     }
 }
 
-/// `all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,args= 2>/dev/null)`, then `<<<"$all"`
+/// `all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,stat=,args= 2>/dev/null)`, then `<<<"$all"`
 pub fn ps_rows() -> Vec<Row> {
-    let o = sh::run(&[b"ps", b"-ww", b"-eo", b"pid=,ppid=,uid=,rss=,pcpu=,args="]);
+    let o = sh::run(&[b"ps", b"-ww", b"-eo", b"pid=,ppid=,uid=,rss=,pcpu=,stat=,args="]);
     let all = sh::cmdsub(&o.out);
     sh::here(&all).iter().map(|l| read_row(l)).collect()
 }
@@ -194,9 +202,9 @@ pub fn proc_row(pid: &[u8], up: f64, hz: i64) -> Option<Row> {
     let pc = if secs > 0 { ticks * 1000 / hz as u64 / secs } else { 0 };
     let pcpu = if pc > 999 { format!("{}", pc / 10) } else { format!("{}.{}", pc / 10, pc % 10) };
     // As read takes ps's line: args with the blanks at its ends gone
-    let line = sh::path(&[b"0 0 0 0 0 ", &args]);
+    let line = sh::path(&[b"0 0 0 0 0 S ", &args]);
     let args = read_row(&line).args;
-    Some(Row { pid: pid.to_vec(), ppid, uid, rss, pcpu: pcpu.into_bytes(), args })
+    Some(Row { pid: pid.to_vec(), ppid, uid, rss, pcpu: pcpu.into_bytes(), stat: state.to_vec(), args })
 }
 
 /// Every process in /proc, in pid order as ps lists them
@@ -323,7 +331,9 @@ mod tests {
             }
             both += 1;
             // memory moves: proc_rss_is_ps_rss
-            if !(x.ppid == r.ppid && x.uid == r.uid && x.args == r.args) {
+            // and stopped or not, as STAT's first letter says
+            let stopped = |s: &Bytes| s.first() == Some(&b'T');
+            if !(x.ppid == r.ppid && x.uid == r.uid && x.args == r.args && stopped(&x.stat) == stopped(&r.stat)) {
                 bad.push(format!("{:?}\n  proc {:?}\n  ps   {:?}", String::from_utf8_lossy(&r.pid), x, r));
             }
         }

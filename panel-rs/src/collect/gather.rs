@@ -171,7 +171,7 @@ impl G {
     /// gather: every pane, its state, CPU, memory and folder, then the agents' (agents_look),
     /// the ssh sessions outside tmux, the linked computers' rows and how long each has waited
     pub fn gather(&mut self) {
-        // all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,args=); while read -r pid ppid uid rss pcpu args
+        // all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,stat=,args=); while read -r pid ppid uid rss pcpu stat args
         self.t = procs::Table::from_rows(&procs::rows());
         self.inpane.clear();
         // now=${EPOCHREALTIME:-$SECONDS}
@@ -196,20 +196,30 @@ impl G {
             }
             let ppid0 = f[2].clone();
             let (loc, cmd, path, name) = (crate::compat::clean(&f[1]), crate::compat::clean(&f[3]), crate::compat::clean(&f[4]), crate::compat::clean(&f[5]));
-            // The pane's process tree, breadth-first, and the first agent in it.
+            // The pane's process tree, breadth-first, and the first agent in it. One stopped (Ctrl-Z,
+            // its record frozen at whatever it said then) is passed over for one that isn't; with
+            // only stopped ones, the first of them.
             let mut tree: Vec<Bytes> = Vec::new();
             let mut q: std::collections::VecDeque<Bytes> = std::collections::VecDeque::from([ppid0.clone()]);
             let (mut kind, mut apid): (&[u8], Bytes) = (b"", Vec::new());
+            let (mut skind, mut spid): (&[u8], Bytes) = (b"", Vec::new());
             while let Some(p) = q.pop_front() {
                 tree.push(p.clone());
                 self.inpane.insert(p.clone());
                 if kind.is_empty() {
-                    kind = agent_kind(self.t.args_of(&p));
-                    if !kind.is_empty() {
-                        apid = p.clone();
+                    let k = agent_kind(self.t.args_of(&p));
+                    if !k.is_empty() && self.t.stopped(&p) {
+                        if skind.is_empty() {
+                            (skind, spid) = (k, p.clone());
+                        }
+                    } else if !k.is_empty() {
+                        (kind, apid) = (k, p.clone());
                     }
                 }
                 q.extend(self.t.children(&p).iter().cloned());
+            }
+            if kind.is_empty() && !skind.is_empty() {
+                (kind, apid) = (skind, spid);
             }
             let mut mem: i64 = 0;
             for p in &tree {

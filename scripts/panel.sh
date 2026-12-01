@@ -1808,15 +1808,15 @@ agents_look() {
 	JQ_ST=() JQ_SID=() JQ_SU=() JQ_SA=()
 }
 gather() {
-	local pid ppid rss pcpu args id loc ppid0 cmd path name kind apid st q p tree cpu mem now dt t ssh ctx k all panes
-	local -A tnow=()
+	local pid ppid rss pcpu stat args id loc ppid0 cmd path name kind apid skind spid st q p tree cpu mem now dt t ssh ctx k all panes
+	local -A tnow=() PSTAT=()
 	PCHILD=() PARGS=() PRSS=() PCPU=() PPAR=() PUID=() INPANE=()
 	# Read from a string, not straight from ps: read takes a pipe a byte at a time, and every
 	# process's whole command line is in there.
-	all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,args= 2>/dev/null) # -ww: never cut to $COLUMNS
-	while read -r pid ppid uid rss pcpu args; do
+	all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,stat=,args= 2>/dev/null) # -ww: never cut to $COLUMNS
+	while read -r pid ppid uid rss pcpu stat args; do
 		[[ -n $pid ]] || continue
-		PCHILD[$ppid]+="$pid " PARGS[$pid]=$args PRSS[$pid]=$rss PCPU[$pid]=$pcpu PPAR[$pid]=$ppid PUID[$pid]=$uid
+		PCHILD[$ppid]+="$pid " PARGS[$pid]=$args PRSS[$pid]=$rss PCPU[$pid]=$pcpu PPAR[$pid]=$ppid PUID[$pid]=$uid PSTAT[$pid]=$stat
 	done <<<"$all"
 	now=${EPOCHREALTIME:-$SECONDS}
 	((++GATHER_N)) # a look of its own: what was read for the last one is read again
@@ -1828,15 +1828,25 @@ gather() {
 	while IFS=$'\t' read -r id loc ppid0 cmd path name; do
 		[[ -n $id ]] || continue
 		clean loc cmd path name
-		# The pane's process tree, breadth-first, and the first agent in it.
-		tree=() q=("$ppid0") kind="" apid=""
+		# The pane's process tree, breadth-first, and the first agent in it. One stopped (Ctrl-Z,
+		# its record frozen at whatever it said then) is passed over for one that isn't; with
+		# only stopped ones, the first of them.
+		tree=() q=("$ppid0") kind="" apid="" skind="" spid=""
 		while ((${#q[@]})); do
 			p=${q[0]} q=("${q[@]:1}")
 			tree+=("$p") INPANE[$p]=1
-			if [[ -z $kind ]]; then agent_kind "${PARGS[$p]:-}"; kind=$AKIND; [[ -n $kind ]] && apid=$p; fi
+			if [[ -z $kind ]]; then
+				agent_kind "${PARGS[$p]:-}"
+				if [[ -n $AKIND && ${PSTAT[$p]:-} == T* ]]; then
+					[[ -n $skind ]] || skind=$AKIND spid=$p
+				elif [[ -n $AKIND ]]; then
+					kind=$AKIND apid=$p
+				fi
+			fi
 			# shellcheck disable=SC2206
 			[[ -n ${PCHILD[$p]:-} ]] && q+=(${PCHILD[$p]})
 		done
+		[[ -z $kind && -n $skind ]] && kind=$skind apid=$spid
 		mem=0
 		for p in "${tree[@]}"; do mem=$((mem + ${PRSS[$p]:-0})); done
 		# CPU now, not the lifetime average ps reports: ticks used since the last frame.
