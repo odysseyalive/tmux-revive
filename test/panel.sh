@@ -942,6 +942,28 @@ out=$(cframe 160)
 check "once it goes on after the limit: as before, WAITING ON YOU" "grep -q 'claude *◆ WAITING ON YOU *cll' <<<\"\$out\" && ! grep -q 'claude *◷ \|claude *◆ READY' <<<\"\$out\""
 tm kill-window -t work:cll
 rm -f "$H/.claude.json" "$H/.claude/sessions/$llpid.json"
+# A pane whose shell holds two Claude Codes: one stopped with Ctrl-Z first, its record frozen
+# at busy, and one running after it, idle. The row is the running one's. The shell runs a
+# script, so its own command line doesn't name claude.
+mkdir -p "$T/clz"
+printf '%q -c "sleep 300; :" & sleep 0.5; kill -STOP $!\n%q -c "sleep 300; :" & wait $!; sleep 300\n' "$T/bin/claude" "$T/bin/claude" >"$T/two-claudes.sh"
+tm new-window -d -t work -n clz -c "$T/clz" "env HOME=$H bash $T/two-claudes.sh"
+zpid=$(tm display -p -t work:clz '#{pane_pid}') zs="" zl=""
+for _ in $(seq 1 40); do
+	read -r zs zl < <(pgrep -P "$zpid" -f "$T/bin/claude" | sort -n | tr '\n' ' ')
+	[[ -n $zl && $(ps -o stat= -p "$zs") == T* ]] && break
+	sleep 0.1
+done
+printf '{"pid":%s,"sessionId":"s-z1","status":"busy"}\n' "$zs" >"$H/.claude/sessions/$zs.json"
+printf '{"pid":%s,"sessionId":"s-z2","status":"idle","statusUpdatedAt":%s000}\n' "$zl" "$(date +%s)" >"$H/.claude/sessions/$zl.json"
+out=$(cframe 160)
+check "a pane with a stopped agent first and a running one after it shows the running one's state" "grep -q 'claude *◆ WAITING ON YOU *clz' <<<\"\$out\" && ! grep -q 'WORKING *clz' <<<\"\$out\""
+pkill -P "$zl"; kill "$zl"; sleep 0.3
+out=$(cframe 160)
+check "with only the stopped one left, the row is its" "grep -q 'claude *. WORKING *clz' <<<\"\$out\""
+pkill -KILL -P "$zs"; kill -KILL "$zs"
+tm kill-window -t work:clz
+rm -f "$H/.claude/sessions/$zs.json" "$H/.claude/sessions/$zl.json"
 tm kill-window -t work:cl;tm kill-window -t work:cx; tm kill-window -t work:cl2
 
 echo "access"
