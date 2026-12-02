@@ -15,25 +15,33 @@ impl Ctx {
         let id = self.p.sel_id();
         let name = self.p.sel_name();
         let host = self.p.sel_host();
+        // Focused, or answering, its title says so; its band stays magenta, the asking colour.
+        let ft: &[u8] = if self.p.wf == 1 { "▸ ".as_bytes() } else { b"" };
+        let title = cat(&[ft, "QUESTION · ".as_bytes(), &name]);
         let keys = if self.p.answering != 0 {
-            // On a free-text choice, [E]nter opens the box to write its answer in; [E]dit, once it
-            // holds one (Enter there would pick it).
-            let kc = if self.p.qon != 0 && self.p.qempty != 0 {
-                self.kcs(&[b"E", b"nter", b"Esc", b" or", b"Ctrl-]", b" leaves"])
+            // [Enter] picks the choice the cursor is on, but on an empty free-text choice it opens
+            // the box to type the answer in (Claude Code would take it as declining). On the
+            // free-text choice, empty or not, [E]dit opens that box too.
+            let ek = if self.p.qon != 0 && self.p.qempty != 0 {
+                self.kcs(&[b"Enter", b" type", b"E", b"dit"])
             } else if self.p.qon != 0 {
-                self.kcs(&[b"E", b"dit", b"Esc", b" or", b"Ctrl-]", b" leaves"])
+                self.kcs(&[b"Enter", b" select", b"E", b"dit"])
             } else {
-                self.kcs(&[b"Esc", b" or", b"Ctrl-]", b" leaves"])
+                self.kcs(&[b"Enter", b" select"])
             };
-            cat(&[B, BMAG, b"keys go to ", &name, R, b"  ", &kc])
+            let kc = self.kcs(&[b"Esc", b" or", b"Ctrl-]", b" leaves"]);
+            // Short of room, "keys go to" goes first (the title names the pane), then how to
+            // leave (the key bar says it too).
+            let a = self.vlen(&self.tab(&title, Some(b"5")));
+            let fits = [cat(&[B, BMAG, b"keys go to ", &name, R, b"  ", &ek, b"  ", &kc]), cat(&[&ek, b"  ", &kc])];
+            fits.into_iter().find(|k| self.vlen(k) <= self.w - 8 - a).unwrap_or(ek)
         } else if !host.is_empty() {
             self.kcs(&[b"Enter", b" answer"])
         } else {
             self.kcs(&[b"Enter", b" answer", b"O", b" open the chat"])
         };
-        let ft: &[u8] = if self.p.wf == 1 { "▸ ".as_bytes() } else { b"" };
         let (wb, wk) = (self.p.wb[1].clone(), self.p.wk[1].clone());
-        self.sectk(&cat(&[ft, "QUESTION · ".as_bytes(), &name]), &keys, Some(b"5"), Some(&wb), Some(&wk));
+        self.sectk(&title, &keys, Some(b"5"), Some(&wb), Some(&wk));
         if self.p.answering != 0 {
             self.p.l = self.p.list("QL"); // answer() has just read it
         } else if !host.is_empty() {

@@ -2890,20 +2890,29 @@ peek_rows() {
 # bottom of its screen, bright, from the top of the box down. Enter answers it from here (keys
 # go to the pane until Ctrl-]); a chat with the agent is O, in the pane itself.
 draw_question() { # draw_question LINES
-	local id=${P_ID[SEL]:-} i keys name=${P_NAME[SEL]:-${P_LOC[SEL]:-}} ft=""
+	local id=${P_ID[SEL]:-} i keys ek name=${P_NAME[SEL]:-${P_LOC[SEL]:-}} ft=""
+	# Focused, or answering, its title says so; its band stays magenta, the asking colour.
+	((WF == 1)) && ft="▸ "
 	if ((ANSWERING)); then
-		# On a free-text choice, [E]nter opens the box to write its answer in; [E]dit, once it
-		# holds one (Enter there would pick it).
-		if ((QON && QEMPTY)); then kcs "E" "nter" "Esc" " or" "Ctrl-]" " leaves"
-		elif ((QON)); then kcs "E" "dit" "Esc" " or" "Ctrl-]" " leaves"
-		else kcs "Esc" " or" "Ctrl-]" " leaves"; fi
-		keys="$B${BMAG}keys go to $name$R  $KC"
+		# [Enter] picks the choice the cursor is on, but on an empty free-text choice it opens the
+		# box to type the answer in (Claude Code would take it as declining). On the free-text
+		# choice, empty or not, [E]dit opens that box too.
+		if ((QON && QEMPTY)); then kcs Enter " type" E dit
+		elif ((QON)); then kcs Enter " select" E dit
+		else kcs Enter " select"; fi
+		ek=$KC
+		kcs Esc " or" "Ctrl-]" " leaves"
+		# Short of room, "keys go to" goes first (the title names the pane), then how to leave
+		# (the key bar says it too).
+		tab "${ft}QUESTION · $name" 5
+		vlen "$TAB"; i=$VLEN
+		for keys in "$B${BMAG}keys go to $name$R  $ek  $KC" "$ek  $KC" "$ek"; do
+			vlen "$keys"; ((VLEN <= W - 8 - i)) && break
+		done
 	else
 		if [[ -n ${P_HOST[SEL]:-} ]]; then kcs Enter " answer"; else kcs Enter " answer" O " open the chat"; fi
 		keys=$KC
 	fi
-	# Focused, or answering, its title says so; its band stays magenta, the asking colour.
-	((WF == 1)) && ft="▸ "
 	sectk "${ft}QUESTION · $name" "$keys" 5 "${WB[1]}" "${WK[1]}"
 	if ((ANSWERING)); then
 		L=("${QL[@]}") # answer() has just read it
@@ -3412,7 +3421,7 @@ draw() {
 	if ((ANSWERING)); then
 		k="$e[45m$B$BWHT ANSWERING ${P_NAME[SEL]:-${P_LOC[SEL]:-}} $R  $BMAG keys go to its question ·$R "
 		k+="$B${BYEL}Esc$R$BMAG or $B${BYEL}Ctrl-]$R$BMAG leaves$R"
-		# A key the panel kept from the question (a letter before [E]nter) says why.
+		# A key the panel kept from the question (a letter before [E]dit) says why.
 		[[ -n $FLASH ]] && ((${SNAP_SECS:-$SECONDS} - FLASH_T < 5)) && k="$BGBLU$B$BWHT $FLASH $R  $k"
 	fi
 	rep ═ $((W - 2))
@@ -4207,12 +4216,15 @@ question_free() {
 	[[ -n $QFREEN && $cur == "$QFREEN" ]] && QON=1
 	[[ -n $ph && $ph == "$QFREEN" ]] && QEMPTY=1
 	[[ -n $QFREEN && $nums == *" $QFREEN "* ]] && QHAS=1
-	# QFTXT: what its row says (an answer in it, or the label).
+	# QFTXT: what its row says (an answer in it, or the label), less the ✔ Claude Code puts
+	# after an answer picked on a tab, which isn't part of it.
 	QFTXT=""
 	((QHAS)) || return 0
 	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
 		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?(.*[^[:space:]])[[:space:]]*$ && ${BASH_REMATCH[2]} == "$QFREEN" ]] && { QFTXT=${BASH_REMATCH[4]}; break; }
 	done
+	[[ $QFTXT =~ ^(.*[^[:space:]])[[:space:]]+✔$ ]] && QFTXT=${BASH_REMATCH[1]}
+	return 0
 }
 # q_fresh -> QL... as question_look and question_free, and QASK: the question as it is now,
 # looked at until it holds still (the keys just sent have landed), before keys that can't be
@@ -4283,6 +4295,10 @@ free_answer() {
 	paste_answer "$t" || { draw; return; }
 	QWROTE+=("$t")
 	flash "written in; not sent yet"
+	# The last look was of the row emptied, before the answer landed: looked at again, so
+	# its row (and [E]dit) show the answer, not "Type something". answer() draws afresh from
+	# its next look too, as the row may look just as it did before E.
+	q_fresh
 	draw
 }
 
@@ -4353,10 +4369,14 @@ answer() {
 			case $k in
 			j) TOKS=(Down) ;;
 			k) TOKS=(Up) ;;
-			[eE]) FLASH=""; free_answer; continue ;;
+			[eE]) FLASH=""; free_answer; shot="" poll=12; continue ;; # see free_answer's end
 			[0-9]) ((QON)) || lit_tokens "$k" ;;
 			' ') ((QON)) || TOKS=(Space) ;; # it may tick a choice; on the box it would be typed
-			*) if ((QON && !QEMPTY)); then flash "[E]dit your answer"; else flash "[E]nter to type"; fi; draw; continue ;;
+			*)
+				if ((QHAS && !QEMPTY)); then flash "[E]dit your answer"
+				elif ((QON)); then flash "[Enter] or [E]dit to type"
+				else flash "[E]dit to type"; fi
+				draw; continue ;;
 			esac
 		else case $k in
 		$'\x1d') break ;;                    # Ctrl-]
@@ -4368,7 +4388,7 @@ answer() {
 			if ((QFREE)); then
 				q_fresh
 				((QASK)) || { flash "can't see the question just now; Enter not sent"; draw; continue; }
-				((QON && QEMPTY)) && { FLASH=""; free_answer; continue; }
+				((QON && QEMPTY)) && { FLASH=""; free_answer; shot="" poll=12; continue; }
 			fi
 			TOKS=(Enter) ;;
 		$'\t') TOKS=(Tab) ;;

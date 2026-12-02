@@ -166,7 +166,8 @@ pub fn question_free(q: &mut Q) {
     q.qempty = !ph.is_empty() && ph == q.qfreen;
     q.qhas = !q.qfreen.is_empty() && sh::contains(&nums, &cat(&[b" ", &q.qfreen, b" "]));
     q.qcur = cur;
-    // QFTXT: what its row says (an answer in it, or the label).
+    // QFTXT: what its row says (an answer in it, or the label), less the ✔ Claude Code puts
+    // after an answer picked on a tab, which isn't part of it.
     q.qftxt.clear();
     if !q.qhas {
         return;
@@ -179,6 +180,9 @@ pub fn question_free(q: &mut Q) {
                 break;
             }
         }
+    }
+    if let Some(g) = re("^(.*[^[:space:]])[[:space:]]+✔$").matches(&q.qftxt) {
+        q.qftxt = g[1].clone();
     }
 }
 
@@ -299,6 +303,10 @@ pub fn free_answer(io: &mut dyn AnsIo, q: &mut Q, name: &[u8]) {
     }
     q.qwrote.push(t);
     io.flash(b"written in; not sent yet");
+    // The last look was of the row emptied, before the answer landed: looked at again, so its
+    // row (and [E]dit) show the answer, not "Type something". answer_loop draws afresh from its
+    // next look too, as the row may look just as it did before E.
+    io.q_fresh(q);
     io.draw(q);
 }
 
@@ -393,6 +401,8 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
                 b"e" | b"E" => {
                     io.flash(b"");
                     free_answer(io, q, name);
+                    shot.clear(); // see free_answer's end
+                    poll = 12;
                     continue;
                 }
                 _ if digit(&key) => {
@@ -406,7 +416,13 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
                     }
                 }
                 _ => {
-                    io.flash(if q.qon && !q.qempty { b"[E]dit your answer".as_slice() } else { b"[E]nter to type" });
+                    io.flash(if q.qhas && !q.qempty {
+                        b"[E]dit your answer".as_slice()
+                    } else if q.qon {
+                        b"[Enter] or [E]dit to type"
+                    } else {
+                        b"[E]dit to type"
+                    });
                     io.draw(q);
                     continue;
                 }
@@ -428,6 +444,8 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
                         if q.qon && q.qempty {
                             io.flash(b"");
                             free_answer(io, q, name);
+                            shot.clear();
+                            poll = 12;
                             continue;
                         }
                     }
@@ -1126,6 +1144,11 @@ mod tests {
         ask5[9] = " ❯ 5. Type something.".into();
         let mut ask5w = ask5.clone();
         ask5w[9] = " ❯ 5. >my custom answér".into();
+        // back on a tab whose written-in answer was picked: Claude Code's ✔ after it
+        let mut ask5p = ask.clone();
+        ask5p[9] = "   5. alpha ✔".into();
+        let mut ask5p2 = ask5.clone();
+        ask5p2[9] = " ❯ 5. two words  ✔".into();
         let nofree = vec![" Do you want to proceed?", " ❯ 1. Yes", "   2. No", "   5. Not now", "   6. Never"].into_iter().map(String::from).collect::<Vec<_>>();
         let boxed = vec!["│ ❯ 1. Yes │", "│   2. Type something │"].into_iter().map(String::from).collect::<Vec<_>>();
         let empty: Vec<String> = Vec::new();
@@ -1136,6 +1159,7 @@ mod tests {
             vec![&tab1_off],
             vec![&tab1, &tab2, &tab3, &tab1],
             vec![&ask, &ask5, &ask5w, &nofree],
+            vec![&ask5p, &ask5p2],
             vec![&nofree],
             vec![&boxed],
             vec![&empty],
@@ -1240,6 +1264,7 @@ edit_box() { printf '%s' "$3"; return 1; }
         qon: bool,
         qempty: bool,
         qask: bool,
+        boxed: Option<Bytes>, // what edit_box gives back (None: closed)
     }
     impl AnsIo for Fake {
         fn look(&mut self, q: &mut Q) {
@@ -1247,6 +1272,7 @@ edit_box() { printf '%s' "$3"; return 1; }
         }
         fn question_free(&mut self, q: &mut Q) {
             q.qfree = self.qfree;
+            q.qhas = self.qfree;
             q.qon = self.qon;
             q.qempty = self.qempty;
         }
@@ -1255,7 +1281,7 @@ edit_box() { printf '%s' "$3"; return 1; }
         }
         fn q_fresh(&mut self, q: &mut Q) {
             q.qask = self.qask;
-            q.qhas = self.qask;
+            q.qhas = self.qfree;
             q.qon = self.qon;
             q.qempty = self.qempty;
             self.log.push("fresh".into());
@@ -1264,16 +1290,23 @@ edit_box() { printf '%s' "$3"; return 1; }
             self.log.push(format!("send {}", toks.iter().map(|t| String::from_utf8_lossy(t).into_owned()).collect::<Vec<_>>().join(" ")));
             true
         }
-        fn paste(&mut self, _t: &[u8]) -> bool {
+        fn paste(&mut self, t: &[u8]) -> bool {
+            if self.boxed.is_some() {
+                self.log.push(format!("paste {}", String::from_utf8_lossy(t)));
+            }
             true
         }
         fn peek_drop(&mut self) {}
         fn flash(&mut self, t: &[u8]) {
             self.log.push(format!("flash {}", String::from_utf8_lossy(t)));
         }
-        fn draw(&mut self, _q: &Q) {}
+        fn draw(&mut self, _q: &Q) {
+            if self.boxed.is_some() {
+                self.log.push("draw".into());
+            }
+        }
         fn edit_box(&mut self, _t: &[u8], _h: &[u8], _x: &[u8]) -> Option<Bytes> {
-            None
+            self.boxed.clone()
         }
         fn now_us(&mut self) -> i64 {
             0
@@ -1290,8 +1323,8 @@ edit_box() { printf '%s' "$3"; return 1; }
         let stubs = r#"
 P_STATE=(asking) P_ID=(%1) P_HOST=() P_RID=() P_NAME=(asker) SEL=0 REFRESH=1 RDIR=/nonexistent
 question_look() { QSHOT=x QRAW=() QL=(); }
-question_free() { QFREE=$TQFREE QON=$TQON QEMPTY=$TQEMPTY; }
-q_fresh() { QASK=$TQASK QHAS=$TQASK QON=$TQON QEMPTY=$TQEMPTY; echo fresh; }
+question_free() { QFREE=$TQFREE QHAS=$TQFREE QON=$TQON QEMPTY=$TQEMPTY; }
+q_fresh() { QASK=$TQASK QHAS=$TQFREE QON=$TQON QEMPTY=$TQEMPTY; echo fresh; }
 lines_state() { LSTATE=asking; }
 draw() { :; }
 flash() { FLASH=$1; echo "flash $1"; }
@@ -1341,9 +1374,12 @@ edit_box() { return 1; }
             ("\\rx", "1000"),
             ("E", "1111"),
             ("e", "1000"),
-            // a letter on it: [E]nter while it's empty, [E]dit once it holds an answer
+            // a letter: [Enter] or [E]dit on it while it's empty, [E]dit to type off it, [E]dit
+            // your answer once it holds one
             ("x", "1111"),
             ("x", "1101"),
+            ("x", "1011"),
+            ("x", "1001"),
         ];
         for (keys, t) in cases {
             let tb = t.as_bytes();
@@ -1355,7 +1391,7 @@ edit_box() { return 1; }
                 assert_eq!(theirs.lines().filter(|l| l.starts_with("send ")).collect::<Vec<_>>(), ["send lit:32", "send lit:78797a"], "a digit alone, then the text");
             }
             let bytes = bash("printf '%b' \"$1\"", &[keys.as_bytes()]);
-            let mut fk = Fake { log: Vec::new(), qfree: on(0), qon: on(1), qempty: on(2), qask: on(3) };
+            let mut fk = Fake { log: Vec::new(), qfree: on(0), qon: on(1), qempty: on(2), qask: on(3), boxed: None };
             let mut q = Q::default();
             let why = answer_loop(&mut Script(bytes.into_iter().collect()), &mut fk, &mut q, b"asker");
             assert_eq!(why, Why::Left, "the input closed: left");
@@ -1366,5 +1402,27 @@ edit_box() { return 1; }
             }
             assert_eq!(ours, theirs, "keys {:?} state {}", keys, t);
         }
+    }
+    /// free_answer written through to its end, as bash's: once the answer is pasted it looks at
+    /// the question again before drawing, so the row shows the answer, not the look taken while
+    /// it was emptied ("Type something")
+    #[test]
+    fn free_answer_looks_again_as_bash() {
+        setup();
+        let stubs = r#"
+P_NAME=(asker) SEL=0 QWROTE=()
+q_fresh() { QASK=1 QHAS=1 QON=1 QEMPTY=1; echo fresh; }
+flash() { echo "flash $1"; }
+draw() { echo draw; }
+edit_box() { REPLY="new answer"; }
+paste_answer() { echo "paste $1"; }
+"#;
+        let theirs = String::from_utf8_lossy(&bash(&format!("{}\n{}\nfree_answer", bash_fn("free_answer"), stubs), &[])).into_owned();
+        let mut fk = Fake { log: Vec::new(), qfree: true, qon: true, qempty: true, qask: true, boxed: Some(b"new answer".to_vec()) };
+        let mut q = Q::default();
+        free_answer(&mut fk, &mut q, b"asker");
+        let ours = fk.log.join("\n") + "\n";
+        assert_eq!(ours, theirs);
+        assert!(ours.ends_with("paste new answer\nflash written in; not sent yet\nfresh\ndraw\n"), "{:?}", ours);
     }
 }
