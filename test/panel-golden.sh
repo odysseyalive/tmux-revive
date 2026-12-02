@@ -1150,8 +1150,8 @@ live_answer() {
 	lv_step "$A" "$B" "" "C O N T R O L" "answering: "
 	lv_step "$A" "$B" Down "QUESTION · asker" "answering: "
 	la_step "$A" "$B" Enter "ANSWERING asker" "answering: "
-	check "answering: the question offers [E]nter only on its free-text choice, not here" "! grep -aqF '[E]nter' $T/shot.b"
-	la_step "$A" "$B" x "[E]nter to type" "answering, a letter it keeps: "
+	check "answering: the question offers [Enter] select here, [E]dit only on its free-text choice" "sed 's/\\x1b\\[[0-9;]*m//g' $T/shot.b >$T/shot.p && grep -aqF '[Enter] select' $T/shot.p && ! grep -aqF '[E]dit' $T/shot.p && ! grep -aqF '[E]nter' $T/shot.p"
+	la_step "$A" "$B" x "[E]dit to type" "answering, a letter it keeps: "
 	la_step "$A" "$B" E "ANSWER · asker" "answering, E: "
 	for s in "$A" "$B"; do
 		tmux -S "$s" capture-pane -e -p -t work:panel | python3 "$T/box.py" 'ANSWER · asker' >"$T/abox.$(basename "$s")"

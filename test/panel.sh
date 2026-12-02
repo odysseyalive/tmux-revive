@@ -1481,17 +1481,17 @@ check "answered, the view goes back to the peek" "wait_q 'PEEK · asker' 30 && !
 tm respawn-pane -k -t work:asker "$T/bin/codex $T/ask.sh $T/ans2"
 wait_q 'QUESTION · asker' 30 >/dev/null
 tm send-keys -t work:qpanel Enter; wait_q 'ANSWERING asker' >/dev/null
-check "off the free-text choice, no [E]nter" "qhas '❯ 1. Yes' && ! qhas '[E]nter'"
+check "off the free-text choice, [Enter] selects and there's no [E]dit" "qhas '❯ 1. Yes' && wait_q '[Enter] select' && ! qhas '[E]dit' && ! qhas '[E]nter'"
 # On a dialog with a free-text choice, j and k move, even when they come faster than the view:
 # one at a time, as Down and Up, never typed into the box.
 tm send-keys -t work:qpanel -l 'jjjj'
 check "j moves down, the keys queued or not, and none is typed" "wait_q '❯ 5. Type something.' 15 && ! grep -qxE '[jk]' $T/ans2.keys"
-check "on the free-text choice, the question offers [E]nter" "wait_q '[E]nter' 15 && ! qhas 'Esc closes'"
+check "on the empty free-text choice, the question offers [Enter] type and [E]dit" "wait_q '[Enter] type  [E]dit  [Esc] or' 15 && ! qhas 'Esc closes' && ! qhas '[E]nter'"
 tm send-keys -t work:qpanel -l 'kkj'
-check "k and j across the free-text choice move too, none typed" "wait_q '❯ 4. Later' 15 && ! grep -qxE '[jk]' $T/ans2.keys && ! qhas '[E]nter'"
+check "k and j across the free-text choice move too, none typed" "wait_q '❯ 4. Later' 15 && ! grep -qxE '[jk]' $T/ans2.keys && wait_q '[Enter] select  [Esc]' 15 && ! qhas '[E]dit'"
 tm send-keys -t work:qpanel -l 'j'; wait_q '❯ 5. Type something.' 15 >/dev/null
 tm send-keys -t work:qpanel -l 'x 3'; sleep 0.6
-check "before E, letters, Space and a digit on the free-text choice stay in the panel, which says why" "qhas '[E]nter to type' && qhas '❯ 5. Type something.' && ! grep -qxE \"x|3|[\\\\][ ]\" $T/ans2.keys && qhas 'ANSWERING asker'"
+check "before E, letters, Space and a digit on the free-text choice stay in the panel, which says why" "qhas '[Enter] or [E]dit to type' && qhas '❯ 5. Type something.' && ! grep -qxE \"x|3|[\\\\][ ]\" $T/ans2.keys && qhas 'ANSWERING asker'"
 # Enter on the empty free-text choice declines the whole question in Claude Code (the agent is
 # told you declined): the panel opens the box to write in instead, even straight after a j its
 # view hasn't caught up with.
@@ -1538,18 +1538,25 @@ tm send-keys -t work:qpanel Enter
 check "your own Enter then picks it: the answer arrives exactly, line breaks included" "for _ in \$(seq 1 25); do [[ -s $T/ans2 ]] && break; sleep 0.2; done; [[ \$(cat $T/ans2 2>/dev/null) == \"custom:\$want\" ]]"
 check "and nothing the box coloured carries a colour code" "! grep -q \$'\\e' $T/ans2 && ! grep -q '\\[[0-9;]*m' $T/ans2 && grep -q '^paste:' $T/ans2.keys && ! grep '^paste:' $T/ans2.keys | grep -cE '\\\\E|\\[[0-9;]*m' >/dev/null"
 # A question whose free-text choice was written in before the panel came to it (in the pane,
-# or before it last left the question): its label is the answer, and [E]nter is still offered.
+# or before it last left the question): its label is the answer, and [E]dit is offered.
 wait_q 'PEEK · asker' 30 >/dev/null # done answering the last one
 tm respawn-pane -k -t work:asker "$T/bin/codex $T/ask.sh $T/ans9 written"
 wait_q 'QUESTION · asker' 30 >/dev/null
 tm send-keys -t work:qpanel Enter; wait_q 'ANSWERING asker' >/dev/null
 tm send-keys -t work:qpanel -l 'jjjj'
-check "written in before, it's still the free-text choice: j moves to it and [E]dit is offered, not [E]nter" "wait_q '❯ 5. written before' 15 && wait_q '[E]dit' 15 && ! qhas '[E]nter' && ! grep -qxE '[jk]' $T/ans9.keys"
+check "written in before, it's still the free-text choice: j moves to it, [Enter] selects it and [E]dit is offered" "wait_q '❯ 5. written before' 15 && wait_q '[Enter] select  [E]dit' 15 && ! qhas '[Enter] type' && ! grep -qxE '[jk]' $T/ans9.keys"
 tm send-keys -t work:qpanel -l 'x'
 check "a letter on it says [E]dit too" "wait_q '[E]dit your answer' 15 && ! grep -qx x $T/ans9.keys"
 tm send-keys -t work:qpanel E
 check "and E opens the box with what its row says, to change it" "wait_q 'Esc closes' 15 && qhas 'ANSWER · asker' && qhas '║ written before' && ! grep -qxE 'E|e' $T/ans9.keys"
-tm send-keys -t work:qpanel Escape; wait_q 'closed; nothing was sent' 15 >/dev/null
+# Enter on the box puts it back: the row shows it, not "Type something" from the look taken
+# while it was emptied, though the row looks just as it did before E.
+tm send-keys -t work:qpanel Enter
+check "Enter on the box unchanged: the row still shows the answer, not Type something, and [E]dit" "wait_q 'written in; not sent yet' 15 && qhas '❯ 5. written before' && ! qhas 'Type something' && qhas '[Enter] select  [E]dit' && grep -qxF -- \"paste:\$(printf %q 'written before')\" $T/ans9.keys"
+check "and it stays so" "sleep 1 && qhas '❯ 5. written before' && ! qhas 'Type something' && qhas '[Enter] select  [E]dit'"
+tm send-keys -t work:qpanel E; wait_q 'Esc closes' 15 >/dev/null
+tm send-keys -t work:qpanel -l ' and more'; tm send-keys -t work:qpanel Enter
+check "edited: the row shows the new answer, not Type something" "wait_q 'written in; not sent yet' 15 && wait_q '❯ 5. written before and more' 15 && ! qhas 'Type something' && qhas '[Enter] select  [E]dit'"
 tm send-keys -t work:qpanel C-]; wait_q 'left the question' >/dev/null
 # A question of two tabs: each tab's answer written in the box, then back to the first. E there
 # opens the box with the first tab's answer, not the last one written, and not empty.
@@ -1560,9 +1567,9 @@ tm send-keys -t work:qpanel Enter; wait_q 'ANSWERING asker' >/dev/null
 tm send-keys -t work:qpanel -l 'jjjj'; wait_q '❯ 5. Type something.' 15 >/dev/null
 tm send-keys -t work:qpanel E; wait_q 'Esc closes' 15 >/dev/null
 tm send-keys -t work:qpanel -l 'first tab answer'; tm send-keys -t work:qpanel Enter
-check "written in on a tab, its row offers [E]dit, not [E]nter" "wait_q '❯ 5. first tab answer' 15 && wait_q '[E]dit' 15 && ! qhas '[E]nter'"
+check "written in on a tab, its row offers [Enter] select and [E]dit" "wait_q '❯ 5. first tab answer' 15 && wait_q '[Enter] select  [E]dit' 15 && ! qhas '[Enter] type'"
 tm send-keys -t work:qpanel Right
-check "on the next tab's empty free-text choice, [E]nter again" "wait_q '❯ 5. Type something.' 15 && wait_q '[E]nter' 15 && ! qhas '[E]dit'"
+check "on the next tab's empty free-text choice, [Enter] type again" "wait_q '❯ 5. Type something.' 15 && wait_q '[Enter] type  [E]dit' 15 && ! qhas '[Enter] select'"
 tm send-keys -t work:qpanel E; wait_q 'Esc closes' 15 >/dev/null
 check "E on the empty one opens an empty box" "qhas 'ANSWER · asker' && ! qhas '║ first tab answer'"
 tm send-keys -t work:qpanel -l 'second tab answer'; tm send-keys -t work:qpanel Enter
@@ -1581,7 +1588,7 @@ tm send-keys -t work:qpanel Enter; wait_q 'ANSWERING asker' >/dev/null
 for _ in 1 2 3 4; do tm send-keys -t work:qpanel Down; sleep 0.4; done
 wait_q '❯ 5. Not now' 15 >/dev/null
 tm send-keys -t work:qpanel -l 'jk'
-check "with no free-text choice, letters still go to the question, j and k too" "for _ in \$(seq 1 25); do grep -qx k $T/ans8.keys 2>/dev/null && break; sleep 0.2; done; grep -qx j $T/ans8.keys && grep -qx k $T/ans8.keys && ! qhas '[E]nter'"
+check "with no free-text choice, letters still go to the question, j and k too" "for _ in \$(seq 1 25); do grep -qx k $T/ans8.keys 2>/dev/null && break; sleep 0.2; done; grep -qx j $T/ans8.keys && grep -qx k $T/ans8.keys && ! qhas '[E]dit' && ! qhas '[Enter] type'"
 # A new ssh while a question is answered says nothing: no box takes the keys meant for it,
 # then or once the question is left.
 tm new-window -d -t work -n qssh "bash -c 'exec -a \"ssh me@asked.example\" sleep 300'"; sleep 3
@@ -1689,7 +1696,7 @@ printf '%s\n' '←  ☒ Scope  ☒ Cleanup   Submit  →' '' 'Beyond the agent l
 	'Enter to select · Tab/Arrow keys to navigate · ctrl+g to edit in Nvim · Esc to cancel' >"$T/msq.txt"
 check "a tab of several, a multi-select, with the cursor on Type something: on it" "[[ \$(qfree) == '1 5 1' ]]"
 # Written in already, its label is the answer: the panel, just come to the question, has never
-# seen "Type something" there, and still offers [E]nter on it.
+# seen "Type something" there, and still offers [E]dit on it.
 sed -i 's/^❯ 5\. \[ \] Type something$/❯ 5. [ ] But add codex-workforce install button to help menu under tame your AI/' "$T/msq.txt"
 cp "$T/msq.txt" "$T/qtab1.txt"
 check "written in, it's still the free-text choice, found by the Chat about this under it" "[[ \$(qfree) == '1 5 1' && \$(msq | head -1) == asking ]]"
@@ -1704,6 +1711,13 @@ printf '%s\n' '←  ☒ Scope  ☒ Cleanup  ✔ Submit  →' '' 'Review your ans
 qfrees() { bash -c 'source <(sed -n "/^question_free() {/,/^}/p" "$1"); shift; QFREE=0 QFREEN=""
 	for f; do mapfile -t QL <"$f"; question_free; printf "%s " "$QFREE/$QFREEN/$QON"; done' _ "$ROOT/scripts/panel.sh" "$@"; }
 check "from tab to tab, each tab's own free-text choice, and none on the review" "[[ \$(qfrees $T/qtab1.txt $T/qtab2.txt $T/qtab3.txt $T/qtab1.txt) == '1/5/1 1/2/1 1//0 1/5/1 ' ]]"
+# Back on a tab whose written-in answer was picked (captured): Claude Code puts a ✔ after it,
+# which isn't part of the answer the box opens with.
+printf '%s\n' '←  ☒ Fruit  ☐ Color  ✔ Submit  →' '' 'Pick a fruit' '' '❯ 1. Apple' '     Apple' '  2. Pear' '     Pear' \
+	'  3. alpha ✔' "$(printf '─%.0s' {1..46})" '  4. Chat about this' '' 'Enter to select · Tab/Arrow keys to navigate · Esc to cancel' >"$T/qtab4.txt"
+qftxt() { bash -c 'source <(sed -n "/^question_free() {/,/^}/p" "$1"); QFREE=0 QFREEN=""
+	mapfile -t QL <"$2"; question_free; echo "$QFREEN $QON $QEMPTY|$QFTXT|"' _ "$ROOT/scripts/panel.sh" "$1"; }
+check "a picked answer's ✔ is left off what its row says" "[[ \$(qftxt $T/qtab4.txt) == '3 0 0|alpha|' ]]"
 printf '%s\n' 'chat' "$(printf '─%.0s' {1..50})" '❯ do you want to see it' "$(printf '─%.0s' {1..50})" >"$T/msq.txt"
 check "the agent's own prompt, typed into, is still not a question" "[[ \$(msq | head -1) == waiting ]]"
 # The step after Submit (captured): no footer, only its own question.
