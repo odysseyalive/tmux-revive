@@ -1015,7 +1015,21 @@ printf '## [lr@far -> dr@near 2026-11-09T19:00:00Z] #h1.0001 (held: waiting for 
 out=$(frame 200 50)
 check "a held message, once delivered, shows as delivered, once" "[[ \$(grep -c 'please run it' <<<\"\$out\") == 1 ]] && grep -q '✉ lr@far→dr@near please run it' <<<\"\$out\""
 check "one refused because its agent restarted says so" "grep -q '✗ cx@far→dr@near not delivered: dr restarted · old one' <<<\"\$out\""
+# A message's time is written in UTC and shown in this computer's, in 24-hour time.
+out=$(tm run-shell "TZ=America/Los_Angeles REVIVE_PANEL_PEEK=0 COLUMNS=200 LINES=50 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain)
+check "a message's time is this computer's, 24-hour (19:01Z in Los Angeles is 11:01)" "grep -q '11:01 ✗ cx@far→dr@near' <<<\"\$out\" && ! grep -q '19:01 ✗' <<<\"\$out\""
 rm -f "$AGENT_SAY_MAILBOX"; mv "$T/mailbox.keep" "$AGENT_SAY_MAILBOX" 2>/dev/null
+# Queued counts only messages still being tried: one whose process a reboot ended (nothing
+# touched in 5 minutes) isn't waiting for anything.
+mkdir -p "$T/mail/queue"
+echo dead >"$T/mail/queue/msg.dead1" && echo busy >"$T/mail/queue/msg.dead1.err" && touch -d '-2 days' "$T/mail/queue/msg.dead1" "$T/mail/queue/msg.dead1.err"
+echo live >"$T/mail/queue/msg.live1" && echo busy >"$T/mail/queue/msg.live1.err" && touch -d '-2 days' "$T/mail/queue/msg.live1"
+out=$(frame 200 50)
+check "queued counts the one still being tried, not one a reboot ended" "grep -qF '⧗ 1 queued, waiting for a busy pane' <<<\"\$out\""
+rm -f "$T/mail/queue/msg.live1" "$T/mail/queue/msg.live1.err"
+out=$(frame 200 50)
+check "and with only that one left, no queued line" "! grep -qF 'queued, waiting' <<<\"\$out\""
+rm -rf "$T/mail/queue"
 # The I window, live. Its popup for the approval code is a stand-in here (no client is attached
 # to show a real one): a tmux in front of the real one that runs the popup's own command, reads
 # the code it shows and types back the right one, or a wrong one, as $T/popup.code says.

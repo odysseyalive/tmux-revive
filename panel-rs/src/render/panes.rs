@@ -123,8 +123,8 @@ impl Ctx {
         w
     }
 
-    /// lim_when EPOCH -> LWHEN: when a limit lifts, as short as it goes: 10:10pm today, with its
-    /// date another day (Nov 23 3pm)
+    /// lim_when EPOCH -> LWHEN: when a limit lifts, in 24-hour time: 22:10 today, with its date
+    /// another day (Nov 23 15:04)
     pub fn lim_when(&self, at: &[u8]) -> Bytes {
         if !all_digits(at) {
             return Vec::new();
@@ -132,13 +132,7 @@ impl Ctx {
         let e = num(at);
         let d = strftime(b"%Y%m%d", e);
         let n = strftime(b"%Y%m%d", self.p.now);
-        let mut t = strftime(b"%I:%M%p", e);
-        // t=${t#0} t=${t,,} t=${t/:00/}
-        if t.first() == Some(&b'0') {
-            t.remove(0);
-        }
-        t = case_map(&t, false);
-        t = sub_first(&t, b":00", b"");
+        let t = strftime(b"%H:%M", e);
         if d == n {
             t
         } else {

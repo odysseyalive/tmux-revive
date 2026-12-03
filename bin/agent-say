@@ -621,12 +621,22 @@ detach() {
 	fi
 }
 
+# queue_waiting: how many queued messages still have a process delivering them. That process
+# rewrites msg.X.err on every try (every 2 s), so one with nothing touched in 5 minutes has none
+# (a reboot or logout ended it); the panel counts the same way. Past QUEUE_MAX_AGE, when it
+# would have given up anyway, such a message's files are removed.
+queue_waiting() {
+	find "$STATE/queue" -maxdepth 1 -name 'msg.*' ! -name '*.err' -mmin "+$(((QUEUE_MAX_AGE + 59) / 60))" \
+		-exec sh -c 'for f; do [ -n "$(find "$f.err" -mmin -5 2>/dev/null)" ] || rm -f "$f" "$f.err"; done' sh {} + 2>/dev/null
+	find "$STATE/queue" -maxdepth 1 -name 'msg.*' -mmin -5 2>/dev/null | awk '{sub(/\.err$/, "")} !s[$0]++ {n++} END {print n + 0}'
+}
+
 # Deliver a message to a pane here once it can take it (agent-say _queued). Each one waiting
 # is a process, so past QUEUE_MAX of them this fails and the caller says so.
 queue_local() { # queue_local FROM TO MESSAGE
 	local q
 	mkdir -p "$STATE/queue"
-	(($(find "$STATE/queue" -maxdepth 1 -name 'msg.*' ! -name '*.err' | wc -l) < QUEUE_MAX)) || return 1
+	(($(queue_waiting) < QUEUE_MAX)) || return 1
 	q="$(mktemp "$STATE/queue/msg.XXXXXX")"
 	printf '%s' "$3" >"$q"
 	detach --from "$1" _queued "$2" "$q"

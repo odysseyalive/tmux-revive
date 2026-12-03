@@ -5,7 +5,7 @@
 
 use super::sh::{self, Bytes};
 use super::{m, n, G};
-use crate::compat::{clean, re, substr};
+use crate::compat::{clean, re, strftime, substr};
 use crate::render::{cat, B, BBLU, BCYN, BGRN, BLINK, BMAG, BRED, BWHT, BYEL, GRY, R};
 use std::collections::{HashMap, HashSet};
 
@@ -93,7 +93,11 @@ impl G {
                 }
                 let Some(mm) = re(HRE).matches(&hh[i]) else { continue };
                 let (from, to, when, id, rest, b) = (&mm[1], &mm[2], &mm[3], &mm[4], &mm[5], &bs[i]);
-                let when = substr(when, 11, Some(5)).unwrap_or_default();
+                // Written in UTC (agent-say's date -u): shown in this computer's time.
+                let when = match crate::collect::agents::iso_epoch(when) {
+                    Some(e) => strftime(b"%H:%M", e),
+                    None => substr(when, 11, Some(5)).unwrap_or_default(),
+                };
                 // c=${id#h} c=${c%%.*} c=${c:-x}
                 let c = id.strip_prefix(b"h").unwrap_or(id);
                 let c = match c.iter().position(|&x| x == b'.') {
@@ -146,10 +150,8 @@ impl G {
             let t = clean(&sh::head1(&sh::path(&[d, b"to"])));
             let b = clean(&sh::cmdsub(&sh::head_c(&sh::path(&[d, b"intro"]), 200)));
             let when = if m("^[0-9]{1,12}$", &c) {
-                // TZ=UTC printf -v when '%(%H:%M)T' "$c": UTC by arithmetic, no change of zone
-                // (an epoch of 1 to 12 digits is never negative)
-                let t = n(&c).rem_euclid(86400);
-                format!("{:02}:{:02}", t / 3600, t / 60 % 60).into_bytes()
+                // printf -v when '%(%H:%M)T' "$c": this computer's time
+                strftime(b"%H:%M", n(&c))
             } else {
                 b"--:--".to_vec()
             };
@@ -193,16 +195,20 @@ impl G {
             intro_on = b"1".to_vec();
             all.push(cat(&[BGRN, "✓".as_bytes(), R, b" ", GRY, gn.to_string().as_bytes(), " approved · ".as_bytes(), R, BBLU, b"[", B, BYEL, b"G", R, BBLU, b"]", R, GRY, b" to see", R]));
         }
-        // find "$ASTATE/queue" -maxdepth 1 -name 'msg.*' ! -name '*.err' | wc -l
-        let mut qn = 0;
+        // Only ones still being tried: their process rewrites msg.X.err every 2 s, and one a
+        // reboot or logout ended (nothing touched in 5 minutes) is no longer waiting.
+        // find "$ASTATE/queue" -maxdepth 1 -name 'msg.*' -mmin -5, msg.X and msg.X.err as one
+        let mut live: HashSet<Bytes> = HashSet::new();
         if let Ok(rd) = std::fs::read_dir(sh::os(&sh::path(&[&self.astate, b"/queue"]))) {
             for e in rd.flatten() {
                 let nm = e.file_name().into_encoded_bytes();
-                if nm.starts_with(b"msg.") && !nm.ends_with(b".err") {
-                    qn += 1;
+                let fresh = e.metadata().ok().and_then(|md| md.modified().ok()).is_some_and(|t| t.elapsed().map_or(true, |age| age.as_secs() < 300));
+                if nm.starts_with(b"msg.") && fresh {
+                    live.insert(nm.strip_suffix(b".err").unwrap_or(&nm).to_vec());
                 }
             }
         }
+        let qn = live.len();
         if qn != 0 {
             all.push(cat(&[BYEL, "⧗ ".as_bytes(), qn.to_string().as_bytes(), b" queued, waiting for a busy pane", R]));
         }

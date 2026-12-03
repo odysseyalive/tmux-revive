@@ -1567,8 +1567,8 @@ limit_look() {
 	else LST=limit; fi
 	return 0
 }
-# lim_when EPOCH -> LWHEN: when a limit lifts, as short as it goes: 10:10pm today, with its
-# date another day (Nov 23 3pm, Nov 23 3:04pm).
+# lim_when EPOCH -> LWHEN: when a limit lifts, in 24-hour time: 22:10 today, with its date
+# another day (Nov 23 15:04).
 lim_when() {
 	local d n t
 	LWHEN=""
@@ -1576,8 +1576,7 @@ lim_when() {
 	printf -v d '%(%Y%m%d)T' "$1"
 	now_s
 	printf -v n '%(%Y%m%d)T' "$NOW"
-	printf -v t '%(%I:%M%p)T' "$1"
-	t=${t#0} t=${t,,} t=${t/:00/}
+	printf -v t '%(%H:%M)T' "$1"
 	if [[ $d == "$n" ]]; then LWHEN=$t
 	else printf -v d '%(%b %d)T' "$1"; LWHEN="${d/ 0/ } $t"; fi
 }
@@ -3048,7 +3047,9 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 			[[ -n ${H[i]} ]] || continue
 			[[ ${H[i]} =~ ^\#\#\ \[([^ ]+)\ -\>\ ([^ ]+)\ ([^]]+)\]\ \#([^ ]+)(.*)$ ]] || continue
 			from=${BASH_REMATCH[1]} to=${BASH_REMATCH[2]} when=${BASH_REMATCH[3]} id=${BASH_REMATCH[4]} rest=${BASH_REMATCH[5]} b=${BS[i]}
-			when=${when:11:5}
+			# Written in UTC (agent-say's date -u): shown in this computer's time.
+			iso_epoch "$when"
+			if [[ -n $ISO_S ]]; then printf -v when '%(%H:%M)T' "$ISO_S"; else when=${when:11:5}; fi
 			c=${id#h} c=${c%%.*} c=${c:-x}
 			if [[ $rest == " (held: waiting for access)" && -n ${asks[$c]:-} ]]; then
 				# Not failed: waiting on you. "waiting" first, so a narrow panel cuts the pair, not it.
@@ -3075,7 +3076,7 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 		[[ -n $c && -n ${shown[$c]:-} ]] && continue
 		f=$(head -n 1 "$d/from") t=$(head -n 1 "$d/to") b=$(head -c 200 "$d/intro" 2>/dev/null)
 		clean f t b
-		[[ $c =~ ^[0-9]{1,12}$ ]] && TZ=UTC printf -v when '%(%H:%M)T' "$c" || when="--:--"
+		[[ $c =~ ^[0-9]{1,12}$ ]] && printf -v when '%(%H:%M)T' "$c" || when="--:--"
 		WAIT+=("$GRY$when$R $B$BYEL$BLINK⚑$R $B${BMAG}waiting for [G]rant access$R $BWHT$f$R$GRY→$R$BWHT$t$R${b:+ $GRY· $b$R}")
 	done
 	# Waiting ones first, so other messages never push them off: a few, then a count.
@@ -3094,7 +3095,9 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 	now=$NOW
 	gn=$(awk -v c="$((now - ttl))" '$1 == "allow" && $6 ~ /^[0-9]+$/ && $6 > c {n++} END {print n + 0}' "$ASTATE/grants" 2>/dev/null)
 	((gn)) && INTRO_ON=1 && MSG+=("$BGRN✓$R $GRY$gn approved · $R$BBLU[$B${BYEL}G$R$BBLU]$R$GRY to see$R")
-	qn=$(find "$ASTATE/queue" -maxdepth 1 -name 'msg.*' ! -name '*.err' 2>/dev/null | wc -l)
+	# Only ones still being tried: their process rewrites msg.X.err every 2 s, and one a reboot
+	# or logout ended (nothing touched in 5 minutes) is no longer waiting (agent-say queue_waiting).
+	qn=$(find "$ASTATE/queue" -maxdepth 1 -name 'msg.*' -mmin -5 2>/dev/null | awk '{sub(/\.err$/, "")} !s[$0]++ {n++} END {print n + 0}')
 	((qn)) && MSG+=("$BYEL⧗ $qn queued, waiting for a busy pane$R")
 }
 

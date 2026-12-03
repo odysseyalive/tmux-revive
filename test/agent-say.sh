@@ -136,7 +136,15 @@ out=$(AGENT_SAY_QUEUE_MAX=1 AGENT_SAY_PANE=$A say beta "one too many" 2>&1)
 check "past the queue limit a message is refused, not queued ($out)" "[[ '$out' == *'already wait in the queue'* ]]"
 for _ in $(seq 1 40); do grep -q 'NOT DELIVERED: still busy' $AGENT_SAY_MAILBOX && break; sleep 0.25; done
 check "a queued message gives up after its max age, into the mailbox" "grep -q 'NOT DELIVERED: still busy after 3s' $AGENT_SAY_MAILBOX && [[ -z \$(ls $T/queue) ]]"
+# One whose process a reboot ended (nothing touched in 5 minutes) doesn't hold a place in the
+# queue, and past the max age its files go.
+echo dead >"$T/queue/msg.dead1" && echo busy >"$T/queue/msg.dead1.err" && touch -d '-2 days' "$T/queue/msg.dead1" "$T/queue/msg.dead1.err"
+out=$(AGENT_SAY_QUEUE_MAX=1 AGENT_SAY_PANE=$A say beta "after a reboot" 2>&1)
+check "a message left by a reboot doesn't count against the queue limit, and is cleared ($out)" "[[ '$out' == *'queued'* && '$out' != *'already wait'* ]] && [[ ! -e $T/queue/msg.dead1 && ! -e $T/queue/msg.dead1.err ]]"
 tmux send-keys -t "$B" -X cancel
+for _ in $(seq 1 30); do seen $B 'after a reboot' && break; sleep 0.2; done
+check "and the new one is delivered once the pane leaves copy mode" "seen $B 'after a reboot'"
+sleep 0.5 # its Enter is still on the way
 
 out=$(AGENT_SAY_PANE=$B say name alpha 2>&1)
 check "naming a second pane alpha warns" "[[ '$out' == *'also named'* ]]"
