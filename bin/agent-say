@@ -2327,11 +2327,17 @@ if [[ ${1:-} == _link ]]; then
 			exec "$revive" panel --keys "${w[@]:2}" ;;
 		paste) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9a-f]+$ ]] || die "usage: _link paste %<pane> <hex>"
 			exec "$revive" panel --paste "${w[2]}" "${w[3]}" ;;
+		keys-peek) ((${#w[@]} >= 5 && ${#w[@]} <= 20)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9]{1,2}$ ]] || die "usage: _link keys-peek %<pane> <lines> <key>..."
+			exec "$revive" panel --keys-peek "${w[@]:2}" ;;
+		# One connection for a whole answer: its requests come on stdin, a line each, and the panel
+		# there checks each one as it checks keys and paste (panel.sh serve).
+		serve) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9]{1,2}$ ]] || die "usage: _link serve %<pane> <lines>"
+			exec "$revive" panel --serve "${w[2]}" "${w[3]}" ;;
 		update) ((${#w[@]} == 2)) || die "usage: _link update"
 			exec "$revive" update </dev/null 2>&1 ;;
 		name) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ ]] && valid_name "${w[3]}" || die "usage: _link name %<pane> <name>"
 			AGENT_SAY_PANE=${w[2]} exec "${BASH_SOURCE[0]}" name "${w[3]}" </dev/null 2>&1 ;;
-		*) die "_link only takes a link's requests (sync, send, rows, peek, keys, paste, update, name); not run" ;;
+		*) die "_link only takes a link's requests (sync, send, rows, peek, keys, keys-peek, serve, paste, update, name); not run" ;;
 	esac
 	LINK_CALL=1
 fi

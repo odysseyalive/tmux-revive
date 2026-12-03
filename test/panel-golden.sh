@@ -339,6 +339,9 @@ snaps() {
 	for n in "${!SN[@]}"; do [[ ${SN[n]} == SCREEN ]] && ql+=("QL+=${SV[n]}"); done
 	snapedit "$T/snap/question" "$T/snap/answering" ANSWERING=1 "${ql[@]}"
 	snapedit "$T/snap/question" "$T/snap/answering-flash" ANSWERING=1 QON=1 "${ql[@]}" "FLASH=a letter goes in the box: press E first" FLASH_T=1
+	# Keys on their way to a linked computer: the spinner, and where they're going, in the title.
+	snapedit "$T/snap/question" "$T/snap/answering-spin" ANSWERING=1 QSPIN=far.example "${ql[@]}"
+	snapedit "$T/snap/question" "$T/snap/answering-spin-free" ANSWERING=1 QON=1 QEMPTY=1 QSPIN=a-much-longer-name.far.example "${ql[@]}"
 	snapedit "$T/snap/shell" "$T/snap/flash" "FLASH=saved · 3 sessions" FLASH_T=0
 	snapedit "$T/snap/shell" "$T/snap/focus-messages" FOCUS=2 MMAN=1 MO=1
 	snapedit "$T/snap/shell" "$T/snap/focus-links" FOCUS=3 SO=1
@@ -411,6 +414,8 @@ snaps() {
 	check "outside: two ssh sessions to one host and one to another, sorted (by host, then where)" "sframe outside | grep -ao '[a-z]*\.example · ssh in [a-z ]*' | tr '\n' '|' | grep -cx 'alpha.example · ssh in a terminal |zeta.example · ssh in a terminal |' >/dev/null"
 	check "question: the question shows" "sframe question | grep -ac 'QUESTION · asker' >/dev/null"
 	check "answering: the ANSWERING bar" "sframe answering | grep -ac 'ANSWERING asker' >/dev/null"
+	check "answering-spin: keys on their way, in the question's title, where 'keys go to' was" "sframe answering-spin | grep -a 'QUESTION · asker' | grep -acF '⟳ sending to far.example…  [Enter] select' >/dev/null && ! sframe answering-spin | grep -a 'QUESTION · asker' | grep -ac 'keys go to' >/dev/null"
+	check "answering-spin-free: short of room, the spinner alone" "sframe answering-spin-free 80 24 | grep -a 'QUESTION · asker' | grep -acF '⟳  [Enter] type  [E]dit' >/dev/null"
 	check "linked: its peek, from the fake ssh" "sframe linked | grep -ac 'load average: 0.10' >/dev/null"
 	# A link working: its heading and its LINKS row say linked. One that isn't, failed (Zed) or
 	# its poller not running (folded), whatever the reason: not connected, and [B]ridge, in both.

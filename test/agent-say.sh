@@ -1683,11 +1683,13 @@ withkey() { "$T/bin/fakessh" -o IdentitiesOnly=yes -o "IdentityFile=$lst/link-ke
 bad=0
 for r in "echo hi; touch $T/pwn" "_link send km@laptop kp \$(touch $T/pwn)" '_link send km@laptop `id`' '_link rm -rf /' \
 	'_link send --from x kp' '_link sync ../x' '_link sync laptop extra' "PATH=/tmp agent-say _sync laptop" '_link name %1 read' \
-	'_link send km@laptop kp > /tmp/x' '_link peek %1 5;id' '_link  sync laptop' '_link update now'; do
+	'_link send km@laptop kp > /tmp/x' '_link peek %1 5;id' '_link  sync laptop' '_link update now' \
+	'_link keys-peek %1 5' '_link keys-peek %1 x Up' '_link keys-peek 1 5 Up' '_link keys-peek %1 5 Up;id' \
+	'_link serve %1' '_link serve %1 5 Up' '_link serve x 5' '_link serve %1 500'; do
 	o=$(withkey "$r") && bad=$((bad + 1))
 	[[ $o == *"_link only takes"* || $o == *"usage: _link"* ]] || { bad=$((bad + 1)); echo "    ($r: $o)"; }
 done
-check "_link takes nothing but a link's requests: no shell, ;, \$(, redirect, other command or bad word" "((bad == 0)) && [[ ! -e $T/pwn ]]"
+check "_link takes nothing but a link's requests: no shell, ;, \$(, redirect, other command or bad word, nor a keys-peek or serve with words missing or wrong" "((bad == 0)) && [[ ! -e $T/pwn ]]"
 out=$(withkey "_link name $KP kp2")
 check "the panel's agent-say name goes over the key too ($out)" "[[ \$out == \"pane $KP is now 'kp2'\"* ]] && [[ \$(\"$T/rbin/tmux\" display -p -t $KP '#{@agent}') == kp2 ]]"
 withkey "_link name $KP kp" >/dev/null

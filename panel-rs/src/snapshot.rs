@@ -44,7 +44,7 @@ pub const SNAP_VARS: &[(Kind, &str)] = &[
     // The notices waiting, and the loading box, which holds them back.
     (Indexed, "NOTICES"), (Scalar, "LBOX"),
     (Scalar, "ANSWERING"), (Indexed, "ATOP"), (Scalar, "ATOP_BH"), (Indexed, "QL"), (Scalar, "QFREE"),
-    (Scalar, "QFREEN"), (Scalar, "QON"), (Scalar, "QEMPTY"), (Scalar, "QHAS"),
+    (Scalar, "QFREEN"), (Scalar, "QON"), (Scalar, "QEMPTY"), (Scalar, "QHAS"), (Scalar, "QSPIN"),
 ];
 
 pub fn kind_of(name: &[u8]) -> Option<(Kind, &'static str)> {

@@ -9,6 +9,9 @@
 #   panel.sh --peek %ID N   the last N lines of that pane's screen, for another computer's peek
 #   panel.sh --keys %ID KEY...   keys for a question on that pane, sent from another computer's panel
 #   panel.sh --paste %ID HEX     a written answer for that question, pasted unsent (the same)
+#   panel.sh --keys-peek %ID N KEY...   --keys, then that pane's last N lines once they've landed
+#   panel.sh --serve %ID N       keys, written answers and looks for that pane, a line each on its
+#                                input, for the whole of an answer (one connection, not one a key)
 #   panel.sh --show %ID  retired: changes nothing, and fails (an older computer's J asked for it)
 #   panel.sh --asking   the panes whose agent is asking a question now: id, place, name (daemon.sh)
 #   panel.sh --running  each pane's shell or program, agents left out: id, place, state, command, name (daemon.sh)
@@ -18,8 +21,6 @@
 set -uo pipefail
 # shellcheck source=common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-# shellcheck source=help.sh
-source "$(dirname "${BASH_SOURCE[0]}")/help.sh" # the ? page
 
 # Everything it keeps (other computers' rows and screens) is for this user only. common.sh sets
 # this too; it's said again here because the cache holds what's on other computers' screens.
@@ -38,7 +39,9 @@ if [[ ${1:-} == --peek ]]; then
 fi
 # --keys is checked key by key once key_ok is defined, before anything is sent.
 [[ ${1:-} == --keys ]] && KEYSMODE=1
+[[ ${1:-} == --keys-peek ]] && KEYSMODE=2
 [[ ${1:-} == --paste ]] && PASTEMODE=1
+[[ ${1:-} == --serve ]] && PEEKMODE=2
 [[ ${1:-} == --show ]] && SHOWMODE=1
 
 # Widths below are counted in characters, which needs a UTF-8 locale.
@@ -47,6 +50,210 @@ if [[ $(locale charmap 2>/dev/null) != UTF-8 ]]; then
 		[[ $(LC_ALL=$l locale charmap 2>/dev/null) == UTF-8 ]] && { export LC_ALL=$l; break; }
 	done
 fi
+
+# ------------------------------------------------------------------ asked for by another computer
+# A linked computer's panel asks for a pane's screen (--peek) and, while it answers a question
+# there, sends it keys and written answers (--keys, --keys-peek, --paste, --serve). Each is
+# answered here, before the rest of the panel is read, so an ask costs no more than it must:
+# bash reads a script only as far as it runs it. Everything that goes to a pane is checked here
+# (key_ok, paste_ok), whatever the computer that sent it checked first.
+# Folder and pane names, process names, mail from linked machines and ssh errors can carry
+# escape sequences (an OSC 52 clipboard write, a faked screen). clean drops C0, DEL and C1
+# controls from the named variables, so only the panel's own colour codes reach the terminal.
+# Bidi overrides and zero-width characters go too (U+200B-200F, U+202A-202E, U+2066-2069):
+# they would make a name read differently from what it is, or hide text in plain sight.
+C1="" ZW=""
+for i in {128..159}; do printf -v c '\\xc2\\x%x' "$i"; printf -v c "$c"; C1+=$c; done # UTF-8 bytes
+for c in 80{8b,8c,8d,8e,8f,aa,ab,ac,ad,ae} 81{a6,a7,a8,a9}; do printf -v c '\\xe2\\x%s\\x%s' "${c:0:2}" "${c:2}"; printf -v c "$c"; ZW+=$c; done
+clean() { # clean VAR...
+	local -n _v
+	for _v; do _v=${_v//[[:cntrl:]]/} _v=${_v//[$C1]/} _v=${_v//[$ZW]/}; done
+}
+blank_tail() { # blank_tail ARRAY: more than 3 blank rows at its end cut to 1
+	local -n bt=$1
+	local k=${#bt[@]}
+	while ((k)) && [[ -z ${bt[k - 1]//[[:space:]]/} ]]; do ((k--)); done
+	((${#bt[@]} - k > 3)) && bt=("${bt[@]:0:k+1}")
+	return 0
+}
+# Keys for a question, as they travel: tmux key names from a short list, or literal text as
+# lit:HEX. Hex, so no shell on the way, here or on a linked computer, can read anything into
+# it. Checked before a command line is built from them, and again where they're sent.
+# No Escape: in Claude Code's question it cancels, and the agent is told you declined.
+KEY_RE='^(Up|Down|Left|Right|Home|End|PPage|NPage|IC|DC|Enter|Tab|BTab|BSpace|Space|C-[a-z])$'
+key_ok() { # key_ok TOKEN: may it be sent? A lit: token's text -> LIT (64 characters at most)
+	local h=${1#lit:} i esc="" t
+	LIT=""
+	[[ $1 =~ $KEY_RE ]] && return 0
+	[[ $1 == lit:* && $h =~ ^([0-9a-f]{2}){1,192}$ ]] || return 1
+	for ((i = 0; i < ${#h}; i += 2)); do
+		[[ ${h:i:2} =~ ^([01].|7f)$ ]] && return 1 # no C0 controls (NUL least of all), no DEL
+		esc+="\\x${h:i:2}"
+	done
+	printf -v LIT '%b' "$esc"
+	t=$LIT
+	clean t # and no C1 controls, bidi overrides or zero-width characters
+	[[ -n $LIT && $t == "$LIT" && ${#LIT} -le 64 ]]
+}
+keys_send() { # keys_send %ID TOKEN...: to a pane on this computer, every token checked first
+	local id=$1 k
+	shift
+	for k; do key_ok "$k" || return 2; done
+	for k; do
+		key_ok "$k"
+		if [[ $k == lit:* ]]; then tm send-keys -t "$id" -l -- "$LIT" || return 1
+		else tm send-keys -t "$id" "$k" || return 1; fi
+	done
+}
+# A written answer (free_answer) goes as one paste, hex like a lit: token, and is checked the
+# same way here and where it's pasted: text with line breaks and tabs, no other control
+# characters, PASTE_MAX bytes at most.
+PASTE_MAX=40000
+paste_ok() { # paste_ok HEX: may it be pasted? Its text -> PASTE
+	local h=$1 esc t
+	PASTE=""
+	((${#h} >= 2 && ${#h} % 2 == 0 && ${#h} <= 2 * PASTE_MAX)) && [[ $h =~ ^[0-9a-f]+$ ]] || return 1
+	paste_hex "$h" || return 1
+	printf -v PASTE '%b' "$ESC"
+	# No C1 controls, bidi overrides or zero-width characters (clean), and something to paste.
+	t=${PASTE//[$'\t\n']/} esc=$t
+	clean t
+	[[ $t == "$esc" && -n ${PASTE//[[:space:]]/} ]]
+}
+paste_hex() { # paste_hex HEX -> ESC: as \xHH escapes; fails on a control character but LF and tab, or DEL
+	ESC=""
+	[[ $1 =~ ^(..)*(0[0-8]|0[b-f]|1.|7f) ]] && return 1
+	ESC=$(sed 's/../\\x&/g' <<<"$1")
+}
+paste_send() { # paste_send %ID HEX: to a pane on this computer, as a bracketed paste, not submitted
+	local b="revive-answer-$$"
+	paste_ok "$2" || return 2
+	printf '%s' "$PASTE" | tm load-buffer -b "$b" - || return 1
+	# -p: marked as a paste (the agent asked for that), so a line break isn't Enter; -r: as
+	# LF, which tmux would otherwise turn into CR; -d: the buffer goes with it.
+	tm paste-buffer -p -r -d -b "$b" -t "$1"
+}
+pane_here() { grep -qxF -- "$1" <<<"$(tm list-panes -a -F '#{pane_id}' 2>/dev/null)"; }
+# peek_lines %ID N -> PL: the pane's bottom N rows exactly, blank ones included (a $( ) would
+# drop those), cleaned; many blank rows under its last text cut to one (see peek_rows).
+peek_lines() {
+	local -a L
+	local i start l
+	PL=()
+	mapfile -t L < <(tm capture-pane -p -t "$1" 2>/dev/null)
+	blank_tail L
+	start=$((${#L[@]} - $2))
+	((start < 0)) && start=0
+	for ((i = start; i < ${#L[@]}; i++)); do
+		l=${L[i]}
+		clean l
+		PL+=("$l")
+	done
+}
+# peek_settled %ID N -> PL: the same once the keys just sent have landed: looked at every 30 ms
+# until a look is the one before it again, 0.3 s at most.
+peek_settled() {
+	local i last="" now
+	for ((i = 0; i < 10; i++)); do
+		sleep 0.03
+		peek_lines "$1" "$2"
+		printf -v now '%s\n' "${PL[@]}"
+		[[ $now == "$last" ]] && break
+		last=$now
+	done
+}
+# serve %ID N: one ssh connection for a whole answer (CHAN_SINCE). Requests come one a line:
+#   keys KEY...   keys for the question, 1 to 16, each one key_ok takes
+#   paste HEX     a written answer, as --paste takes it
+#   peek          the screen alone
+# Each is answered with a line, sent, screen, gone (no such pane), bad (not a request it takes)
+# or fail (tmux didn't take it), and the number of the pane's bottom rows that follow it (its
+# screen, once the keys have landed). The screen goes first, unasked. It ends when its input
+# does, or after half an hour with no request. A request is read 90001 characters at most, and
+# a row sent 1000 at most (the panel there takes 4096, and shows 500).
+serve_reply() { # serve_reply %ID N WORD [now|settled]
+	local i
+	PL=()
+	[[ ${4:-} == now ]] && peek_lines "$1" "$2"
+	[[ ${4:-} == settled ]] && peek_settled "$1" "$2"
+	for i in "${!PL[@]}"; do PL[i]=${PL[i]:0:1000}; done
+	printf '%s %d\n' "$3" "${#PL[@]}"
+	((${#PL[@]})) && printf '%s\n' "${PL[@]}"
+	return 0
+}
+serve() {
+	local id=$1 n=$2 req k
+	local -a a
+	if pane_here "$id"; then serve_reply "$id" "$n" screen now; else serve_reply "$id" "$n" gone; fi
+	while IFS= read -r -n 90001 -t 1800 req; do
+		((${#req} <= 90000)) || { serve_reply "$id" "$n" bad; break; }
+		read -ra a <<<"$req"
+		case ${a[0]:-} in
+		peek)
+			((${#a[@]} == 1)) || { serve_reply "$id" "$n" bad; continue; }
+			if pane_here "$id"; then serve_reply "$id" "$n" screen now; else serve_reply "$id" "$n" gone; fi ;;
+		keys)
+			((${#a[@]} >= 2 && ${#a[@]} <= 17)) || { serve_reply "$id" "$n" bad; continue; }
+			for k in "${a[@]:1}"; do key_ok "$k" || { serve_reply "$id" "$n" bad; continue 2; }; done
+			pane_here "$id" || { serve_reply "$id" "$n" gone; continue; }
+			if keys_send "$id" "${a[@]:1}"; then serve_reply "$id" "$n" sent settled; else serve_reply "$id" "$n" fail; fi ;;
+		paste)
+			((${#a[@]} == 2)) && paste_ok "${a[1]}" || { serve_reply "$id" "$n" bad; continue; }
+			pane_here "$id" || { serve_reply "$id" "$n" gone; continue; }
+			if paste_send "$id" "${a[1]}"; then serve_reply "$id" "$n" sent settled; else serve_reply "$id" "$n" fail; fi ;;
+		*) serve_reply "$id" "$n" bad ;;
+		esac
+	done
+	exit 0
+}
+if ((PEEKMODE == 1)); then
+	pane_here "$PEEK_ID" || exit 1 # no such pane
+	peek_lines "$PEEK_ID" "$PEEK_N"
+	((${#PL[@]})) && printf '%s\n' "${PL[@]}"
+	exit 0
+fi
+if ((PEEKMODE == 2)); then
+	shift
+	[[ ${1:-} =~ ^%[0-9]+$ && ${2:-} =~ ^[1-9][0-9]?$ ]] && (($# == 2 && $2 <= 60)) ||
+		{ echo "usage: panel.sh --serve %PANE LINES (1-60)" >&2; exit 2; }
+	serve "$1" "$2"
+fi
+if ((KEYSMODE == 1)); then
+	# Asked for by another computer's panel: a pane id, then keys from the short list only.
+	shift
+	[[ ${1:-} =~ ^%[0-9]+$ ]] && (($# >= 2 && $# <= 17)) ||
+		{ echo "usage: panel.sh --keys %PANE KEY... (1-16 keys)" >&2; exit 2; }
+	for k in "${@:2}"; do key_ok "$k" || { echo "panel.sh --keys: not a key it sends" >&2; exit 2; }; done
+	pane_here "$1" || exit 1
+	keys_send "$@" && echo sent
+	exit
+fi
+if ((KEYSMODE == 2)); then
+	# The same, then the pane's bottom N rows once the keys have landed (as --peek gives them),
+	# after a line that says they were sent: one ask where it took two (KPEEK_SINCE).
+	shift
+	[[ ${1:-} =~ ^%[0-9]+$ && ${2:-} =~ ^[1-9][0-9]?$ ]] && (($# >= 3 && $# <= 18 && $2 <= 60)) ||
+		{ echo "usage: panel.sh --keys-peek %PANE LINES (1-60) KEY... (1-16 keys)" >&2; exit 2; }
+	for k in "${@:3}"; do key_ok "$k" || { echo "panel.sh --keys-peek: not a key it sends" >&2; exit 2; }; done
+	pane_here "$1" || exit 1
+	keys_send "$1" "${@:3}" || exit 1
+	echo sent
+	peek_settled "$1" "$2"
+	((${#PL[@]})) && printf '%s\n' "${PL[@]}"
+	exit 0
+fi
+if ((PASTEMODE)); then
+	# The same, for a written answer: a pane id, then its text as hex, checked by paste_ok.
+	shift
+	[[ ${1:-} =~ ^%[0-9]+$ ]] && (($# == 2)) || { echo "usage: panel.sh --paste %PANE HEX" >&2; exit 2; }
+	paste_ok "$2" || { echo "panel.sh --paste: not text it pastes" >&2; exit 2; }
+	pane_here "$1" || exit 1
+	paste_send "$1" "$2" && echo sent
+	exit
+fi
+
+# shellcheck source=help.sh
+source "$(dirname "${BASH_SOURCE[0]}")/help.sh" # the ? page
 
 ASAY="$REVIVE_ROOT/bin/agent-say"
 AMAIL="${AGENT_SAY_MAILBOX:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-say/mailbox.md}"
@@ -115,18 +322,6 @@ vlen() { # visible length of a string holding colour codes -> VLEN
 padv() { # padv TEXT WIDTH -> PADV: a coloured string padded (or cut) to WIDTH visible characters
 	vlen "$1"
 	if ((VLEN > $2)); then trim_colored "$1" "$2"; PADV=$TRIM; else printf -v PADV '%s%*s' "$1" $(($2 - VLEN)) ''; fi
-}
-# Folder and pane names, process names, mail from linked machines and ssh errors can carry
-# escape sequences (an OSC 52 clipboard write, a faked screen). clean drops C0, DEL and C1
-# controls from the named variables, so only the panel's own colour codes reach the terminal.
-# Bidi overrides and zero-width characters go too (U+200B-200F, U+202A-202E, U+2066-2069):
-# they would make a name read differently from what it is, or hide text in plain sight.
-C1="" ZW=""
-for i in {128..159}; do printf -v c '\\xc2\\x%x' "$i"; printf -v c "$c"; C1+=$c; done # UTF-8 bytes
-for c in 80{8b,8c,8d,8e,8f,aa,ab,ac,ad,ae} 81{a6,a7,a8,a9}; do printf -v c '\\xe2\\x%s\\x%s' "${c:0:2}" "${c:2}"; printf -v c "$c"; ZW+=$c; done
-clean() { # clean VAR...
-	local -n _v
-	for _v; do _v=${_v//[[:cntrl:]]/} _v=${_v//[$C1]/} _v=${_v//[$ZW]/}; done
 }
 OUT=()
 line() { OUT+=("$1"); }
@@ -1962,6 +2157,11 @@ REMOTE_PEEK_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive panel --peek'
 REMOTE_KEYS_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive panel --keys'
 REMOTE_PASTE_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive panel --paste'
 PASTE_SINCE=1.2.26 # the first tmux-revive with --paste: an older one would start a panel instead
+REMOTE_KPEEK_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive panel --keys-peek'
+REMOTE_SERVE_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive panel --serve'
+# The first tmux-revive with --keys-peek and --serve (an older one would start a panel instead):
+# keys and the screen after them in one ask, and one connection for a whole answer (chan_open).
+KPEEK_SINCE=1.2.65
 # A fixed command line: nothing from this panel or that computer goes into it.
 REMOTE_UPDATE_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive update </dev/null 2>&1'
 # agent-say name there, for the pane AGENT_SAY_PANE gives. The pane id and the name are
@@ -1969,13 +2169,15 @@ REMOTE_UPDATE_CMD='PATH="$HOME/.local/bin:$PATH" tmux-revive update </dev/null 2
 REMOTE_NAME_CMD='PATH="$HOME/.local/bin:$PATH" agent-say name'
 declare -A RFETCH_T=() RFETCH_PID=() PFETCH_T=() PFETCH_PID=() PEEK_FILES=() RVER=() ROWNER=() LUP=()
 PEEK_EVERY=$REFRESH # seconds between asks for a linked pane's screen; none while answering
+ACH="" CH_IN="" CH_OUT="" CH_PID="" CH_ASK=0 RTRIED="" # a question answered over its own connection: see chan_open
 cache_dir() { # $RDIR, for this user only (an older panel made it with the default umask)
 	[[ -d $RDIR ]] || mkdir -p "$RDIR"
 	[[ -n $(find "$RDIR" -maxdepth 0 -perm 700 2>/dev/null) ]] || chmod 700 "$RDIR" 2>/dev/null
 }
 # remote_run HOST REQUEST...: ask that computer, over the link's ssh connection, for one of
-# rows | peek %ID N | keys %ID KEY... | paste %ID HEX | update | name %ID NAME
-# (each argument checked by its caller before it gets here).
+# rows | peek %ID N | keys %ID KEY... | keys-peek %ID N KEY... | paste %ID HEX | serve %ID N |
+# update | name %ID NAME (each argument checked by its caller before it gets here). serve keeps
+# its input (chan_open's pipe); the others have none.
 remote_run() {
 	# The same socket as agent-say's link (its CONTROL), so a login opened for the link (a host
 	# that wants a password) carries these too. While the link waits for one, nothing is tried:
@@ -1983,49 +2185,91 @@ remote_run() {
 	# Nor while it is stopped on a failure: each try would be one more failed connection there
 	# (a server's fail2ban counts them). It waits for you to press B.
 	[[ -f $ASTATE/links/$1/login || -f $ASTATE/links/$1/paused ]] && return 255
-	local h=$1 l=$ASTATE/links/$1 pin=() p c
+	local h=$1 c in=/dev/null st
+	local -a ka=()
 	shift
+	# serve's connection, held for a whole answer, has its input, and ssh checks it is still
+	# there (a keepalive on that one connection: once it stops answering, it ends, no more).
+	[[ $1 == serve ]] && in=/dev/stdin ka=(-o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+	remote_how "$h" || return 255
 	# A link on its link key: the request goes as plain words, which agent-say _link there
 	# checks and runs, with that key alone, on the link's own connection, bound to the host key
 	# you confirmed (agent-say _key-opts gives the options). Never through your own open
 	# connection or the password login's: either logged in another way, so _link wouldn't run.
-	if [[ -f $l/linkkey ]]; then
-		mapfile -t pin < <(timeout 20 "$ASAY" _key-opts "$h" </dev/null 2>/dev/null)
-		((${#pin[@]})) || return 255
+	if [[ $RHOW == key ]]; then
 		# shellcheck disable=SC2086
-		timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o ConnectTimeout=5 "${pin[@]}" "$h" "_link $*" </dev/null 2>/dev/null
-		return
+		timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o ConnectTimeout=5 "${ka[@]}" "${RPINS[@]}" "$h" "_link $*" <"$in" 2>/dev/null
+		st=$?
+	else
+		# Any other link: the command line for it, as a shell there runs it.
+		case $1 in
+			rows) c=$REMOTE_ROWS_CMD ;;
+			peek) c="$REMOTE_PEEK_CMD '$2' $3" ;;
+			keys) c="$REMOTE_KEYS_CMD '$2' ${*:3}" ;;
+			keys-peek) c="$REMOTE_KPEEK_CMD '$2' $3 ${*:4}" ;;
+			paste) c="$REMOTE_PASTE_CMD '$2' $3" ;;
+			serve) c="$REMOTE_SERVE_CMD '$2' $3" ;;
+			update) c=$REMOTE_UPDATE_CMD ;;
+			name) c="AGENT_SAY_PANE='$2' $REMOTE_NAME_CMD '$3' </dev/null 2>&1" ;;
+			*) return 2 ;;
+		esac
+		if [[ $RHOW == ride ]]; then
+			# shellcheck disable=SC2086
+			timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} "${ka[@]}" "${RPINS[@]}" "$h" "$c" <"$in" 2>/dev/null
+		else
+			# shellcheck disable=SC2086 # AGENT_SAY_SSH may carry its own arguments, as in agent-say
+			timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=5 -o ControlMaster=auto \
+				-o "ControlPath=$ASTATE/ssh-%C" -o ControlPersist=120 "${ka[@]}" "${RPINS[@]}" "$h" "$c" <"$in" 2>/dev/null
+		fi
+		st=$?
 	fi
-	# Any other link: the command line for it, as a shell there runs it.
-	case $1 in
-		rows) c=$REMOTE_ROWS_CMD ;;
-		peek) c="$REMOTE_PEEK_CMD '$2' $3" ;;
-		keys) c="$REMOTE_KEYS_CMD '$2' ${*:3}" ;;
-		paste) c="$REMOTE_PASTE_CMD '$2' $3" ;;
-		update) c=$REMOTE_UPDATE_CMD ;;
-		name) c="AGENT_SAY_PANE='$2' $REMOTE_NAME_CMD '$3' </dev/null 2>&1" ;;
-		*) return 2 ;;
-	esac
+	# A failed ask works the way there out afresh the next time. Asked from a subshell (a $( ),
+	# a pipe, a fetch in the background), the panel itself is told by a file (remote_how).
+	((st && ${ANSWERING:-0})) && { unset 'RHOWS[$h]'; : >"$ASTATE/panel/forget.$$.$h" 2>/dev/null; }
+	return "$st"
+}
+# remote_how HOST -> RHOW (key, ride, pin or plain) and RPINS, the ssh options for it (from
+# agent-say _key-opts, _ride or _pin), or 1: it can't be asked. While a question is answered,
+# the way found first is kept (RHOWS) for the rest of the answer, rather than agent-say starting
+# again for every key (a tenth of a second or more each time); a failed ask lets it go, and so
+# does the answer's end.
+declare -A RHOWS=()
+remote_how() {
+	local h=$1 l=$ASTATE/links/$1 p
+	RHOW="" RPINS=()
+	# An ask from a subshell failed (remote_run): the way kept is let go. The panel itself takes
+	# the file away; a subshell leaves it there, so the panel sees it too.
+	if [[ -e $ASTATE/panel/forget.$$.$h ]]; then
+		[[ $BASHPID == "$$" ]] && rm -f "$ASTATE/panel/forget.$$.$h"
+		unset 'RHOWS[$h]'
+	fi
+	if ((${ANSWERING:-0})) && [[ -n ${RHOWS[$h]:-} ]]; then
+		IFS=$'\x1f' read -ra RPINS <<<"${RHOWS[$h]}"
+		RHOW=${RPINS[0]} RPINS=("${RPINS[@]:1}")
+		return 0
+	fi
+	if [[ -f $l/linkkey ]]; then
+		RHOW=key
+		mapfile -t RPINS < <(timeout 20 "$ASAY" _key-opts "$h" </dev/null 2>/dev/null)
+		((${#RPINS[@]})) || return 1
 	# Bound to the host key you confirmed for the link, as agent-say's own calls are: ssh checks
 	# it against the link's pin, whatever the ssh config says. agent-say _pin checks it afresh
-	# on every call (a key revoked since, the fingerprint changed) and rebuilds it as needed; a
-	# link it refuses gets nothing sent.
+	# (a key revoked since, the fingerprint changed) and rebuilds it as needed; a link it
+	# refuses gets nothing sent.
 	# Or through your own open ssh connection to it, as the link's poller goes (agent-say _ride
 	# says when, and how: it shows the key confirmed for the link, and no new connection is made).
-	if [[ -s $l/fingerprint ]] && mapfile -t pin < <(timeout 20 "$ASAY" _ride "$h" </dev/null 2>/dev/null) && ((${#pin[@]})); then
-		# shellcheck disable=SC2086
-		timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} "${pin[@]}" "$h" "$c" </dev/null 2>/dev/null
-		return
-	fi
-	pin=()
-	if [[ -s $l/fingerprint ]]; then
-		p=$(timeout 20 "$ASAY" _pin "$h" </dev/null 2>/dev/null) && [[ -s $p ]] || return 255
-		pin=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$p" -o GlobalKnownHostsFile=/dev/null
+	elif [[ -s $l/fingerprint ]] && mapfile -t RPINS < <(timeout 20 "$ASAY" _ride "$h" </dev/null 2>/dev/null) && ((${#RPINS[@]})); then
+		RHOW=ride
+	elif [[ -s $l/fingerprint ]]; then
+		RHOW=pin
+		p=$(timeout 20 "$ASAY" _pin "$h" </dev/null 2>/dev/null) && [[ -s $p ]] || return 1
+		RPINS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$p" -o GlobalKnownHostsFile=/dev/null
 			-o HostKeyAlias=agent-say-confirmed -o CheckHostIP=no -o UpdateHostKeys=no)
+	else
+		RHOW=plain RPINS=()
 	fi
-	# shellcheck disable=SC2086 # AGENT_SAY_SSH may carry its own arguments, as in agent-say
-	timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=5 -o ControlMaster=auto \
-		-o "ControlPath=$ASTATE/ssh-%C" -o ControlPersist=120 "${pin[@]}" "$h" "$c" </dev/null 2>/dev/null
+	((${ANSWERING:-0})) && printf -v "RHOWS[$h]" '%s\x1f' "$RHOW" "${RPINS[@]}"
+	return 0
 }
 fetch_rows() { remote_run "$1" rows; }
 # rows_get HOST FILE: the rows into FILE, through a temporary file of its own (two panels may
@@ -2119,7 +2363,9 @@ remote_peek() { # remote_peek LINES -> L: the selected linked pane's screen, or 
 RPEEK_FOR="" RPEEK_AT="" RPEEK=()
 peek_look() {
 	local f="$RDIR/$1.peek-${2#%}" l
-	if ((ONCE)); then peek_fetch "$1" "$2" "$3" "$f" now; else peek_fetch "$1" "$2" "$3" "$f"; fi
+	# While a question is answered over its own connection (ACH, chan_open), the screen comes there.
+	if ((ONCE)); then peek_fetch "$1" "$2" "$3" "$f" now
+	elif [[ $ACH != on && $ACH != dead ]]; then peek_fetch "$1" "$2" "$3" "$f"; fi
 	RPEEK_AT="" RPEEK=()
 	if [[ -f $f ]] && young "$f"; then
 		RPEEK_AT=new
@@ -2327,6 +2573,7 @@ xssh_sort() { # X_SSH and X_WHERE, as pairs, in order of host and then where
 # ------------------------------------------------------------------ sections
 SEL=0 SEL_ID="" PEEK=${REVIVE_PANEL_PEEK:-0} PEEK_SEL="" PEEK_ALL=${REVIVE_PANEL_PEEK:-0} ANSWERING=0 FLASH="" FLASH_T=0 TICK=0
 QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QFTXT="" QCUR="" QASK=0 QWROTE=() # answering a free-text choice: see question_free
+QSPIN="" QSPIN_ST=0 QKP=0 # keys on their way to a linked computer's question: see send_answer
 # nav: this frame only moves the selection. Then the messages, links and saves (MSG, SIDE) are
 # kept from the last frame, unless MSG_OLD says they're due a look (new panes were gathered,
 # or they were hidden). TCOLS and TLINES: the terminal's size, asked again with the panes.
@@ -2803,13 +3050,6 @@ draw_peek() { # draw_peek LINES: the bottom of the selected pane's screen, or th
 # back PB rows from the bottom, with a scroll bar in BAR-COLOUR. A line wider than the box
 # goes on in the rows under it (peek_wrap), so none of it is lost: the pane can be as wide as
 # the panel, and the box is narrower by its border and scroll bar.
-blank_tail() { # blank_tail ARRAY: more than 3 blank rows at its end cut to 1
-	local -n bt=$1
-	local k=${#bt[@]}
-	while ((k)) && [[ -z ${bt[k - 1]//[[:space:]]/} ]]; do ((k--)); done
-	((${#bt[@]} - k > 3)) && bt=("${bt[@]:0:k+1}")
-	return 0
-}
 # peek_wrap WIDTH -> PWL, PWS, PWH: L as the box's rows, a line too long for WIDTH carried on in
 # the rows under it, broken at a space when there's one in its second half. The rows it goes
 # on in start as far in as the line's text does (a choice's, after its number), so a wrapped
@@ -2890,6 +3130,7 @@ peek_rows() {
 # go to the pane until Ctrl-]); a chat with the agent is O, in the pane itself.
 draw_question() { # draw_question LINES
 	local id=${P_ID[SEL]:-} i keys ek name=${P_NAME[SEL]:-${P_LOC[SEL]:-}} ft=""
+	local -a fits
 	# Focused, or answering, its title says so; its band stays magenta, the asking colour.
 	((WF == 1)) && ft="▸ "
 	if ((ANSWERING)); then
@@ -2902,10 +3143,13 @@ draw_question() { # draw_question LINES
 		ek=$KC
 		kcs Esc " or" "Ctrl-]" " leaves"
 		# Short of room, "keys go to" goes first (the title names the pane), then how to leave
-		# (the key bar says it too).
+		# (the key bar says it too). While keys are on their way to a linked computer (QSPIN),
+		# the spinner and where they're going stand in its place, then the spinner alone.
 		tab "${ft}QUESTION · $name" 5
 		vlen "$TAB"; i=$VLEN
-		for keys in "$B${BMAG}keys go to $name$R  $ek  $KC" "$ek  $KC" "$ek"; do
+		fits=("$B${BMAG}keys go to $name$R  $ek  $KC" "$ek  $KC" "$ek")
+		[[ -n $QSPIN ]] && fits=("$B$BMAG⟳ sending to $QSPIN…$R  $ek  $KC" "$B$BMAG⟳ sending to $QSPIN…$R  $ek" "$B$BMAG⟳$R  $ek" "$ek")
+		for keys in "${fits[@]}"; do
 			vlen "$keys"; ((VLEN <= W - 8 - i)) && break
 		done
 	else
@@ -4076,25 +4320,8 @@ pick_box() {
 }
 
 # ------------------------------------------------------------------ answering a question
-# Keys for a question, as they travel: tmux key names from a short list, or literal text as
-# lit:HEX. Hex, so no shell on the way, here or on a linked computer, can read anything into
-# it. Checked before a command line is built from them, and again where they're sent.
-# No Escape: in Claude Code's question it cancels, and the agent is told you declined.
-KEY_RE='^(Up|Down|Left|Right|Home|End|PPage|NPage|IC|DC|Enter|Tab|BTab|BSpace|Space|C-[a-z])$'
-key_ok() { # key_ok TOKEN: may it be sent? A lit: token's text -> LIT (64 characters at most)
-	local h=${1#lit:} i esc="" t
-	LIT=""
-	[[ $1 =~ $KEY_RE ]] && return 0
-	[[ $1 == lit:* && $h =~ ^([0-9a-f]{2}){1,192}$ ]] || return 1
-	for ((i = 0; i < ${#h}; i += 2)); do
-		[[ ${h:i:2} =~ ^([01].|7f)$ ]] && return 1 # no C0 controls (NUL least of all), no DEL
-		esc+="\\x${h:i:2}"
-	done
-	printf -v LIT '%b' "$esc"
-	t=$LIT
-	clean t # and no C1 controls, bidi overrides or zero-width characters
-	[[ -n $LIT && $t == "$LIT" && ${#LIT} -le 64 ]]
-}
+# The checks on what a question is sent (key_ok, paste_ok) are at the top, with the requests
+# from other computers they guard.
 lit_tokens() { # lit_tokens TEXT -> TOKS+=: typed text as lit: tokens, 32 characters each
 	local t=$1 x
 	while [[ -n $t ]]; do
@@ -4102,43 +4329,148 @@ lit_tokens() { # lit_tokens TEXT -> TOKS+=: typed text as lit: tokens, 32 charac
 		TOKS+=("lit:$x") t=${t:32}
 	done
 }
-keys_send() { # keys_send %ID TOKEN...: to a pane on this computer, every token checked first
-	local id=$1 k
-	shift
-	for k; do key_ok "$k" || return 2; done
-	for k; do
-		key_ok "$k"
-		if [[ $k == lit:* ]]; then tm send-keys -t "$id" -l -- "$LIT" || return 1
-		else tm send-keys -t "$id" "$k" || return 1; fi
+# A question on a linked computer whose tmux-revive is KPEEK_SINCE or newer is answered over one
+# ssh connection, opened at the first look and held for the whole answer: panel.sh serve there
+# takes the keys, written answers and looks a line at a time, and answers each with the screen
+# (chan_open). Every key then costs the time there and back, and nothing more: no ssh, agent-say
+# or panel starting up for it. An older one is asked once a key, the old way (send_answer).
+# ACH (the artwork has a CH of its own): "" not opened yet; on; no, asked the old ways; dead:
+# it failed, so nothing more is sent this answer and no connection is tried again (a server's
+# fail2ban counts them) until you answer again. CH_IN, CH_OUT: its pipe's ends. CH_ASK: a look
+# asked for and not read yet. They are set with the other links' state: peek_look reads ACH.
+chan_open() { # chan_open HOST %ID: the connection, and the screen it sends first, kept
+	local h=$1 f got
+	ACH=no
+	# The host and id are checked before they go into a command line (as remote_peek checks them).
+	[[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $2 =~ ^%[0-9]+$ ]] || { chan_lost "$h"; return 1; }
+	[[ -n ${RVER[$h]:-} ]] && ! ver_lt "${RVER[$h]}" "$KPEEK_SINCE" || return 0
+	[[ -f $ASTATE/links/$h/login || -f $ASTATE/links/$h/paused ]] && { chan_lost "$h"; return 1; }
+	cache_dir
+	f=$(mktemp -u "$RDIR/chan.XXXXXX") && mkfifo -m 600 "$f" 2>/dev/null || return 0
+	QSPIN=$h; draw
+	# Its last line, from here: how the ssh ended.
+	exec {CH_OUT}< <(trap '' INT; RTIMEOUT=86400 remote_run "$h" serve "$2" 60 <"$f" 2>/dev/null; echo "end $?")
+	CH_PID=$! # its timeout, and the ssh under that, are its children (chan_close)
+	exec {CH_IN}>"$f"
+	rm -f "$f"
+	# A login's shell there may say something first: a few lines of that are passed over.
+	chan_read 20
+	got=$?
+	QSPIN=""
+	((got == 0)) && [[ $CHW == screen || $CHW == gone ]] && { ACH=on; chan_keep "$h" "$2"; return 0; }
+	# It answered, but not as serve does (too old after all, or its shell said too much): the
+	# old ways, on the connections they use. Not reached at all, or no answer in time: no more.
+	if [[ -n $CHGOT && $CHST != 255 && $CHST != 124 ]]; then chan_close; ACH=no; return 0; fi
+	chan_lost "$h"
+	return 1
+}
+# chan_read [SKIP] -> CHW (sent, screen, gone, bad or fail) and CHL, the screen with it: the
+# connection's next answer, its lines checked (SKIP lines that aren't one passed over first).
+# 1: none, CHST then how its ssh ended, if it has; CHGOT, anything came at all.
+chan_read() {
+	local skip=${1:-0} hd n l
+	CHW="" CHL=() CHST="" CHGOT=""
+	while :; do
+		IFS= read -r -n 4096 -t "${RTIMEOUT:-8}" -u "$CH_OUT" hd || return 1
+		[[ $hd =~ ^end\ ([0-9]{1,3})$ ]] && { CHST=${BASH_REMATCH[1]}; return 1; }
+		CHGOT=1
+		[[ $hd =~ ^(sent|screen|gone|bad|fail)\ ([0-9]{1,2})$ ]] && ((BASH_REMATCH[2] <= 60)) && break
+		((skip-- > 0)) || return 1
 	done
+	CHW=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
+	while ((n-- > 0)); do
+		IFS= read -r -n 4096 -t "${RTIMEOUT:-8}" -u "$CH_OUT" l || return 1
+		CHL+=("$l")
+	done
+	return 0
 }
-# A written answer (free_answer) goes as one paste, hex like a lit: token, and is checked the
-# same way here and where it's pasted: text with line breaks and tabs, no other control
-# characters, PASTE_MAX bytes at most.
-PASTE_MAX=40000
-paste_ok() { # paste_ok HEX: may it be pasted? Its text -> PASTE
-	local h=$1 esc t
-	PASTE=""
-	((${#h} >= 2 && ${#h} % 2 == 0 && ${#h} <= 2 * PASTE_MAX)) && [[ $h =~ ^[0-9a-f]+$ ]] || return 1
-	paste_hex "$h" || return 1
-	printf -v PASTE '%b' "$ESC"
-	# No C1 controls, bidi overrides or zero-width characters (clean), and something to paste.
-	t=${PASTE//[$'\t\n']/} esc=$t
-	clean t
-	[[ $t == "$esc" && -n ${PASTE//[[:space:]]/} ]]
+chan_keep() { # chan_keep HOST %ID: the screen that came (CHL) in its peek file, as a peek's; gone: .fail
+	local f="$RDIR/$1.peek-${2#%}"
+	PEEK_FILES[$f]=1
+	if [[ $CHW == gone ]]; then rm -f "$f"; : >"$f.fail"; return 0; fi
+	[[ $CHW == bad ]] && return 0
+	if ((${#CHL[@]})); then printf '%s\n' "${CHL[@]}" >"$f"; else : >"$f"; fi
+	rm -f "$f.fail"
 }
-paste_hex() { # paste_hex HEX -> ESC: as \xHH escapes; fails on a control character but LF and tab, or DEL
-	ESC=""
-	[[ $1 =~ ^(..)*(0[0-8]|0[b-f]|1.|7f) ]] && return 1
-	ESC=$(sed 's/../\\x&/g' <<<"$1")
+chan_send() { # chan_send REQUEST...: one request on the connection
+	local ok=0
+	trap '' PIPE # its other end gone: a failed write, not the panel killed
+	printf '%s\n' "$*" >&"$CH_IN" 2>/dev/null && ok=1
+	trap - PIPE
+	((ok))
 }
-paste_send() { # paste_send %ID HEX: to a pane on this computer, as a bracketed paste, not submitted
-	local b="revive-answer-$$"
-	paste_ok "$2" || return 2
-	printf '%s' "$PASTE" | tm load-buffer -b "$b" - || return 1
-	# -p: marked as a paste (the agent asked for that), so a line break isn't Enter; -r: as
-	# LF, which tmux would otherwise turn into CR; -d: the buffer goes with it.
-	tm paste-buffer -p -r -d -b "$b" -t "$1"
+# chan_ask HOST %ID REQUEST...: sent, and its answer read and kept (CHW, CHL); the look still
+# out is read first. 1: the connection failed (chan_lost).
+chan_ask() {
+	local h=$1 id=$2
+	shift 2
+	if ((CH_ASK)); then
+		CH_ASK=0
+		chan_read && chan_keep "$h" "$id" || { chan_lost "$h"; return 1; }
+	fi
+	chan_send "$@" && chan_read && chan_keep "$h" "$id" || { chan_lost "$h"; return 1; }
+}
+# chan_look HOST %ID: the look asked for last, kept if it has come, and the next asked for.
+# 1: nothing new (it hasn't come yet), or the connection failed.
+chan_look() {
+	if ((CH_ASK)); then
+		read -t 0 -u "$CH_OUT" || return 1
+		CH_ASK=0
+		chan_read && chan_keep "$1" "$2" || { chan_lost "$1"; return 1; }
+	fi
+	chan_send peek || { chan_lost "$1"; return 1; }
+	CH_ASK=1
+}
+chan_lost() { # chan_lost HOST: the connection failed, so this answer ends (answer)
+	chan_close
+	ACH=dead QSPIN=""
+	flash "on $1: can't be reached to answer"
+}
+# chan_close: its pipe closed, and its ssh stopped (TERM to the timeout it runs under, which
+# hands it on), not left to linger after a stall. Never started again from here.
+chan_close() {
+	[[ -n $CH_IN ]] && exec {CH_IN}>&-
+	[[ -n $CH_OUT ]] && exec {CH_OUT}<&-
+	if [[ -n $CH_PID ]]; then
+		pkill -TERM -P "$CH_PID" 2>/dev/null
+		kill -TERM "$CH_PID" 2>/dev/null
+	fi
+	CH_IN="" CH_OUT="" CH_PID="" CH_ASK=0
+	return 0
+}
+# q_predict Up|Down: the cursor (❯) moved on QL to the choice under or over it, as the agent
+# there will draw it once the key gets there, so a move over the link shows at once; the
+# screen that comes after the key replaces it (question_look). Only from one numbered choice
+# to the next, where the cursor's column is blank; otherwise nothing is moved (1).
+# QPL, QPSHOT: the moved lines; QPBASE, the screen they were moved from.
+QPL=() QPSHOT="" QPBASE=""
+q_predict() {
+	local i c=-1 t=-1 col n m
+	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
+		[[ ${QL[i]} =~ ^[[:space:]│]*❯ ]] || continue
+		[[ ${QL[i]} =~ ^([[:space:]│]*)❯[[:space:]]*([0-9]{1,3})\. ]] || return 1
+		c=$i col=${#BASH_REMATCH[1]} n=$((10#${BASH_REMATCH[2]}))
+		break
+	done
+	((c >= 0)) || return 1
+	if [[ $1 == Down ]]; then
+		m=$((n + 1))
+		for ((i = c + 1; i < ${#QL[@]}; i++)); do
+			[[ ${QL[i]} =~ ^[[:space:]│]*([0-9]{1,3})\. ]] && ((10#${BASH_REMATCH[1]} == m)) && { t=$i; break; }
+		done
+	else
+		m=$((n - 1))
+		for ((i = c - 1; i >= 0; i--)); do
+			[[ ${QL[i]} =~ ^[[:space:]│]*([0-9]{1,3})\. ]] && ((10#${BASH_REMATCH[1]} == m)) && { t=$i; break; }
+		done
+	fi
+	((t >= 0 && m >= 1)) && [[ ${QL[t]:col:1} == " " ]] || return 1
+	[[ -n $QPSHOT ]] || QPBASE=$QSHOT
+	QL[c]="${QL[c]:0:col} ${QL[c]:col+1}"
+	QL[t]="${QL[t]:0:col}❯${QL[t]:col+1}"
+	QPL=("${QL[@]}")
+	printf -v QPSHOT '%s\n' "${QL[@]}"
+	return 0
 }
 paste_answer() { # paste_answer TEXT: into the selected pane's question, here or over the link
 	local h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} x out st
@@ -4149,22 +4481,67 @@ paste_answer() { # paste_answer TEXT: into the selected pane's question, here or
 	if [[ -z ${RVER[$h]:-} ]] || ver_lt "${RVER[$h]}" "$PASTE_SINCE"; then
 		flash "on $h: can't take a written answer (update tmux-revive there)"; return 1
 	fi
+	[[ $ACH == dead ]] && { flash "on $h: can't be reached to answer"; return 1; }
+	QSPIN=$h QSPIN_ST=0 QKP=0
+	draw
+	if [[ $ACH == on ]]; then
+		chan_ask "$h" "$id" paste "$x" || return 1
+		QSPIN=""
+		[[ $CHW == sent ]] && { QKP=1; return 0; }
+		flash "on $h: the answer didn't get through"; return 1
+	fi
 	out=$(remote_run "$h" paste "$id" "$x")
 	st=$?
+	QSPIN=""
 	[[ $out == sent ]] && return 0
 	if ((st == 124 || st == 255)); then flash "on $h: can't be reached to answer"
 	else flash "on $h: the answer didn't get through"; fi
 	return 1
 }
-pane_here() { grep -qxF -- "$1" <<<"$(tm list-panes -a -F '#{pane_id}' 2>/dev/null)"; }
 send_answer() { # send_answer TOKEN...: to the selected pane, here or over the link
-	local h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} out st k
+	local h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} out st k f t
+	local -a A
 	if [[ -z $h ]]; then keys_send "${P_ID[SEL]}" "$@" && return; flash "the keys didn't reach that pane"; return 1; fi
 	[[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $id =~ ^%[0-9]+$ ]] || return 1
 	for k; do key_ok "$k" || return 1; done
-	out=$(remote_run "$h" keys "$id" "$@")
-	st=$?
-	[[ $out == sent ]] && return 0
+	[[ $ACH == dead ]] && { flash "on $h: can't be reached to answer"; return 1; }
+	# Up or Down moves the choice here at once (q_predict); and the spinner turns till the
+	# screen after the keys has come.
+	(($# == 1)) && [[ $1 == Up || $1 == Down ]] && q_predict "$1" && question_free
+	QSPIN=$h QSPIN_ST=0 QKP=0
+	draw
+	if [[ $ACH == on ]]; then
+		chan_ask "$h" "$id" keys "$@" || return 1
+		QSPIN=""
+		[[ $CHW == sent ]] && { QKP=1; return 0; }
+		flash "on $h: the keys didn't get through"; return 1
+	fi
+	if [[ -n ${RVER[$h]:-} ]] && ! ver_lt "${RVER[$h]}" "$KPEEK_SINCE"; then
+		# The keys and the screen after them, in one ask: kept as a peek would keep it. What is
+		# being asked for now was asked before the keys, so it's let go first (peek_drop).
+		peek_drop "$h" "$id"
+		cache_dir
+		f="$RDIR/$h.peek-${id#%}"
+		t=$(mktemp "$f.XXXXXX") || return 1
+		remote_run "$h" keys-peek "$id" 60 "$@" | head -c 65536 >"$t"
+		st=${PIPESTATUS[0]}
+		mapfile -t A <"$t"
+		QSPIN=""
+		if ((st == 0 || st == 141)) && [[ ${A[0]:-} == sent ]]; then
+			PEEK_FILES[$f]=1
+			if ((${#A[@]} > 1)); then printf '%s\n' "${A[@]:1}" >"$t"; else : >"$t"; fi
+			mv -f "$t" "$f"; rm -f "$f.fail"
+			QKP=1
+			return 0
+		fi
+		rm -f "$t"
+		out=${A[*]}
+	else
+		out=$(remote_run "$h" keys "$id" "$@")
+		st=$?
+		[[ $out == sent ]] && { QSPIN_ST=1; return 0; } # it turns till the next look's ask is back
+		QSPIN=""
+	fi
 	if ((st == 124 || st == 255)); then flash "on $h: can't be reached to answer"
 	elif ((st == 0 || st == 1)) && [[ -z $out ]]; then flash "on $h: can't answer from here (update tmux-revive there)"
 	else flash "on $h: the keys didn't get through"; fi
@@ -4172,14 +4549,38 @@ send_answer() { # send_answer TOKEN...: to the selected pane, here or over the l
 }
 # question_look -> QL, QRAW, QSHOT: the selected pane's screen while answering. A pane here
 # is one capture-pane. A linked computer's comes in its peek file, which changes only when a
-# fetch comes back, so while one is still out there's nothing new to read.
+# fetch comes back (or over the connection, chan_look), so while one is still out there's
+# nothing new to read. A choice moved here (q_predict) stays moved while the screen that comes
+# is still the one from before the keys; the screen after them always wins.
 question_look() {
-	local i k="${P_HOST[SEL]:-} ${P_RID[SEL]:-}"
+	local i h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} busy=0
 	local -a L
-	if [[ -n ${P_HOST[SEL]:-} ]]; then
-		[[ -n $QSHOT && -n ${PFETCH_PID[$k]:-} ]] && kill -0 "${PFETCH_PID[$k]}" 2>/dev/null && return
+	if [[ -n $h ]]; then
+		[[ -z $ACH ]] && chan_open "$h" "$id"
+		if [[ $ACH == on ]]; then
+			chan_look "$h" "$id" || [[ -z $QSHOT && $ACH == on ]] || return
+		elif [[ $ACH == dead ]]; then
+			return
+		else
+			[[ -n ${PFETCH_PID[$h $id]:-} ]] && kill -0 "${PFETCH_PID[$h $id]}" 2>/dev/null && busy=1
+			((busy)) && [[ -n $QSHOT ]] && return
+			# The ask after the keys has come back: this look reads it, and the spinner stops.
+			((QSPIN_ST == 2 && !busy)) && QSPIN="" QSPIN_ST=0
+			# The way there worked out here, once, for the asks that go in the background too.
+			# An ask that failed since (forget, remote_run): worked out afresh.
+			[[ -e $RDIR/forget.$$.$h ]] && RTRIED=""
+			[[ -n $RTRIED || -f $ASTATE/links/$h/login || -f $ASTATE/links/$h/paused ]] || { RTRIED=1; remote_how "$h"; }
+		fi
+		QKP=0
 		remote_peek 60
+		((QSPIN_ST == 1)) && QSPIN_ST=2 # the ask this look began is the one after the keys
 		QL=("${L[@]}")
+		printf -v QSHOT '%s\n' "${QL[@]}"
+		if [[ -n $QPSHOT ]]; then
+			if [[ -n $QSPIN && $QSHOT == "$QPBASE" ]]; then QL=("${QPL[@]}") QSHOT=$QPSHOT
+			else QPSHOT="" QPBASE="" QPL=(); fi
+		fi
+		return
 	else
 		mapfile -t QRAW < <(tm capture-pane -p -t "${P_ID[SEL]}" 2>/dev/null)
 		QL=("${QRAW[@]}")
@@ -4236,10 +4637,22 @@ q_fresh() {
 	local i n=0 last="" h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} f
 	local -a AL
 	if [[ -n $h ]]; then
-		peek_drop "$h" "$id"
 		f="$RDIR/$h.peek-${id#%}"
-		peek_fetch "$h" "$id" 60 "$f" now
-		QSHOT="" # the look reads what just came (and asks again, as answering does after a key)
+		[[ -z $ACH ]] && chan_open "$h" "$id"
+		# Keys just sent that brought the screen after them back (QKP): that is the question now.
+		if ((QKP)); then
+			:
+		elif [[ $ACH == on ]]; then
+			QSPIN=$h; draw
+			chan_ask "$h" "$id" peek
+			QSPIN=""
+		elif [[ $ACH != dead ]]; then
+			QSPIN=$h; draw
+			peek_drop "$h" "$id"
+			peek_fetch "$h" "$id" 60 "$f" now
+			QSPIN="" QSPIN_ST=0
+		fi
+		QSHOT="" QPSHOT="" QPBASE="" QPL=() # the look reads what just came (and asks again, as answering does after a key)
 		question_look
 		[[ -f $f ]] && mapfile -t AL < <(tail -n 60 "$f")
 		lines_state AL
@@ -4313,13 +4726,17 @@ free_answer() {
 # Questions only: a chat with the agent is O, in its own pane.
 answer() {
 	local h=${P_HOST[SEL]:-} id=${P_ID[SEL]:-} k rest seq txt st got gone=0 why=left pend="" INTR=0 f
-	local shot="" sent=0 skips=0 idle=0 poll=0 tl=0 w to
+	local shot="" spun="" sent=0 skips=0 idle=0 poll=0 tl=0 w to
 	local -a TOKS AL
 	[[ ${P_STATE[SEL]:-} == asking ]] || return 0
 	[[ -n $h ]] && id=${P_RID[SEL]:-}
 	[[ $id =~ ^%[0-9]+$ ]] || return 0
 	ANSWERING=1 PEEK_EVERY=0 PREV=() ATOP=() QL=() QRAW=() QSHOT="" PB=0 # the dialog, at the bottom
 	QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QWROTE=() FLASH="" # the bar shows only this question's flash
+	# A linked computer's: its connection opened at the first look (chan_open), the way there
+	# found once (RHOWS), no keys on their way (QSPIN) or choice moved ahead of them (QPSHOT).
+	ACH="" RHOWS=() RTRIED="" QSPIN="" QSPIN_ST=0 QKP=0 QPSHOT="" QPBASE="" QPL=()
+	rm -f "$RDIR/forget.$$."* 2>/dev/null
 	trap 'INTR=1' INT
 	while :; do
 		# Keys already waiting behind the ones just sent go first, so they reach the agent together
@@ -4330,8 +4747,11 @@ answer() {
 			skips=0
 			tl=${EPOCHREALTIME//[.,]/} # in µs: when this look began
 			question_look
-			# Drawn only when there's something new to show (a resize empties PREV).
-			if [[ $QSHOT != "$shot" || ${#PREV[@]} == 0 ]]; then question_free; draw; shot=$QSHOT
+			# Its connection failed: the flash says so, and nothing more is sent (no retries).
+			[[ $ACH == dead ]] && { why=failed; break; }
+			# Drawn only when there's something new to show (a resize empties PREV), or the
+			# spinner has started or stopped.
+			if [[ $QSHOT != "$shot" || $QSPIN != "$spun" || ${#PREV[@]} == 0 ]]; then question_free; draw; shot=$QSHOT spun=$QSPIN
 			elif [[ -n $FLASH ]] && ((SECONDS - FLASH_T >= 5)); then FLASH=""; draw; fi # its time is up
 			if ((idle)); then
 				# Still asking? Twice not, in a row, means answered (one look can catch a redraw).
@@ -4437,7 +4857,10 @@ answer() {
 		[[ -n $h ]] && peek_drop "$h" "$id"
 		sent=1 poll=12
 	done
+	[[ -n $h ]] && chan_close
 	ANSWERING=0 PEEK_EVERY=$REFRESH PREV=() ATOP=() QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QWROTE=()
+	ACH="" RHOWS=() RTRIED="" QSPIN="" QSPIN_ST=0 QKP=0 QPSHOT="" QPBASE="" QPL=()
+	rm -f "$RDIR/forget.$$."* 2>/dev/null
 	trap 'exit 0' INT
 	case $why in
 	left) flash "left the question; nothing more was sent" ;;
@@ -5343,7 +5766,7 @@ SNAP_VARS=(
 	# The notices waiting (the first in a box over the frame), and the loading box, which holds
 	# them back (notice_up). Their box (NB, NB_KEY) is made from these and the size, never kept.
 	a:NOTICES s:LBOX
-	s:ANSWERING a:ATOP s:ATOP_BH a:QL s:QFREE s:QFREEN s:QON s:QEMPTY s:QHAS
+	s:ANSWERING a:ATOP s:ATOP_BH a:QL s:QFREE s:QFREEN s:QON s:QEMPTY s:QHAS s:QSPIN
 )
 declare -A SNAP_T=()
 for v in "${SNAP_VARS[@]}"; do SNAP_T[${v#?:}]=${v%%:*}; done
@@ -5416,42 +5839,6 @@ snap_set() { # snap_set ARRAY: empty it. snap_set NAME KEY VALUE: one element (K
 }
 
 # ------------------------------------------------------------------ main
-if ((PEEKMODE)); then
-	# The pane's bottom rows exactly, blank ones included (a $( ) would drop those).
-	pane_here "$PEEK_ID" || exit 1 # no such pane
-	mapfile -t L < <(tm capture-pane -p -t "$PEEK_ID" 2>/dev/null)
-	end=$((${#L[@]} - 1))
-	# Many blank rows under its last text would fill what was asked for (see peek_rows).
-	blank_tail L
-	end=$((${#L[@]} - 1))
-	start=$((end - PEEK_N + 1))
-	((start < 0)) && start=0
-	for ((i = start; i <= end; i++)); do
-		l=${L[i]}
-		clean l
-		printf '%s\n' "$l"
-	done
-	exit 0
-fi
-if ((KEYSMODE)); then
-	# Asked for by another computer's panel: a pane id, then keys from the short list only.
-	shift
-	[[ ${1:-} =~ ^%[0-9]+$ ]] && (($# >= 2 && $# <= 17)) ||
-		{ echo "usage: panel.sh --keys %PANE KEY... (1-16 keys)" >&2; exit 2; }
-	for k in "${@:2}"; do key_ok "$k" || { echo "panel.sh --keys: not a key it sends" >&2; exit 2; }; done
-	pane_here "$1" || exit 1
-	keys_send "$@" && echo sent
-	exit
-fi
-if ((PASTEMODE)); then
-	# The same, for a written answer: a pane id, then its text as hex, checked by paste_ok.
-	shift
-	[[ ${1:-} =~ ^%[0-9]+$ ]] && (($# == 2)) || { echo "usage: panel.sh --paste %PANE HEX" >&2; exit 2; }
-	paste_ok "$2" || { echo "panel.sh --paste: not text it pastes" >&2; exit 2; }
-	pane_here "$1" || exit 1
-	paste_send "$1" "$2" && echo sent
-	exit
-fi
 if ((SHOWMODE)); then
 	# Once asked for by another computer's J, to select a pane here and switch the client used
 	# last to it. That moved focus away from whoever was working here, so it changes nothing

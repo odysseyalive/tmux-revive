@@ -175,7 +175,7 @@ impl G {
                 "FOCUS" | "PO" | "PB" | "MO" | "SO" | "MMAN" | "HELP_TOP" | "FLASH_T" | "LBOX" | "ANSWERING" | "QFREE" | "QON" | "QEMPTY"
                 | "QHAS" => Some(b"0".to_vec()),
                 "ATOP_BH" => Some(b"3".to_vec()),
-                "PB_FOR" | "PEEK_SEL" | "FLASH" | "QFREEN" | "INTRO_ON" => Some(Vec::new()),
+                "PB_FOR" | "PEEK_SEL" | "FLASH" | "QFREEN" | "INTRO_ON" | "QSPIN" => Some(Vec::new()),
                 "MOLD" => look.map(|l| l.mold.to_string().into_bytes()),
                 "MWAIT" => look.map(|l| l.mwait.to_string().into_bytes()),
                 "MSG_INTRO" => look.map(|l| l.msg_intro.clone()),

@@ -136,6 +136,8 @@ pub struct State {
     pub atop_bh: i64,
     pub qon: i64,
     pub qempty: i64,
+    /// QSPIN: the linked computer keys are on their way to, while answering ("" none)
+    pub qspin: Bytes,
     pub mold: i64,
     pub mwait: i64,
     pub msg_intro: Bytes,

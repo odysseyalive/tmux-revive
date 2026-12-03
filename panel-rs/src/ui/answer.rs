@@ -13,11 +13,17 @@
 //! does under any box (Ui::pump): PANES, the clock and the art keep moving, the plan's one
 //! intended change from bash's frozen ATOP. free_answer's box is the UI's: the worker asks for
 //! it and waits for its text (or none, closed), reading no keys while it is up.
+//!
+//! A linked computer's question goes as bash's does: over one connection held for the whole
+//! answer where that computer's tmux-revive takes it (chan_open: panel.sh serve there), else a
+//! key and the screen after it in one ask (keys-peek), else keys and a peek; an Up or Down moves
+//! the choice here at once (q_predict), and the title's spinner (Ev::Spin) turns while keys are
+//! on their way. A connection that fails ends the answer: nothing is tried again.
 
 use super::boxes::BoxHost;
 use super::modal::{Rd, Woke};
 use super::{term, Ui};
-use crate::collect::links::{remote_run, LinkCfg};
+use crate::collect::links::{remote_argv, remote_run, Hows, LinkCfg, KPEEK_SINCE};
 use crate::collect::sh::{self, Bytes};
 use crate::collect::{agents::lines_state, m, G, HOST_RE};
 use crate::compat::{blen, chars, clean, is_cntrl, is_space, re, substr};
@@ -120,6 +126,61 @@ pub struct Q {
     pub qcur: Bytes,
     pub qask: bool,
     pub qwrote: Vec<Bytes>,
+    /// QPL, QPSHOT: the lines with a choice moved ahead of the keys (q_predict); QPBASE, the
+    /// screen they were moved from
+    pub qpl: Vec<Bytes>,
+    pub qpshot: Bytes,
+    pub qpbase: Bytes,
+}
+
+/// `printf -v QSHOT '%s\n' "${QL[@]}"`
+fn shot(ql: &[Bytes]) -> Bytes {
+    if ql.is_empty() {
+        b"\n".to_vec()
+    } else {
+        ql.iter().flat_map(|l| l.iter().copied().chain([b'\n'])).collect()
+    }
+}
+
+/// `$((10#N))` of up to three digits
+fn dec(n: &[u8]) -> i64 {
+    std::str::from_utf8(n).ok().and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+/// q_predict Up|Down: the cursor (❯) moved on QL to the choice under or over it, as the agent
+/// there will draw it once the key gets there, so a move over the link shows at once; the
+/// screen that comes after the key replaces it (look). Only from one numbered choice to the
+/// next, where the cursor's column is blank; otherwise nothing is moved (false).
+pub fn q_predict(q: &mut Q, down: bool) -> bool {
+    let cur_re = re("^[[:space:]│]*❯");
+    let curn_re = re(r"^([[:space:]│]*)❯[[:space:]]*([0-9]{1,3})\.");
+    let num_re = re(r"^[[:space:]│]*([0-9]{1,3})\.");
+    let mut cur = None;
+    for (i, l) in q.ql.iter().enumerate().rev() {
+        if !cur_re.is_match(l) {
+            continue;
+        }
+        let Some(g) = curn_re.matches(l) else { return false };
+        cur = Some((i, blen(&g[1]), dec(&g[2])));
+        break;
+    }
+    let Some((c, col, n)) = cur else { return false };
+    let m = if down { n + 1 } else { n - 1 };
+    let is_m = |i: &usize| num_re.matches(&q.ql[*i]).is_some_and(|g| dec(&g[1]) == m);
+    let t = if down { (c + 1..q.ql.len()).find(is_m) } else { (0..c).rev().find(is_m) };
+    let Some(t) = t else { return false };
+    if m < 1 || substr(&q.ql[t], col, Some(1)).unwrap_or_default() != b" " {
+        return false;
+    }
+    if q.qpshot.is_empty() {
+        q.qpbase = q.qshot.clone();
+    }
+    let put = |l: &[u8], ch: &[u8]| cat(&[&substr(l, 0, Some(col)).unwrap_or_default(), ch, &substr(l, col + 1, None).unwrap_or_default()]);
+    q.ql[c] = put(&q.ql[c], b" ");
+    q.ql[t] = put(&q.ql[t], "❯".as_bytes());
+    q.qpl = q.ql.clone();
+    q.qpshot = shot(&q.ql);
+    true
 }
 
 /// question_free -> QFREE, QFREEN, QON, QEMPTY, QHAS, QCUR, QFTXT: the question's free-text
@@ -208,7 +269,7 @@ pub trait AnsIo {
     /// q_fresh -> the question as it is now, looked at until it holds still; QASK; question_free
     fn q_fresh(&mut self, q: &mut Q);
     /// send_answer TOKEN...: false when it didn't get through (and the flash says why)
-    fn send(&mut self, toks: &[Bytes]) -> bool;
+    fn send(&mut self, q: &mut Q, toks: &[Bytes]) -> bool;
     /// paste_answer TEXT
     fn paste(&mut self, t: &[u8]) -> bool;
     /// peek_drop: a key was just sent, the screen being asked for over the link is out of date
@@ -221,6 +282,10 @@ pub trait AnsIo {
     fn edit_box(&mut self, title: &[u8], hint: &[u8], text: &[u8]) -> Option<Bytes>;
     /// EPOCHREALTIME in µs
     fn now_us(&mut self) -> i64;
+    /// `[[ $CH == dead ]]`: the answer's connection failed, so nothing more is sent
+    fn lost(&self) -> bool {
+        false
+    }
 }
 
 /// How answering ended: why=left (Esc, Ctrl-], Ctrl-C, the input closed), answered (twice not
@@ -277,7 +342,7 @@ pub fn free_answer(io: &mut dyn AnsIo, q: &mut Q, name: &[u8]) {
     while n < 12 && q.qask && q.qhas && !q.qon {
         let down = re("^[0-9]+$").is_match(&q.qcur) && crate::render::num(&q.qcur) < crate::render::num(&q.qfreen);
         let tok: &[u8] = if down { b"Down" } else { b"Up" };
-        if !io.send(&[tok.to_vec()]) {
+        if !io.send(q, &[tok.to_vec()]) {
             return;
         }
         io.q_fresh(q);
@@ -286,7 +351,7 @@ pub fn free_answer(io: &mut dyn AnsIo, q: &mut Q, name: &[u8]) {
     let mut n = 0;
     while n < 10 && q.qon && !q.qempty {
         let toks: Vec<Bytes> = (0..8).flat_map(|_| [b"C-k".to_vec(), b"C-u".to_vec()]).collect();
-        if !io.send(&toks) {
+        if !io.send(q, &toks) {
             return;
         }
         io.q_fresh(q);
@@ -346,7 +411,11 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
             skips = 0;
             tl = io.now_us(); // when this look began
             io.look(q);
-            // Drawn only when there's something new to show.
+            // Its connection failed: the flash says so, and nothing more is sent (no retries).
+            if io.lost() {
+                return Why::Failed;
+            }
+            // Drawn only when there's something new to show (the spinner's own: Ev::Spin).
             if q.qshot != shot {
                 io.question_free(q);
                 io.draw(q);
@@ -520,7 +589,7 @@ pub fn answer_loop(k: &mut dyn Keys, io: &mut dyn AnsIo, q: &mut Q, name: &[u8])
         if toks.is_empty() {
             continue;
         }
-        if !io.send(&toks) {
+        if !io.send(q, &toks) {
             return Why::Failed;
         }
         io.peek_drop();
@@ -538,6 +607,8 @@ pub enum Ev {
     Look { ql: Vec<Bytes>, screen_e: Option<Vec<Bytes>>, qon: bool, qempty: bool },
     /// flash TEXT ("" clears it)
     Flash(Bytes),
+    /// QSPIN: the linked computer keys are on their way to ("" none), for the title's spinner
+    Spin(Bytes),
     /// free_answer's box: open it, and send its text back (None: closed)
     Box { title: Bytes, hint: Bytes, text: Bytes },
     /// answering is over
@@ -631,6 +702,130 @@ impl Keys for Tty {
     }
 }
 
+/// The answer's own connection to a linked computer (bash's CH, chan_open): panel.sh serve
+/// there, its requests on its input, its answers read a line at a time by a thread of its own
+pub struct Chan {
+    child: Option<std::process::Child>,
+    input: Option<std::process::ChildStdin>,
+    rx: mpsc::Receiver<Option<Bytes>>,
+    /// lines read ahead (`read -t 0`), None its end
+    ahead: VecDeque<Option<Bytes>>,
+    /// CH_ASK: a look asked for and not read yet
+    ask: bool,
+}
+
+/// CH: "" not opened yet, on, no (asked the old ways), dead (it failed: nothing more is sent)
+pub enum Ch {
+    New,
+    On(Chan),
+    No,
+    Dead,
+}
+
+/// What a read on the connection found: CHW, CHL; or nothing, with CHGOT (anything came) and
+/// CHST (how its ssh ended, when it has)
+enum Got {
+    Answer(Bytes, Vec<Bytes>),
+    None { got: bool, st: Option<i32> },
+}
+
+impl Chan {
+    /// One line within T: Some(line), None its end or nothing in time (and which: `ended`)
+    fn line(&mut self, t: Duration) -> Result<Bytes, bool> {
+        let l = match self.ahead.pop_front() {
+            Some(l) => l,
+            None => match self.rx.recv_timeout(t) {
+                Ok(l) => l,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(false),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            },
+        };
+        l.ok_or(true)
+    }
+    /// `read -t 0 -u $CH_OUT`: something to read now
+    fn ready(&mut self) -> bool {
+        if self.ahead.is_empty() {
+            match self.rx.try_recv() {
+                Ok(l) => self.ahead.push_back(l),
+                Err(mpsc::TryRecvError::Disconnected) => self.ahead.push_back(None),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        !self.ahead.is_empty()
+    }
+    /// How its ssh ended, once it has, waited for as long as a read is (bash's `end N` line)
+    fn status(&mut self, t: Duration) -> Option<i32> {
+        let dl = Instant::now() + t;
+        loop {
+            if let Some(Ok(Some(s))) = self.child.as_mut().map(|c| c.try_wait()) {
+                use std::os::unix::process::ExitStatusExt;
+                return Some(s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)));
+            }
+            if Instant::now() >= dl {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    /// chan_read [SKIP]: the connection's next answer, its lines checked (SKIP lines that aren't
+    /// one passed over first)
+    fn read(&mut self, t: Duration, mut skip: i32) -> Got {
+        let hd_re = re("^(sent|screen|gone|bad|fail) ([0-9]{1,2})$");
+        let mut got = false;
+        let (w, n) = loop {
+            match self.line(t) {
+                Ok(hd) => {
+                    got = true;
+                    if let Some(g) = hd_re.matches(&hd) {
+                        let n = dec(&g[2]);
+                        if n <= 60 {
+                            break (g[1].clone(), n);
+                        }
+                    }
+                    if skip <= 0 {
+                        return Got::None { got, st: None };
+                    }
+                    skip -= 1;
+                }
+                Err(ended) => {
+                    let st = if ended { self.status(t) } else { None };
+                    return Got::None { got, st };
+                }
+            }
+        };
+        let mut l = Vec::new();
+        for _ in 0..n {
+            match self.line(t) {
+                Ok(x) => l.push(x),
+                Err(_) => return Got::None { got: true, st: None },
+            }
+        }
+        Got::Answer(w, l)
+    }
+    /// chan_send REQUEST: one request on the connection
+    fn send(&mut self, req: &[u8]) -> bool {
+        use std::io::Write;
+        let Some(i) = self.input.as_mut() else { return false };
+        i.write_all(&cat(&[req, b"\n"])).and_then(|_| i.flush()).is_ok()
+    }
+}
+
+impl Drop for Chan {
+    /// chan_close: its input closed, and its ssh stopped (TERM to the timeout it runs under,
+    /// which hands it on), not left to linger after a stall; then waited for out of the way
+    fn drop(&mut self) {
+        self.input.take();
+        if let Some(mut c) = self.child.take() {
+            unsafe {
+                libc::kill(c.id() as libc::pid_t, libc::SIGTERM);
+            }
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+    }
+}
+
 /// The frozen target, and all the worker asks with
 pub struct Live {
     /// P_HOST: "" for a pane here
@@ -648,6 +843,14 @@ pub struct Live {
     line: Line,
     reply: mpsc::Receiver<Option<Bytes>>,
     peek_files: Arc<Mutex<Vec<Bytes>>>,
+    /// CH: the answer's own connection
+    ch: Ch,
+    /// QSPIN, as the UI was last told it; QSPIN_ST: 1 keys sent, the next look's ask is the one
+    /// after them; 2 that ask is out
+    qspin: Bytes,
+    spin_st: u8,
+    /// QKP: the keys just sent brought the screen after them back (the peek file holds it)
+    qkp: bool,
 }
 
 impl Live {
@@ -675,6 +878,16 @@ impl Live {
             }
         }
     }
+    /// QSPIN=X, the UI told when it changes
+    fn spin(&mut self, x: &[u8]) {
+        if self.qspin != x {
+            self.qspin = x.to_vec();
+            self.line.send(Ev::Spin(x.to_vec()));
+        }
+    }
+    fn on(&self) -> bool {
+        matches!(self.ch, Ch::On(_))
+    }
     /// remote_peek 60 -> L, while it asks (P_STATE asking): its screen, or why it can't be shown
     fn remote_peek(&mut self) -> Vec<Bytes> {
         let h = self.h.clone();
@@ -683,8 +896,10 @@ impl Live {
             return l;
         }
         let id = self.id.clone();
+        // While it's answered over its own connection, the screen comes there.
+        let own = matches!(self.ch, Ch::On(_) | Ch::Dead);
         let Some(g) = self.g.as_mut() else { return l };
-        let (at, rp) = g.peek_look(&h, &id, 60);
+        let (at, rp) = if own { g.peek_read(&h, &id, 60) } else { g.peek_look(&h, &id, 60) };
         self.note_files();
         if at == b"new" {
             l = rp.iter().map(|x| substr(&clean(x), 0, Some(500)).unwrap_or_default()).collect();
@@ -692,6 +907,176 @@ impl Live {
             l = vec![Vec::new(), cat(&[b"  on ", &h, b": asking for its screen..."])];
         }
         l
+    }
+    /// chan_open: the connection, and the screen it sends first, kept. Its tmux-revive too old:
+    /// the old ways (no).
+    fn chan_open(&mut self) {
+        self.ch = Ch::No;
+        // The host and id are checked before they go into a command line (as remote_peek checks them).
+        if !(m(HOST_RE, &self.h) && m("^%[0-9]+$", &self.id)) {
+            self.chan_lost();
+            return;
+        }
+        if self.rver.is_empty() || crate::render::panes::ver_lt(&self.rver, KPEEK_SINCE) {
+            return;
+        }
+        let l = sh::path(&[&self.cfg.astate, b"/links/", &self.h]);
+        if sh::is_file(&sh::path(&[&l, b"/login"])) || sh::is_file(&sh::path(&[&l, b"/paused"])) {
+            self.chan_lost();
+            return;
+        }
+        if let Some(g) = self.g.as_mut() {
+            g.cache_dir();
+        }
+        let h = self.h.clone();
+        self.spin(&h);
+        let cfg = LinkCfg { rtimeout: b"86400".to_vec(), ..self.cfg.clone() };
+        let argv = match remote_argv(&cfg, &h, &[b"serve", &self.id, b"60"]) {
+            Ok(a) => a,
+            Err(_) => {
+                self.cfg.forget(&h);
+                self.chan_lost();
+                return;
+            }
+        };
+        let mut c = std::process::Command::new(sh::os(&argv[0]));
+        for a in &argv[1..] {
+            c.arg(sh::os(a));
+        }
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let Ok(mut child) = c.spawn() else {
+            self.spin(b"");
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let out = child.stdout.take();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let Some(o) = out else { return };
+            let mut r = std::io::BufReader::new(o);
+            loop {
+                // 4096 bytes a line at most, as bash's read -n 4096 (serve sends 1000 characters)
+                let mut l = Vec::new();
+                match std::io::Read::take(&mut r, 4096).read_until(b'\n', &mut l) {
+                    Ok(0) | Err(_) => {
+                        let _ = tx.send(None);
+                        return;
+                    }
+                    Ok(_) => {
+                        if l.last() == Some(&b'\n') {
+                            l.pop();
+                        }
+                        if tx.send(Some(l)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        let input = child.stdin.take();
+        let mut ch = Chan { child: Some(child), input, rx, ahead: VecDeque::new(), ask: false };
+        // A login's shell there may say something first: a few lines of that are passed over.
+        let r = ch.read(self.rtime(), 20);
+        self.spin(b"");
+        match r {
+            Got::Answer(w, l) if w == b"screen" || w == b"gone" => {
+                self.ch = Ch::On(ch);
+                self.chan_keep(&w, &l);
+            }
+            // It answered, but not as serve does: the old ways. Not reached, or no answer in
+            // time: no more.
+            Got::Answer(..) => self.ch = Ch::No,
+            Got::None { got: true, st } if !matches!(st, Some(255) | Some(124)) => self.ch = Ch::No,
+            Got::None { .. } => {
+                drop(ch);
+                self.chan_lost();
+            }
+        }
+    }
+    /// ${RTIMEOUT:-8}, for a read on the connection
+    fn rtime(&self) -> Duration {
+        Duration::from_secs(dec(&self.cfg.rtimeout).max(1) as u64)
+    }
+    /// chan_keep: the screen that came in its peek file, as a peek's; gone: .fail
+    fn chan_keep(&mut self, w: &[u8], l: &[Bytes]) {
+        let f = self.peek_file();
+        if let Some(g) = self.g.as_mut() {
+            g.peek_files.insert(f.clone());
+        }
+        self.note_files();
+        let fail = sh::path(&[&f, b".fail"]);
+        if w == b"gone" {
+            let _ = std::fs::remove_file(sh::os(&f));
+            let _ = std::fs::write(sh::os(&fail), b"");
+            return;
+        }
+        if w == b"bad" {
+            return;
+        }
+        let d: Bytes = l.iter().flat_map(|x| x.iter().copied().chain([b'\n'])).collect();
+        let _ = std::fs::write(sh::os(&f), d);
+        let _ = std::fs::remove_file(sh::os(&fail));
+    }
+    /// chan_lost: the connection failed, so this answer ends (answer_loop)
+    fn chan_lost(&mut self) {
+        self.ch = Ch::Dead;
+        self.spin(b"");
+        let h = self.h.clone();
+        self.flash(&cat(&[b"on ", &h, b": can't be reached to answer"]));
+    }
+    /// chan_ask REQUEST: sent, and its answer read and kept (CHW); the look still out read first.
+    /// None: the connection failed (chan_lost).
+    fn chan_ask(&mut self, req: &[u8]) -> Option<Bytes> {
+        let t = self.rtime();
+        let Ch::On(ch) = &mut self.ch else { return None };
+        if ch.ask {
+            ch.ask = false;
+            match ch.read(t, 0) {
+                Got::Answer(w, l) => self.chan_keep(&w, &l),
+                Got::None { .. } => {
+                    self.chan_lost();
+                    return None;
+                }
+            }
+        }
+        let Ch::On(ch) = &mut self.ch else { return None };
+        let r = if ch.send(req) { ch.read(t, 0) } else { Got::None { got: false, st: None } };
+        match r {
+            Got::Answer(w, l) => {
+                self.chan_keep(&w, &l);
+                Some(w)
+            }
+            Got::None { .. } => {
+                self.chan_lost();
+                None
+            }
+        }
+    }
+    /// chan_look: the look asked for last, kept if it has come, and the next asked for. false:
+    /// nothing new (it hasn't come yet), or the connection failed.
+    fn chan_look(&mut self) -> bool {
+        let t = self.rtime();
+        let Ch::On(ch) = &mut self.ch else { return false };
+        if ch.ask {
+            if !ch.ready() {
+                return false;
+            }
+            ch.ask = false;
+            match ch.read(t, 0) {
+                Got::Answer(w, l) => self.chan_keep(&w, &l),
+                Got::None { .. } => {
+                    self.chan_lost();
+                    return false;
+                }
+            }
+        }
+        let Ch::On(ch) = &mut self.ch else { return false };
+        if !ch.send(b"peek") {
+            self.chan_lost();
+            return false;
+        }
+        ch.ask = true;
+        true
     }
     /// keys_send %ID TOKEN...: to a pane on this computer, every token checked first
     fn keys_send(&self, toks: &[Bytes]) -> bool {
@@ -730,18 +1115,51 @@ impl AnsIo for Live {
     fn look(&mut self, q: &mut Q) {
         if !self.h.is_empty() {
             // A linked computer's comes in its peek file, which changes only when a fetch comes
-            // back, so while one is still out there's nothing new to read.
-            let k = sh::path(&[&self.h, b" ", &self.id]);
-            if !q.qshot.is_empty() && self.g.as_ref().is_some_and(|g| g.pgate.busy(&k)) {
-                return;
+            // back (or over the connection), so while one is still out there's nothing new to
+            // read. A choice moved here (q_predict) stays moved while the screen that comes is
+            // still the one from before the keys; the screen after them always wins.
+            if matches!(self.ch, Ch::New) {
+                self.chan_open();
             }
+            if self.on() {
+                if !self.chan_look() && !(q.qshot.is_empty() && self.on()) {
+                    return;
+                }
+            } else if matches!(self.ch, Ch::Dead) {
+                return;
+            } else {
+                let k = sh::path(&[&self.h, b" ", &self.id]);
+                let busy = self.g.as_ref().is_some_and(|g| g.pgate.busy(&k));
+                if busy && !q.qshot.is_empty() {
+                    return;
+                }
+                // The ask after the keys has come back: this look reads it, and the spinner stops.
+                if self.spin_st == 2 && !busy {
+                    self.spin(b"");
+                    self.spin_st = 0;
+                }
+            }
+            self.qkp = false;
             q.ql = self.remote_peek();
-        } else {
-            q.qraw = sh::mapfile(&sh::tm(&[b"capture-pane", b"-p", b"-t", &self.id]).out);
-            q.ql = q.qraw.iter().map(|l| clean(l)).collect(); // capture-pane passes C1 characters through
+            if self.spin_st == 1 {
+                self.spin_st = 2; // the ask this look began is the one after the keys
+            }
+            q.qshot = shot(&q.ql);
+            if !q.qpshot.is_empty() {
+                if !self.qspin.is_empty() && q.qshot == q.qpbase {
+                    q.ql = q.qpl.clone();
+                    q.qshot = q.qpshot.clone();
+                } else {
+                    q.qpshot.clear();
+                    q.qpbase.clear();
+                    q.qpl.clear();
+                }
+            }
+            return;
         }
-        // printf -v QSHOT '%s\n' "${QL[@]}"
-        q.qshot = if q.ql.is_empty() { b"\n".to_vec() } else { q.ql.iter().flat_map(|l| l.iter().copied().chain([b'\n'])).collect() };
+        q.qraw = sh::mapfile(&sh::tm(&[b"capture-pane", b"-p", b"-t", &self.id]).out);
+        q.ql = q.qraw.iter().map(|l| clean(l)).collect(); // capture-pane passes C1 characters through
+        q.qshot = shot(&q.ql);
     }
     fn asking(&mut self, q: &Q) -> bool {
         if !self.h.is_empty() {
@@ -753,11 +1171,29 @@ impl AnsIo for Live {
     fn q_fresh(&mut self, q: &mut Q) {
         let st: &[u8] = if !self.h.is_empty() {
             let (h, id, f) = (self.h.clone(), self.id.clone(), self.peek_file());
-            if let Some(g) = self.g.as_mut() {
-                g.peek_drop(&h, &id);
-                g.peek_fetch(&h, &id, 60, &f, true);
+            if matches!(self.ch, Ch::New) {
+                self.chan_open();
             }
-            q.qshot.clear(); // the look reads what just came (and asks again, as answering does after a key)
+            // Keys just sent that brought the screen after them back (QKP): that is the question now.
+            if self.qkp {
+            } else if self.on() {
+                self.spin(&h);
+                self.chan_ask(b"peek");
+                self.spin(b"");
+            } else if !matches!(self.ch, Ch::Dead) {
+                self.spin(&h);
+                if let Some(g) = self.g.as_mut() {
+                    g.peek_drop(&h, &id);
+                    g.peek_fetch(&h, &id, 60, &f, true);
+                }
+                self.spin(b"");
+                self.spin_st = 0;
+            }
+            // the look reads what just came (and asks again, as answering does after a key)
+            q.qshot.clear();
+            q.qpshot.clear();
+            q.qpbase.clear();
+            q.qpl.clear();
             self.look(q);
             lines_state(&self.peek_tail())
         } else {
@@ -780,7 +1216,7 @@ impl AnsIo for Live {
         q.qask = st == b"asking";
         question_free(q);
     }
-    fn send(&mut self, toks: &[Bytes]) -> bool {
+    fn send(&mut self, q: &mut Q, toks: &[Bytes]) -> bool {
         let h = self.h.clone();
         if h.is_empty() {
             if self.keys_send(toks) {
@@ -795,13 +1231,65 @@ impl AnsIo for Live {
         if toks.iter().any(|t| key_ok(t).is_none()) {
             return false;
         }
-        let mut req: Vec<&[u8]> = vec![b"keys", &self.id];
-        req.extend(toks.iter().map(|t| t.as_slice()));
-        let (st, out) = remote_run(&self.cfg, &h, &req, usize::MAX);
-        let out = sh::cmdsub(&out);
-        if out == b"sent" {
-            return true;
+        if matches!(self.ch, Ch::Dead) {
+            self.flash(&cat(&[b"on ", &h, b": can't be reached to answer"]));
+            return false;
         }
+        // Up or Down moves the choice here at once (q_predict); and the spinner turns till the
+        // screen after the keys has come.
+        self.spin(&h);
+        self.spin_st = 0;
+        self.qkp = false;
+        if toks.len() == 1 && (toks[0] == b"Up" || toks[0] == b"Down") && q_predict(q, toks[0] == b"Down") {
+            question_free(q);
+            self.draw(q);
+        }
+        if self.on() {
+            let req = cat(&[b"keys ", &toks.join(&b' ')]);
+            let Some(w) = self.chan_ask(&req) else { return false };
+            self.spin(b"");
+            if w == b"sent" {
+                self.qkp = true;
+                return true;
+            }
+            self.flash(&cat(&[b"on ", &h, b": the keys didn't get through"]));
+            return false;
+        }
+        let (st, out) = if !self.rver.is_empty() && !crate::render::panes::ver_lt(&self.rver, KPEEK_SINCE) {
+            // The keys and the screen after them, in one ask: kept as a peek would keep it. What
+            // is being asked for now was asked before the keys, so it's let go first.
+            self.peek_drop();
+            let mut req: Vec<&[u8]> = vec![b"keys-peek", &self.id, b"60"];
+            req.extend(toks.iter().map(|t| t.as_slice()));
+            let (st, out) = remote_run(&self.cfg, &h, &req, 65536);
+            self.spin(b"");
+            let a = sh::mapfile(&out);
+            if (st == 0 || st == 141) && a.first().is_some_and(|l| l == b"sent") {
+                let f = self.peek_file();
+                if let Some(g) = self.g.as_mut() {
+                    g.cache_dir();
+                    g.peek_files.insert(f.clone());
+                }
+                self.note_files();
+                let d: Bytes = a[1..].iter().flat_map(|x| x.iter().copied().chain([b'\n'])).collect();
+                let _ = std::fs::write(sh::os(&f), d);
+                let _ = std::fs::remove_file(sh::os(&sh::path(&[&f, b".fail"])));
+                self.qkp = true;
+                return true;
+            }
+            (st, a.join(&b' '))
+        } else {
+            let mut req: Vec<&[u8]> = vec![b"keys", &self.id];
+            req.extend(toks.iter().map(|t| t.as_slice()));
+            let (st, out) = remote_run(&self.cfg, &h, &req, usize::MAX);
+            let out = sh::cmdsub(&out);
+            if out == b"sent" {
+                self.spin_st = 1; // it turns till the next look's ask is back
+                return true;
+            }
+            self.spin(b"");
+            (st, out)
+        };
         if st == 124 || st == 255 {
             self.flash(&cat(&[b"on ", &h, b": can't be reached to answer"]));
         } else if (st == 0 || st == 1) && out.is_empty() {
@@ -832,7 +1320,25 @@ impl AnsIo for Live {
             self.flash(&cat(&[b"on ", &h, b": can't take a written answer (update tmux-revive there)"]));
             return false;
         }
+        if matches!(self.ch, Ch::Dead) {
+            self.flash(&cat(&[b"on ", &h, b": can't be reached to answer"]));
+            return false;
+        }
+        self.spin(&h);
+        self.spin_st = 0;
+        self.qkp = false;
+        if self.on() {
+            let Some(w) = self.chan_ask(&cat(&[b"paste ", &x])) else { return false };
+            self.spin(b"");
+            if w == b"sent" {
+                self.qkp = true;
+                return true;
+            }
+            self.flash(&cat(&[b"on ", &h, b": the answer didn't get through"]));
+            return false;
+        }
         let (st, out) = remote_run(&self.cfg, &h, &[b"paste", &self.id, &x], usize::MAX);
+        self.spin(b"");
         if sh::cmdsub(&out) == b"sent" {
             return true;
         }
@@ -866,6 +1372,9 @@ impl AnsIo for Live {
     fn now_us(&mut self) -> i64 {
         sh::now_us()
     }
+    fn lost(&self) -> bool {
+        matches!(self.ch, Ch::Dead)
+    }
 }
 
 // ------------------------------------------------------------------ the UI's side
@@ -892,6 +1401,7 @@ impl Ui {
         self.c.p.pb = 0;
         self.c.p.qon = 0;
         self.c.p.qempty = 0;
+        self.c.p.qspin.clear();
         self.c.p.flash.clear();
         self.c.p.ans = Some(AnsPane { id: pid.clone(), host: h.clone(), name: name.clone() });
         self.ans_on = true;
@@ -902,10 +1412,13 @@ impl Ui {
         let events: Arc<Mutex<VecDeque<Ev>>> = Arc::default();
         let intr = Arc::new(AtomicBool::new(false));
         let line = Line { q: events.clone(), w: ev_w };
+        // RHOWS: how the linked computer is reached, worked out once for the whole answer
+        let hows: Hows = Arc::default();
         let g = (!h.is_empty()).then(|| {
             let mut g = G::new(&self.root);
             g.once = false;
             g.peek_every = 0; // PEEK_EVERY=0: a linked pane's screen asked for as often as it can be
+            g.hows = Some(hows.clone());
             g
         });
         let mut live = Live {
@@ -913,12 +1426,16 @@ impl Ui {
             id: id.clone(),
             pid,
             rver,
-            cfg: LinkCfg::from_env(&self.astate, &sh::path(&[&self.root, b"/bin/agent-say"])),
+            cfg: LinkCfg { hows: Some(hows), ..LinkCfg::from_env(&self.astate, &sh::path(&[&self.root, b"/bin/agent-say"])) },
             g,
             rdir: self.rdir.clone(),
             line: line.clone(),
             reply: rx,
             peek_files: Arc::new(Mutex::new(Vec::new())),
+            ch: Ch::New,
+            qspin: Vec::new(),
+            spin_st: 0,
+            qkp: false,
         };
         let files = live.peek_files.clone();
         let mut tty = Tty { intr: intr.clone(), ctl: ctl_r };
@@ -969,6 +1486,11 @@ impl Ui {
                         self.draw_box_lines();
                         self.paint_now();
                     }
+                    Ev::Spin(x) => {
+                        self.c.p.qspin = x;
+                        self.draw_box_lines();
+                        self.paint_now();
+                    }
                     Ev::Flash(t) => {
                         if t.is_empty() {
                             self.c.p.flash.clear();
@@ -1013,6 +1535,7 @@ impl Ui {
         self.c.p.ans = None;
         self.c.p.qon = 0;
         self.c.p.qempty = 0;
+        self.c.p.qspin.clear();
         self.c.p.atop.clear();
         self.c.p.snap.arrays.insert("QL", Default::default());
         self.prev.clear();
@@ -1191,6 +1714,61 @@ mod tests {
         }
     }
 
+    /// A choice moved ahead of the keys (q_predict), against bash's own: down and up a list,
+    /// several in a row (the screen it was moved from kept from the first), in a box's │ and a
+    /// multi-select's [ ], and the moves it doesn't guess at: off the end, onto Submit, from a
+    /// row with no number, no cursor at all
+    #[test]
+    fn q_predict_as_bash() {
+        setup();
+        let rule = "─".repeat(50);
+        let ask = vec!["history", &rule, " Do you want to proceed?", "", " ❯ 1. Yes", "      what choosing Yes does", "   2. No", "      what choosing No does", "   3. Maybe", "   4. Later", "   5. Type something.", &rule, "   6. Chat about this", "", " Enter to select"];
+        let ms = vec!["←  ☒ Fruit  ✔ Submit  →", "", "Which fruits?", "", "  1. [✔] Apple", "  2. [ ] Banana", "❯ 3. [ ] Type something", "     Submit", &rule, "  4. Chat about this"];
+        let sub = vec!["  1. [✔] Apple", "  2. [ ] Banana", "  3. [ ] Type something", "❯    Submit"];
+        let boxed = vec!["│ ❯ 1. Yes │", "│   2. No  │", "│   3. Maybe │"];
+        let tight = vec!["❯ 1. Yes", "x 2. No", "  3. Maybe"];
+        let ten = vec!["   9. Nine", " ❯ 10. Ten", "   11. Eleven"];
+        let none = vec!["  1. Yes", "  2. No"];
+        let cases: Vec<(&Vec<&str>, &[&str])> = vec![
+            (&ask, &["Down", "Down", "Down", "Up"]),
+            (&ask, &["Up"]),
+            (&ask, &["Down", "Down", "Down", "Down", "Down", "Down"]),
+            (&ms, &["Down", "Up", "Up", "Up", "Up"]),
+            (&sub, &["Up", "Down"]),
+            (&boxed, &["Down", "Down", "Down", "Up"]),
+            (&tight, &["Down"]),
+            (&ten, &["Up", "Down", "Down"]),
+            (&none, &["Down"]),
+        ];
+        let f = bash_fn("q_predict");
+        for (scr, dirs) in cases {
+            let text = scr.join("\n");
+            let mut args: Vec<&[u8]> = vec![text.as_bytes()];
+            args.extend(dirs.iter().map(|d| d.as_bytes()));
+            let theirs = bash(
+                &format!("{}\nmapfile -t QL <<<\"$1\"; printf -v QSHOT '%s\\n' \"${{QL[@]}}\"; QPSHOT=\"\" QPBASE=\"\" QPL=()\nfor d in \"${{@:2}}\"; do if q_predict \"$d\"; then echo ok; else echo no; fi; printf '%s\\n' \"${{QL[@]}}\"; printf 'base:%s|pl:%s|\\n' \"$QPBASE\" \"${{#QPL[@]}}\"; done", f),
+                &args,
+            );
+            let mut q = Q { ql: sh::here(text.as_bytes()), ..Default::default() };
+            q.qshot = shot(&q.ql);
+            let mut ours: Bytes = Vec::new();
+            for d in dirs.iter() {
+                ours.extend_from_slice(if q_predict(&mut q, *d == "Down") { b"ok\n" } else { b"no\n" });
+                for l in &q.ql {
+                    ours.extend_from_slice(l);
+                    ours.push(b'\n');
+                }
+                ours.extend_from_slice(&cat(&[b"base:", &q.qpbase, b"|pl:", q.qpl.len().to_string().as_bytes(), b"|\n"]));
+            }
+            assert_eq!(String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs), "{:?} {:?}", scr, dirs);
+        }
+        // and it moves what it should: Down from Yes puts the cursor on No, in the same column
+        let mut q = Q { ql: sh::here(ask.join("\n").as_bytes()), ..Default::default() };
+        assert!(q_predict(&mut q, true));
+        assert_eq!(q.ql[4], b"   1. Yes");
+        assert_eq!(q.ql[6], " ❯ 2. No".as_bytes());
+    }
+
     /// What free_answer's box opens with, as bash's free_answer has it: empty on an empty row;
     /// on a written one the newest answer written since answering began that starts as its row
     /// does (on another tab, or written before the last), or else the row's own text.
@@ -1286,7 +1864,7 @@ edit_box() { printf '%s' "$3"; return 1; }
             q.qempty = self.qempty;
             self.log.push("fresh".into());
         }
-        fn send(&mut self, toks: &[Bytes]) -> bool {
+        fn send(&mut self, _q: &mut Q, toks: &[Bytes]) -> bool {
             self.log.push(format!("send {}", toks.iter().map(|t| String::from_utf8_lossy(t).into_owned()).collect::<Vec<_>>().join(" ")));
             true
         }

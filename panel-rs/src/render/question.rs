@@ -31,9 +31,16 @@ impl Ctx {
             };
             let kc = self.kcs(&[b"Esc", b" or", b"Ctrl-]", b" leaves"]);
             // Short of room, "keys go to" goes first (the title names the pane), then how to
-            // leave (the key bar says it too).
+            // leave (the key bar says it too). While keys are on their way to a linked computer
+            // (QSPIN), the spinner and where they're going stand in its place, then the spinner
+            // alone.
             let a = self.vlen(&self.tab(&title, Some(b"5")));
-            let fits = [cat(&[B, BMAG, b"keys go to ", &name, R, b"  ", &ek, b"  ", &kc]), cat(&[&ek, b"  ", &kc])];
+            let fits = if self.p.qspin.is_empty() {
+                vec![cat(&[B, BMAG, b"keys go to ", &name, R, b"  ", &ek, b"  ", &kc]), cat(&[&ek, b"  ", &kc])]
+            } else {
+                let sp = cat(&[B, BMAG, "⟳ sending to ".as_bytes(), &self.p.qspin, "…".as_bytes(), R]);
+                vec![cat(&[&sp, b"  ", &ek, b"  ", &kc]), cat(&[&sp, b"  ", &ek]), cat(&[B, BMAG, "⟳".as_bytes(), R, b"  ", &ek])]
+            };
             fits.into_iter().find(|k| self.vlen(k) <= self.w - 8 - a).unwrap_or(ek)
         } else if !host.is_empty() {
             self.kcs(&[b"Enter", b" answer"])

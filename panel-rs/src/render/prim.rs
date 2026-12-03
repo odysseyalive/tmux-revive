@@ -309,7 +309,11 @@ pub mod tests {
         let b = src.find("\nbanner_rows() {").expect("banner_rows in panel.sh");
         let t = src.find("\ntrim_colored() {").expect("trim_colored in panel.sh");
         let te = src[t + 1..].find("\n}\n").unwrap() + t + 4;
-        format!("{}\n{}", &src[a..b], &src[t..te])
+        // clean and its tables, at the top with the requests from other computers it guards
+        let c = src.find("\nC1=\"\" ZW=\"\"\n").expect("C1 and ZW in panel.sh");
+        let cl = src.find("\nclean() {").expect("clean in panel.sh");
+        let ce = src[cl + 1..].find("\n}\n").unwrap() + cl + 4;
+        format!("{}\n{}\n{}", &src[c..ce], &src[a..b], &src[t..te])
     }
 
     /// fld, vlen, padv, trim_colored, row (with and without a scroll bar's cell) and sbar, over

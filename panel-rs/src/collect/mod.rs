@@ -154,6 +154,8 @@ pub struct G {
     pub pgate: links::Gate,
     /// PEEK_EVERY: REFRESH, seconds between asks for a linked pane's screen
     pub peek_every: i64,
+    /// RHOWS while a question is answered (links::remote_how), shared with its asks
+    pub hows: Option<links::Hows>,
 }
 
 pub const SHELLS: &[u8] = b" sh bash zsh fish dash ksh tcsh csh nu ";

@@ -2017,6 +2017,8 @@ elif [[ $cmd =~ \ panel\ --peek\ \'([^\']*)\'\ ([^ ]*)$ ]]; then exec bash "$pan
 elif [[ $cmd =~ \ panel\ --show\ \'([^\']*)\'$ ]]; then printf '%s' "$cmd" >"$T/show.cmd"; exec bash "$panel" --show "${BASH_REMATCH[1]}"
 elif [[ $cmd =~ \ panel\ --keys\ \'([^\']*)\'((\ [^ ]+)+)$ ]]; then read -ra k <<<"${BASH_REMATCH[2]}"; exec bash "$panel" --keys "${BASH_REMATCH[1]}" "${k[@]}"
 elif [[ $cmd =~ \ panel\ --paste\ \'([^\']*)\'\ ([^ ]*)$ ]]; then exec bash "$panel" --paste "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+elif [[ $cmd =~ \ panel\ --keys-peek\ \'([^\']*)\'\ ([0-9]+)((\ [^ ]+)+)$ ]]; then read -ra k <<<"${BASH_REMATCH[3]}"; exec bash "$panel" --keys-peek "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${k[@]}"
+elif [[ $cmd =~ \ panel\ --serve\ \'([^\']*)\'\ ([^ ]*)$ ]]; then exec bash "$panel" --serve "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 fi
 exit 127
 EOF
@@ -2705,7 +2707,8 @@ check "--paste takes line breaks and tabs, and up to 40000 bytes" "[[ \$(pst %99
 check "--paste turns away CR, escapes, C1, bidi and zero-width characters, NUL and DEL" "[[ \$(pst %999 \$(hex \$'a\\rb')) == 2 && \$(pst %999 \$(hex \$'a\\e[2J')) == 2 && \$(pst %999 c29b) == 2 && \$(pst %999 \$(hex \$'a\\u202eb')) == 2 && \$(pst %999 \$(hex \$'a\\u200bb')) == 2 && \$(pst %999 6100) == 2 && \$(pst %999 617f) == 2 ]]"
 check "--paste turns away what isn't hex text, too much of it, or nothing to paste" "[[ \$(pst %999 4) == 2 && \$(pst %999 4A) == 2 && \$(pst %999 'zz') == 2 && \$(pst %999 '') == 2 && \$(pst %999 \$(hex '  ')) == 2 && \$(pst %999 \$(printf '61%.0s' {1..40001})) == 2 ]]"
 check "--paste turns away a bad pane id, or more or less than its two arguments" "[[ \$(pst 'far:0.0' 61) == 2 && \$(pst '%0;touch $T/pwn' 61) == 2 && \$(pst \$(hex x)) == 2 && \$(pst $farid 61 62) == 2 ]] && [[ ! -e $T/pwn ]]"
-
+# serve_words: the words of --serve's answers, each answer's screen passed over
+serve_words() { local w n l; while read -r w n; do printf '%s ' "$w"; [[ $n =~ ^[0-9]+$ ]] || n=0; while ((n-- > 0)); do read -r l; done; done; }
 # The same requests to a computer linked on the link key (agent-say's key_setup): plain words,
 # for agent-say _link there, which sshd runs for that key and nothing else. This fake ssh takes
 # only the link key, on the link's own connection, and runs _link as sshd would: out of this
@@ -2731,11 +2734,14 @@ cmd=${!#} h=${*: -2:1}
 [[ " $* " == *" IdentitiesOnly=yes "* && " $* " == *" IdentityFile=$st/link-key "* && " $* " == *" ControlPath=$st/links/$h/linkmux "* ]] ||
 	{ echo "me@$h: Permission denied (publickey)." >&2; exit 255; }
 d=$(mktemp -d "$T/kssh.XXXXXX")
-mkfifo "$d/o" "$d/e"
-SSH_ORIGINAL_COMMAND=$cmd SSH_CONNECTION="203.0.113.9 50022 10.0.0.2 22" setsid -f env -u TMUX -u TMUX_PANE "${renv[@]}" "$sshd" -c '"$1" _link >"$2/o" 2>"$2/e" </dev/null; echo $? >"$2/rc"' _ "$say" "$d"
+mkfifo "$d/o" "$d/e" "$d/i"
+SSH_ORIGINAL_COMMAND=$cmd SSH_CONNECTION="203.0.113.9 50022 10.0.0.2 22" setsid -f env -u TMUX -u TMUX_PANE "${renv[@]}" "$sshd" -c '"$1" _link >"$2/o" 2>"$2/e" <"$2/i"; echo $? >"$2/rc"' _ "$say" "$d"
+exec 3<&0 # its input, as sshd passes it on (serve reads its requests there); a job in the
+cat <&3 >"$d/i" & i=$! # background would otherwise read /dev/null
 cat "$d/e" >&2 & e=$!
 cat "$d/o"
 wait "$e"
+kill "$i" 2>/dev/null
 for _ in $(seq 50); do [[ -s $d/rc ]] && break; sleep 0.1; done
 rc=$(cat "$d/rc" 2>/dev/null || echo 255)
 rm -rf "$d"
@@ -2747,7 +2753,7 @@ ssh-keygen -q -t ed25519 -N '' -C 'agent-say-link@here' -f "$st/link-key"
 echo key >"$st/links/far.example/linkkey"
 rm -f "$st/panel/far.example.rows"* "$T/key.calls"
 # The panel's own remote_run, as it is in panel.sh, to far.example.
-rr() { AGENT_SAY_SSH=$T/keyssh bash -c 'ASTATE=$1 ASAY=$2; shift 2; source <(sed -n "/^remote_run() {/,/^}/p" "$0"); remote_run far.example "$@"' "$ROOT/scripts/panel.sh" "$st" "$ROOT/bin/agent-say" "$@"; }
+rr() { AGENT_SAY_SSH=$T/keyssh bash -c 'ASTATE=$1 ASAY=$2; shift 2; source <(sed -n "/^remote_run() {/,/^}/p;/^remote_how() {/,/^}/p" "$0"); remote_run far.example "$@"' "$ROOT/scripts/panel.sh" "$st" "$ROOT/bin/agent-say" "$@"; }
 out=$(rr rows)
 check "on the link key, rows come back over it" "grep -q 'far-top' <<<\"\$out\" && grep -q ' far.example _link rows\$' $T/key.calls"
 out=$(rr peek $farid 5)
@@ -2756,6 +2762,10 @@ out=$(rr keys $farid lit:$(hex 'echo keykeys-42') Enter)
 check "keys for a question go over it ($out)" "[[ \$out == sent ]] && for _ in \$(seq 1 20); do far_tm capture-pane -p -t $farid | grep -c '^keykeys-42' >/dev/null && break; sleep 0.2; done && far_tm capture-pane -p -t $farid | grep -c '^keykeys-42' >/dev/null"
 out=$(rr paste $farid $(hex 'echo keypaste-42'))
 check "a written answer goes over it ($out)" "[[ \$out == sent ]] && [[ \$(rr keys $farid Enter) == sent ]] && for _ in \$(seq 1 20); do far_tm capture-pane -p -t $farid | grep -c '^keypaste-42' >/dev/null && break; sleep 0.2; done && far_tm capture-pane -p -t $farid | grep -c '^keypaste-42' >/dev/null"
+out=$(rr keys-peek $farid 5 lit:$(hex 'echo keykpeek-42') Enter)
+check "keys and the screen after them come back over it in one ask ($(head -n 1 <<<"$out"))" "[[ \$(head -n 1 <<<\"\$out\") == sent ]] && grep -c '^keykpeek-42' <<<\"\$out\" >/dev/null && grep -q ' far.example _link keys-peek $farid 5 lit:' $T/key.calls"
+out=$(printf '%s\n' peek "keys lit:$(hex 'echo keyserve-42') Enter" | rr serve $farid 5)
+check "and a whole answer's connection, its requests on its input, one ssh for them all ($(serve_words <<<"$out"))" "[[ \$(serve_words <<<\"\$out\") == 'screen screen sent ' ]] && grep -c '^keyserve-42' <<<\"\$out\" >/dev/null && [[ \$(grep -c ' far.example _link serve $farid 5\$' $T/key.calls) == 1 ]]"
 out=$(RTIMEOUT=30 rr update)
 check "an update goes over it, as the fixed request, once ($out)" "[[ \$out == *'tmux-revive 1.2.0 -> 9.9.9'* && \$(wc -l <$T/kupdate.calls) == 1 ]] && grep -q ' far.example _link update\$' $T/key.calls"
 ktop=$(far_tm display -p -t far:0.1 '#{pane_id}')
@@ -2769,6 +2779,32 @@ check "and checked there all the same: a key off the list, or a word a shell wou
 out=$(far "$T/keyssh")
 check "the panel shows a computer on the link key as any other" "grep -q 'FAR.EXAMPLE · linked' <<<\"\$out\" && grep -q 'far-top .*top *▸ running' <<<\"\$out\""
 rm -f "$st/links/far.example/linkkey" "$st/link-key" "$st/link-key.pub" "$st/panel/far.example.rows"*
+# While answering, the way there is worked out once (agent-say _ride or _pin), and an ask that
+# fails lets it go, though it was asked from a subshell ($( ), a pipe, a fetch): the panel
+# itself works it out again. Counted by a stand-in agent-say; this ssh fails every time.
+mkdir -p "$T/fg/links/h.example" "$T/fg/panel"; echo fp >"$T/fg/links/h.example/fingerprint"
+printf '#!/bin/sh\necho x >>%q\n[ "$1" = _ride ] && printf -- "-o\\nControlPath=/x\\n"\nexit 0\n' "$T/fg/asked" >"$T/fg/asay"
+printf '#!/bin/sh\nexit 255\n' >"$T/fg/ssh"; chmod +x "$T/fg/asay" "$T/fg/ssh"
+fg=$(AGENT_SAY_SSH=$T/fg/ssh bash -c 'ASTATE=$1 ASAY=$2 ANSWERING=1; declare -A RHOWS=(); source <(sed -n "/^remote_run() {/,/^}/p;/^remote_how() {/,/^}/p" "$0")
+	remote_how h.example; out=$(remote_run h.example rows); a=$(wc -l <"$1/asked")
+	remote_how h.example; b=$(wc -l <"$1/asked"); echo "$a $b ${RHOWS[h.example]:+kept}"' "$ROOT/scripts/panel.sh" "$T/fg" "$T/fg/asay")
+check "the way there is worked out once an answer, and again after an ask that failed in a subshell ($fg)" "[[ '$fg' == '1 2 kept' ]] && ! compgen -G '$T/fg/panel/forget.*' >/dev/null"
+# (After the link key's checks, whose peek looks for paste-42 in the pane's last rows.)
+# --keys-peek: the keys as --keys takes them, then the pane's screen once they've landed, in
+# one ask where --keys and --peek took two.
+out=$(rpanel --keys-peek $farid 5 lit:$(hex 'echo kpeek-42') Enter)
+check "--keys-peek types into a pane over there, then sends its screen after the keys ($(head -n 1 <<<"$out"))" "[[ \$(head -n 1 <<<\"\$out\") == sent ]] && grep -c '^kpeek-42' <<<\"\$out\" >/dev/null && (( \$(wc -l <<<\"\$out\") <= 6 ))"
+check "--keys-peek turns away what --keys does, a bad line count, and no keys at all" "! rpanel --keys-peek $farid 5 Escape && ! rpanel --keys-peek $farid 5 'Enter;touch $T/pwn' && ! rpanel --keys-peek $farid 5 lit:0a && ! rpanel --keys-peek $farid 61 Up && ! rpanel --keys-peek $farid 0 Up && ! rpanel --keys-peek $farid x Up && ! rpanel --keys-peek $farid 5 && ! rpanel --keys-peek %999 5 Up && ! rpanel --keys-peek '%0;touch $T/pwn' 5 Up && [[ ! -e $T/pwn ]]"
+# --serve: one connection for a whole answer. A request a line, each answered with a word and
+# the screen after it; the screen first, unasked.
+out=$(printf '%s\n' peek "keys lit:$(hex 'echo serve-42') Enter" 'keys Escape' "keys lit:$(hex x);touch" "keys $(printf 'Up %.0s' {1..17})" 'rm -rf x' "paste $(hex 'echo spaste-42')" 'paste 0a1b' 'keys C-u' | rpanel --serve $farid 5)
+check "--serve answers each request with the screen after it: keys and a paste sent, what --keys or --paste turn away not ($(serve_words <<<"$out"))" "[[ \$(serve_words <<<\"\$out\") == 'screen screen sent bad bad bad bad sent bad sent ' ]] && grep -c '^serve-42' <<<\"\$out\" >/dev/null && [[ ! -e $T/pwn ]]"
+out=$(printf '%s\n' peek 'keys Up' | rpanel --serve %999 5)
+check "--serve on a pane that isn't there sends nothing ($(serve_words <<<"$out"))" "[[ \$(serve_words <<<\"\$out\") == 'gone gone gone ' ]]"
+out=$({ printf 'peek %090000d\n' 0; echo peek; } | rpanel --serve $farid 5)
+check "--serve stops at a request longer than any it takes ($(serve_words <<<"$out"))" "[[ \$(serve_words <<<\"\$out\") == 'screen bad ' ]]"
+check "--serve turns away a bad pane id or line count" "! rpanel --serve '%0;touch $T/pwn' 5 </dev/null && ! rpanel --serve $farid 61 </dev/null && ! rpanel --serve $farid </dev/null && ! rpanel --serve $farid 5 x </dev/null && [[ ! -e $T/pwn ]]"
+
 
 # A question on the linked computer, answered from here over the link. Over there you're busy
 # in a pane of your own (far-sh): an agent there starting to ask must not move you off it (what
@@ -2827,6 +2863,66 @@ check "and Enter picks it there" "for _ in \$(seq 1 40); do [[ -s $T/ans9 ]] && 
 wait_fq 'PEEK · far-ask' 100 >/dev/null # done answering, so q goes to the panel
 tm send-keys -t work:farq q; sleep 0.5
 tm kill-window -t work:farq 2>/dev/null
+# farans SSH OUT: a fresh question over there (its answer to OUT), and a panel here on the
+# fake ssh SSH, answering it. Each ssh call it makes is in $T/fa.calls.
+farans() {
+	printf '#!/bin/bash\necho "$*" >>%q\nexec %q "$@"\n' "$T/fa.calls" "$1" >"$T/fassh"; chmod +x "$T/fassh"
+	tmux -L "revive-panel-remote-$$" -f /dev/null respawn-pane -k -t far:ask "$T/bin/codex $T/ask.sh $2"
+	sleep 0.5
+	rm -f "$st/panel/far.example.rows" "$st/panel/"*.peek-* "$T/fa.calls"
+	tm new-window -d -t work -n farq "env AGENT_SAY_SSH=$T/fassh REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX REVIVE_PANEL_REFRESH=1 $PANEL"
+	wait_fq 'far-ask' 60 >/dev/null
+	for _ in $(seq 1 25); do fq | grep -c '▶ far-ask' >/dev/null && break; tm send-keys -t work:farq Down; sleep 0.4; done
+	wait_fq 'QUESTION · far-ask' 150 >/dev/null
+	# Answering, or (its connection not made) the flash that says so, which lasts 5 s.
+	tm send-keys -t work:farq Enter
+	for _ in $(seq 1 100); do fq | grep -cE "ANSWERING far-ask|can't be reached to answer" >/dev/null && break; sleep 0.1; done
+}
+farcalls() { grep -c -e "$1" "$T/fa.calls" 2>/dev/null; } # farcalls WHAT: how many of its ssh calls asked for it
+farans_end() { tm send-keys -t work:farq q; sleep 0.5; tm kill-window -t work:farq 2>/dev/null; }
+# Its tmux-revive new enough: the whole answer goes over one connection (--serve there), every
+# key and every look on it, none on an ssh of its own.
+farans "$T/fakessh" "$T/ans10"
+for k in Down Down Up; do tm send-keys -t work:farq $k; sleep 0.3; done
+check "a linked computer's question, answered over one connection: its keys go there" "wait_fq '❯ 2. No' 50"
+tm send-keys -t work:farq Enter
+check "and Enter picks the choice there" "for _ in \$(seq 1 40); do [[ -s $T/ans10 ]] && break; sleep 0.2; done; [[ \$(cat $T/ans10 2>/dev/null) == picked:2 ]]"
+check "one ssh for the whole answer: no --keys or --keys-peek of their own ($(farcalls --serve) serve, $(farcalls '--keys') keys)" "[[ \$(farcalls '--serve') == 1 && \$(farcalls '--keys') == 0 ]] && wait_fq 'PEEK · far-ask' 100"
+farans_end
+# Over there it answers, but not as --serve does: the keys go one ask each (--keys-peek), each
+# bringing the screen after them back with it, and the connection isn't tried again.
+printf '#!/bin/bash\n[[ ${!#} == *--serve* ]] && { echo "bash: unknown option"; exit 2; }\nexec %q "$@"\n' "$T/fakessh" >"$T/noserve"; chmod +x "$T/noserve"
+farans "$T/noserve" "$T/ans11"
+tm send-keys -t work:farq Down
+check "where --serve isn't taken, keys and the screen after them go in one ask each" "wait_fq '❯ 2. No' 50 && [[ \$(farcalls '--keys-peek') -ge 1 ]]"
+tm send-keys -t work:farq Enter
+check "and Enter picks it there, with --serve asked for once, and no --keys alone" "for _ in \$(seq 1 40); do [[ -s $T/ans11 ]] && break; sleep 0.2; done; [[ \$(cat $T/ans11 2>/dev/null) == picked:2 && \$(farcalls '--serve') == 1 && \$(farcalls \"--keys '\") == 0 ]]"
+farans_end
+# Not reached: the answer ends there, saying so, and nothing is tried again.
+printf '#!/bin/bash\n[[ ${!#} == *--serve* ]] && exit 255\nexec %q "$@"\n' "$T/fakessh" >"$T/deadserve"; chmod +x "$T/deadserve"
+farans "$T/deadserve" "$T/ans12"
+check "its connection not made: the answer ends with why, and nothing is sent" "wait_fq \"on far.example: can't be reached to answer\" 50 && ! fq | grep -c 'ANSWERING far-ask' >/dev/null"
+check "and no connection is tried again till you answer again" "sleep 2; [[ \$(farcalls '--serve') == 1 && \$(farcalls '--keys') == 0 && ! -s $T/ans12 ]]"
+farans_end
+# An ssh that would stay on after its answer is done (as one does in a network stall): leaving
+# the answer stops it, rather than leaving it there.
+printf '#!/bin/bash\nif [[ ${!#} == *--serve* ]]; then echo $$ >%q; %q "$@"; exec sleep 300; fi\nexec %q "$@"\n' "$T/stall.pid" "$T/fakessh" "$T/fakessh" >"$T/stallssh"; chmod +x "$T/stallssh"
+rm -f "$T/stall.pid"
+farans "$T/stallssh" "$T/ans14"
+tm send-keys -t work:farq Escape
+check "leaving the answer stops its connection's ssh, though it would stay on" "for _ in \$(seq 1 50); do [[ -s $T/stall.pid ]] && ! kill -0 \$(cat $T/stall.pid) 2>/dev/null && break; sleep 0.2; done; [[ -s $T/stall.pid ]] && ! kill -0 \$(cat $T/stall.pid) 2>/dev/null"
+farans_end
+# An older tmux-revive there: --keys, then the screen asked for. While the keys are on their
+# way the choice moves here at once, and the title says where they're going.
+echo 1.2.0 >"$T/remote-version"
+printf '#!/bin/bash\n[[ ${!#} == *"--keys "* ]] && sleep 2\nexec %q "$@"\n' "$T/fakessh" >"$T/slowkeys"; chmod +x "$T/slowkeys"
+farans "$T/slowkeys" "$T/ans13"
+tm send-keys -t work:farq Down
+check "Down moves the choice here before the key gets there, and the title says it's on its way" "wait_fq '❯ 2. No' 5 && fq | grep -cF '⟳ sending to far.example…' >/dev/null && far_tm capture-pane -p -t far:ask | grep -c '❯ 1. Yes' >/dev/null"
+check "then the screen from there, once the key has landed: the spinner stops" "for _ in \$(seq 1 40); do fq | grep -cF '⟳' >/dev/null || break; sleep 0.2; done; ! fq | grep -cF '⟳' >/dev/null && fq | grep -c '❯ 2. No' >/dev/null && far_tm capture-pane -p -t far:ask | grep -c '❯ 2. No' >/dev/null"
+tm send-keys -t work:farq Enter
+check "and Enter picks it there" "for _ in \$(seq 1 50); do [[ -s $T/ans13 ]] && break; sleep 0.2; done; [[ \$(cat $T/ans13 2>/dev/null) == picked:2 && \$(farcalls '--serve') == 0 ]]"
+farans_end
 if [[ -n $rv ]]; then echo "$rv" >"$T/remote-version"; else rm -f "$T/remote-version"; fi
 
 echo "a server that takes a password"

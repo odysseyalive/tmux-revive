@@ -17,12 +17,17 @@ use super::{m, G, HOST_RE, VER_RE};
 use crate::compat::{clean, re, substr};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const REMOTE_ROWS_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive panel --rows";
 pub const REMOTE_PEEK_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive panel --peek";
 pub const REMOTE_KEYS_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive panel --keys";
 pub const REMOTE_PASTE_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive panel --paste";
+pub const REMOTE_KPEEK_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive panel --keys-peek";
+pub const REMOTE_SERVE_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive panel --serve";
+/// KPEEK_SINCE: the first tmux-revive with --keys-peek and --serve (an older one would start a
+/// panel instead): keys and the screen after them in one ask, and one connection for an answer
+pub const KPEEK_SINCE: &[u8] = b"1.2.65";
 pub const REMOTE_UPDATE_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" tmux-revive update </dev/null 2>&1";
 pub const REMOTE_NAME_CMD: &[u8] = b"PATH=\"$HOME/.local/bin:$PATH\" agent-say name";
 
@@ -45,6 +50,20 @@ pub struct LinkCfg {
     pub ssh: Vec<Bytes>,
     /// ${RTIMEOUT:-8}
     pub rtimeout: Bytes,
+    /// RHOWS: while a question is answered, how each host was reached (remote_how)
+    pub hows: Option<Hows>,
+}
+
+/// RHOWS, shared by an answer's asks: each host's (RHOW, RPINS)
+pub type Hows = Arc<Mutex<HashMap<Bytes, (Bytes, Vec<Bytes>)>>>;
+
+impl LinkCfg {
+    /// `unset 'RHOWS[$h]'`: worked out afresh the next time
+    pub fn forget(&self, h: &[u8]) {
+        if let Some(k) = &self.hows {
+            k.lock().unwrap().remove(h);
+        }
+    }
 }
 
 impl LinkCfg {
@@ -55,35 +74,90 @@ impl LinkCfg {
             asay: asay.to_vec(),
             ssh: s.split(|c| *c == b' ' || *c == b'\t' || *c == b'\n').filter(|w| !w.is_empty()).map(|w| w.to_vec()).collect(),
             rtimeout: sh::env("RTIMEOUT").filter(|v| !v.is_empty()).unwrap_or_else(|| b"8".to_vec()),
+            hows: None,
         }
     }
 }
 
-/// remote_run HOST REQUEST...: ask that computer over the link's own connection; its output,
-/// cut at CAP bytes as `| head -c CAP` cuts it. -> (status, output); 255 nothing tried.
-pub fn remote_run(c: &LinkCfg, h: &[u8], req: &[&[u8]], cap: usize) -> (i32, Bytes) {
+/// remote_how HOST -> (RHOW, RPINS): how remote_run reaches that computer (key, ride, pin or
+/// plain) and the ssh options for it (agent-say's _key-opts, _ride or _pin), or None: it can't
+/// be asked. With a cache (hows, while a question is answered), the way found first is kept
+/// for the rest of the answer, rather than agent-say starting again for every key; a failed
+/// ask, or the answer's end, lets it go.
+pub fn remote_how(c: &LinkCfg, h: &[u8]) -> Option<(Bytes, Vec<Bytes>)> {
+    if let Some(k) = &c.hows {
+        if let Some(v) = k.lock().unwrap().get(h) {
+            return Some(v.clone());
+        }
+    }
+    let l = sh::path(&[&c.astate, b"/links/", h]);
+    let asay = |what: &[u8]| -> Vec<Bytes> { sh::mapfile(&sh::run(&[b"timeout", b"20", &c.asay, what, h]).out) };
+    let fp = sh::path(&[&l, b"/fingerprint"]);
+    let v: (Bytes, Vec<Bytes>) = if sh::is_file(&sh::path(&[&l, b"/linkkey"])) {
+        // A link on its link key: the request goes as plain words, which agent-say _link there
+        // checks and runs, with that key alone, on the link's own connection, bound to the host
+        // key you confirmed.
+        let pin = asay(b"_key-opts");
+        if pin.is_empty() {
+            return None;
+        }
+        (b"key".to_vec(), pin)
+    } else if sh::nonempty(&fp) {
+        // Through your own open ssh connection to it, or bound to the host key you confirmed
+        let pin = asay(b"_ride");
+        if !pin.is_empty() {
+            (b"ride".to_vec(), pin)
+        } else {
+            let o = sh::run(&[b"timeout", b"20", &c.asay, b"_pin", h]);
+            let p = sh::cmdsub(&o.out);
+            if !(o.ok && sh::nonempty(&p)) {
+                return None;
+            }
+            let mut pin: Vec<Bytes> = Vec::new();
+            for x in [&b"-o"[..], b"StrictHostKeyChecking=yes", b"-o"] {
+                pin.push(x.to_vec());
+            }
+            pin.push(sh::path(&[b"UserKnownHostsFile=", &p]));
+            for x in [&b"-o"[..], b"GlobalKnownHostsFile=/dev/null", b"-o", b"HostKeyAlias=agent-say-confirmed", b"-o", b"CheckHostIP=no", b"-o", b"UpdateHostKeys=no"] {
+                pin.push(x.to_vec());
+            }
+            (b"pin".to_vec(), pin)
+        }
+    } else {
+        (b"plain".to_vec(), Vec::new())
+    };
+    if let Some(k) = &c.hows {
+        k.lock().unwrap().insert(h.to_vec(), v.clone());
+    }
+    Some(v)
+}
+
+/// remote_argv HOST REQUEST...: the command remote_run runs for it (timeout, ssh and all), or
+/// Err(status): 255 nothing to be tried (a login waited for, paused, or no way there), 2 not a
+/// request it makes
+pub fn remote_argv(c: &LinkCfg, h: &[u8], req: &[&[u8]]) -> Result<Vec<Bytes>, i32> {
     let l = sh::path(&[&c.astate, b"/links/", h]);
     // While the link waits for its login, or is stopped on a failure: nothing is tried.
     if sh::is_file(&sh::path(&[&l, b"/login"])) || sh::is_file(&sh::path(&[&l, b"/paused"])) {
-        return (255, Vec::new());
+        return Err(255);
     }
-    let asay = |what: &[u8]| -> Vec<Bytes> { sh::mapfile(&sh::run(&[b"timeout", b"20", &c.asay, what, h]).out) };
-    let ssh_run = |mid: &[&[u8]], c2: &[u8]| -> (i32, Bytes) {
-        let mut argv: Vec<&[u8]> = vec![b"timeout", &c.rtimeout];
-        argv.extend(c.ssh.iter().map(|x| x.as_slice()));
-        argv.extend_from_slice(mid);
-        argv.push(h);
-        argv.push(c2);
-        sh::run_capped(&argv, cap)
+    let (how, pin) = remote_how(c, h).ok_or(255)?;
+    let mut argv: Vec<Bytes> = vec![b"timeout".to_vec(), c.rtimeout.clone()];
+    argv.extend(c.ssh.iter().cloned());
+    // serve's connection, held for a whole answer: ssh checks it is still there (a keepalive on
+    // that one connection: once it stops answering, it ends, no more)
+    let ka: Vec<Bytes> = if req.first() == Some(&&b"serve"[..]) {
+        [&b"-o"[..], b"ServerAliveInterval=15", b"-o", b"ServerAliveCountMax=3"].iter().map(|x| x.to_vec()).collect()
+    } else {
+        Vec::new()
     };
-    if sh::is_file(&sh::path(&[&l, b"/linkkey"])) {
-        let pin = asay(b"_key-opts");
-        if pin.is_empty() {
-            return (255, Vec::new());
-        }
-        let mut mid: Vec<&[u8]> = vec![b"-o", b"ConnectTimeout=5"];
-        mid.extend(pin.iter().map(|x| x.as_slice()));
-        return ssh_run(&mid, &sh::path(&[b"_link ", &req.join(&b' ')]));
+    if how == b"key" {
+        argv.extend([b"-o".to_vec(), b"ConnectTimeout=5".to_vec()]);
+        argv.extend(ka);
+        argv.extend(pin);
+        argv.push(h.to_vec());
+        argv.push(sh::path(&[b"_link ", &req.join(&b' ')]));
+        return Ok(argv);
     }
     let q = |s: &[u8]| sh::path(&[b"'", s, b"'"]);
     let arg = |i: usize| req.get(i).copied().unwrap_or(b"");
@@ -91,38 +165,43 @@ pub fn remote_run(c: &LinkCfg, h: &[u8], req: &[&[u8]], cap: usize) -> (i32, Byt
         b"rows" => REMOTE_ROWS_CMD.to_vec(),
         b"peek" => sh::path(&[REMOTE_PEEK_CMD, b" ", &q(arg(1)), b" ", arg(2)]),
         b"keys" => sh::path(&[REMOTE_KEYS_CMD, b" ", &q(arg(1)), b" ", &req.get(2..).unwrap_or(&[]).join(&b' ')]),
+        b"keys-peek" => sh::path(&[REMOTE_KPEEK_CMD, b" ", &q(arg(1)), b" ", arg(2), b" ", &req.get(3..).unwrap_or(&[]).join(&b' ')]),
         b"paste" => sh::path(&[REMOTE_PASTE_CMD, b" ", &q(arg(1)), b" ", arg(2)]),
+        b"serve" => sh::path(&[REMOTE_SERVE_CMD, b" ", &q(arg(1)), b" ", arg(2)]),
         b"update" => REMOTE_UPDATE_CMD.to_vec(),
         b"name" => sh::path(&[b"AGENT_SAY_PANE=", &q(arg(1)), b" ", REMOTE_NAME_CMD, b" ", &q(arg(2)), b" </dev/null 2>&1"]),
-        _ => return (2, Vec::new()),
+        _ => return Err(2),
     };
-    let fp = sh::path(&[&l, b"/fingerprint"]);
-    if sh::nonempty(&fp) {
-        let pin = asay(b"_ride");
-        if !pin.is_empty() {
-            let mid: Vec<&[u8]> = pin.iter().map(|x| x.as_slice()).collect();
-            return ssh_run(&mid, &cmd);
+    if how == b"ride" {
+        argv.extend(ka);
+        argv.extend(pin);
+    } else {
+        let cp = sh::path(&[b"ControlPath=", &c.astate, b"/ssh-%C"]);
+        for x in [&b"-o"[..], b"BatchMode=yes", b"-o", b"ConnectTimeout=5", b"-o", b"ControlMaster=auto", b"-o", &cp, b"-o", b"ControlPersist=120"] {
+            argv.push(x.to_vec());
         }
+        argv.extend(ka);
+        argv.extend(pin);
     }
-    let mut pin: Vec<Bytes> = Vec::new();
-    if sh::nonempty(&fp) {
-        let o = sh::run(&[b"timeout", b"20", &c.asay, b"_pin", h]);
-        let p = sh::cmdsub(&o.out);
-        if !(o.ok && sh::nonempty(&p)) {
-            return (255, Vec::new());
-        }
-        for x in [&b"-o"[..], b"StrictHostKeyChecking=yes", b"-o"] {
-            pin.push(x.to_vec());
-        }
-        pin.push(sh::path(&[b"UserKnownHostsFile=", &p]));
-        for x in [&b"-o"[..], b"GlobalKnownHostsFile=/dev/null", b"-o", b"HostKeyAlias=agent-say-confirmed", b"-o", b"CheckHostIP=no", b"-o", b"UpdateHostKeys=no"] {
-            pin.push(x.to_vec());
-        }
+    argv.push(h.to_vec());
+    argv.push(cmd);
+    Ok(argv)
+}
+
+/// remote_run HOST REQUEST...: ask that computer over the link's own connection; its output,
+/// cut at CAP bytes as `| head -c CAP` cuts it. -> (status, output); 255 nothing tried.
+pub fn remote_run(c: &LinkCfg, h: &[u8], req: &[&[u8]], cap: usize) -> (i32, Bytes) {
+    let argv = match remote_argv(c, h, req) {
+        Ok(a) => a,
+        Err(st) => return (st, Vec::new()),
+    };
+    let a: Vec<&[u8]> = argv.iter().map(|x| x.as_slice()).collect();
+    let (st, out) = sh::run_capped(&a, cap);
+    // A failed ask works the way there out afresh the next time.
+    if st != 0 {
+        c.forget(h);
     }
-    let cp = sh::path(&[b"ControlPath=", &c.astate, b"/ssh-%C"]);
-    let mut mid: Vec<&[u8]> = vec![b"-o", b"BatchMode=yes", b"-o", b"ConnectTimeout=5", b"-o", b"ControlMaster=auto", b"-o", &cp, b"-o", b"ControlPersist=120"];
-    mid.extend(pin.iter().map(|x| x.as_slice()));
-    ssh_run(&mid, &cmd)
+    (st, out)
 }
 
 /// `mktemp "$F.XXXXXX"`: a new file of this user's alone next to F
@@ -250,7 +329,7 @@ fn spawn(flag: Arc<AtomicBool>, f: impl FnOnce() + Send + 'static) {
 
 impl G {
     pub fn link_cfg(&self) -> LinkCfg {
-        LinkCfg::from_env(&self.astate, &self.asay)
+        LinkCfg { hows: self.hows.clone(), ..LinkCfg::from_env(&self.astate, &self.asay) }
     }
 
     /// remote_fetch HOST [now]
@@ -298,6 +377,13 @@ impl G {
         let f = sh::path(&[&self.rdir, b"/", h, b".peek-", id.strip_prefix(b"%").unwrap_or(id)]);
         let once = self.once;
         self.peek_fetch(h, id, n, &f, once);
+        self.peek_read(h, id, n)
+    }
+
+    /// peek_look's reading alone, nothing asked for (while a question is answered over its own
+    /// connection, the screen comes there)
+    pub fn peek_read(&mut self, h: &[u8], id: &[u8], n: i64) -> (Bytes, Vec<Bytes>) {
+        let f = sh::path(&[&self.rdir, b"/", h, b".peek-", id.strip_prefix(b"%").unwrap_or(id)]);
         if sh::is_file(&f) && self.young(&f) {
             // tail -n N FILE, `IFS= read -r l || [[ -n $l ]]`: a last line with no newline too
             let d = std::fs::read(sh::os(&f)).unwrap_or_default();
@@ -623,6 +709,7 @@ mod tests {
             asay: b"false".to_vec(),
             ssh: vec![ssh.as_os_str().as_encoded_bytes().to_vec()],
             rtimeout: b"8".to_vec(),
+            hows: None,
         };
         let cnt = count.as_os_str().as_encoded_bytes().to_vec();
         (Tmp(d), c, cnt)
@@ -649,6 +736,40 @@ mod tests {
             assert_eq!(remote_run(&c, b"h.example", &[b"rows"], 100).0, 255);
             assert_eq!(runs(&count), 0, "{}: ssh ran", flag);
             assert!(!sh::exists(&rows), "{}: rows written", flag);
+        }
+    }
+
+    /// serve's connection, held for a whole answer, carries ssh's keepalive; no other ask does
+    #[test]
+    fn only_the_answers_own_connection_has_a_keepalive() {
+        let (_t, c, _) = setup("ka", 0, "0");
+        let has = |req: &[&[u8]]| remote_argv(&c, b"h.example", req).unwrap().iter().any(|a| a == b"ServerAliveInterval=15");
+        assert!(has(&[b"serve", b"%1", b"60"]));
+        assert!(!has(&[b"keys", b"%1", b"Up"]) && !has(&[b"peek", b"%1", b"60"]) && !has(&[b"rows"]));
+    }
+
+    /// While a question is answered (a cache, RHOWS), agent-say works the way there out once,
+    /// not once a key; a failed ask lets it go, and with no cache it's worked out every time
+    #[test]
+    fn the_way_there_is_worked_out_once_an_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, st, cached, want) in [("hows", 0, false, 3), ("hows-c", 0, true, 1), ("hows-f", 1, true, 3)] {
+            let (t, mut c, count) = setup(name, st, "0");
+            std::fs::write(t.0.join("links/h.example/fingerprint"), b"SHA256:x (ED25519)\n").unwrap();
+            let asay = t.0.join("asay");
+            let acount = t.0.join("acount");
+            std::fs::write(&asay, format!("#!/bin/sh\necho x >>'{}'\n[ \"$1\" = _ride ] && printf -- '-o\\nControlPath=/x\\n'\nexit 0\n", acount.display())).unwrap();
+            std::fs::set_permissions(&asay, std::fs::Permissions::from_mode(0o700)).unwrap();
+            c.asay = asay.as_os_str().as_encoded_bytes().to_vec();
+            if cached {
+                c.hows = Some(Arc::default());
+            }
+            for _ in 0..3 {
+                assert_eq!(remote_run(&c, b"h.example", &[b"keys", b"%1", b"Up"], 100).0, st);
+            }
+            let asked = std::fs::read(&acount).map(|d| d.iter().filter(|&&b| b == b'\n').count()).unwrap_or(0);
+            assert_eq!(asked, want, "{}: agent-say runs", name);
+            assert_eq!(runs(&count), 3, "{}: one ssh a key", name);
         }
     }
 
