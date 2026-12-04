@@ -381,16 +381,24 @@ codex_pane_here() {
 # Under load every process started costs time (a no-reply notice has 8 s for all of it), so a
 # process's parent and command line are read from /proc where there is one, and the whole
 # process table, for pane_agent_pid and fg_agent, is listed once and kept for a second.
+# proc_stat PID N -> REPLY: field N of /proc/PID/stat counted after the command name (0 is
+# its state, 1 its parent, 5 its terminal's foreground group), or empty. The name is the
+# process's own choosing and may hold spaces, ) and newlines: the whole file is read and
+# the fields taken after its last ") ", as ps does, and only a number is taken.
+proc_stat() {
+	local s="" f
+	REPLY=""
+	[[ -r /proc/$1/stat ]] || return 1
+	IFS= read -r -d '' s <"/proc/$1/stat" 2>/dev/null
+	[[ $s == *") "* ]] || return 1
+	read -ra f <<<"${s##*) }"
+	[[ ${f[$2]:-} =~ ^-?[0-9]+$ ]] || return 1
+	REPLY=${f[$2]}
+}
 # proc_ppid PID -> REPLY: its parent's pid, or empty.
 proc_ppid() {
-	local s f
-	REPLY=""
-	if [[ -r /proc/$1/stat ]] && read -r s <"/proc/$1/stat" 2>/dev/null; then
-		read -ra f <<<"${s##*) }" # after the command name, which may hold spaces and )
-		REPLY=${f[1]:-}
-	else
-		REPLY="$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')"
-	fi
+	proc_stat "$1" 1 && return 0
+	REPLY="$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')"
 }
 # proc_args PID -> REPLY: its command line, as ps -ww -o args= shows it.
 proc_args() {
@@ -557,14 +565,10 @@ resolve() {  # name or %pane-id -> pane id on this machine; two panes with one n
 # Waits out copy mode for a while.
 # fg_agent PANE-PID: is an agent among the processes in its terminal's foreground group?
 fg_agent() {
-	local fg pid ppid pg args AK s f
+	local fg pid ppid pg args AK
 	[[ ${1:-} =~ ^[0-9]+$ ]] || return 1
-	if [[ -r /proc/$1/stat ]] && read -r s <"/proc/$1/stat" 2>/dev/null; then
-		read -ra f <<<"${s##*) }"
-		fg=${f[5]:-}
-	else
-		fg="$(ps -o tpgid= -p "$1" 2>/dev/null | tr -d ' ')"
-	fi
+	if proc_stat "$1" 5; then fg=$REPLY
+	else fg="$(ps -o tpgid= -p "$1" 2>/dev/null | tr -d ' ')"; fi
 	[[ $fg =~ ^[0-9]+$ ]] && ((fg > 0)) || return 1
 	ps_table
 	while read -r pid ppid pg args; do
