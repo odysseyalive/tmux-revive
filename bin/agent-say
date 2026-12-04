@@ -357,13 +357,13 @@ self_pane() {
 	local panes pid=$ORIGIN hit
 	panes="$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null)" || return 0
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
-		hit="$(awk -v p="$pid" '$1==p {print $2; exit}' <<<"$panes")"
-		if [[ -n "$hit" ]]; then echo "$hit"; return; fi
-		if [[ "$(ps -ww -o args= -p "$pid" 2>/dev/null)" == *codex*app-server* ]]; then
+		pane_of "$pid" "$panes" && { echo "$REPLY"; return; }
+		proc_args "$pid"
+		if [[ "$REPLY" == *codex*app-server* ]]; then
 			codex_pane_here
 			return 0
 		fi
-		pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+		proc_ppid "$pid"; pid=$REPLY
 	done
 	echo "${TMUX_PANE:-}"
 }
@@ -372,10 +372,49 @@ self_pane() {
 codex_pane_here() {
 	local id ppid cwd hits=()
 	while read -r id ppid cwd; do
-		[[ "$cwd" == "$PWD" && "$(pane_agent_pid "$ppid" codex)" ]] && hits+=("$id")
+		ps_table; [[ "$cwd" == "$PWD" && "$(pane_agent_pid "$ppid" codex)" ]] && hits+=("$id")
 	done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}')
 	((${#hits[@]} == 1)) && echo "${hits[0]}"
 	return 0
+}
+
+# Under load every process started costs time (a no-reply notice has 8 s for all of it), so a
+# process's parent and command line are read from /proc where there is one, and the whole
+# process table, for pane_agent_pid and fg_agent, is listed once and kept for a second.
+# proc_ppid PID -> REPLY: its parent's pid, or empty.
+proc_ppid() {
+	local s f
+	REPLY=""
+	if [[ -r /proc/$1/stat ]] && read -r s <"/proc/$1/stat" 2>/dev/null; then
+		read -ra f <<<"${s##*) }" # after the command name, which may hold spaces and )
+		REPLY=${f[1]:-}
+	else
+		REPLY="$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')"
+	fi
+}
+# proc_args PID -> REPLY: its command line, as ps -ww -o args= shows it.
+proc_args() {
+	local -a a=()
+	REPLY=""
+	if [[ -r /proc/$1/cmdline ]] && mapfile -d '' a <"/proc/$1/cmdline" 2>/dev/null && ((${#a[@]})); then
+		REPLY="${a[*]}"
+	else
+		REPLY="$(ps -ww -o args= -p "$1" 2>/dev/null)"
+	fi
+}
+# ps_table -> PS_TABLE: "pid ppid pgid args" lines, at most a second old.
+PS_TABLE="" PS_TABLE_AT=-1
+ps_table() {
+	((PS_TABLE_AT == SECONDS)) && [[ -n $PS_TABLE ]] && return 0
+	PS_TABLE="$(ps -ww -eo pid=,ppid=,pgid=,args= 2>/dev/null)"
+	PS_TABLE_AT=$SECONDS
+}
+# pane_of PID PANES -> REPLY: the pane PID is the shell of, from "pane_pid pane_id" lines.
+pane_of() {
+	local pp id
+	REPLY=""
+	while read -r pp id; do [[ $pp == "$1" ]] && { REPLY=$id; return 0; }; done <<<"$2"
+	return 1
 }
 
 # Which agent a command line runs, if any: AK=claude, codex, cursor, crush, gemini or nothing.
@@ -395,12 +434,13 @@ agent_cmd() {
 # Which agent runs in a pane: the first agent process under the pane's shell.
 # pane_agent_pid PANE_PID [KIND] prints "kind pid".
 pane_agent_pid() {
-	local root=$1 want=${2:-} pid ppid args kind AK
+	local root=$1 want=${2:-} pid ppid pg args kind AK
 	declare -A kids=() argv=()
-	while read -r pid ppid args; do
+	ps_table
+	while read -r pid ppid pg args; do
 		kids[$ppid]+="$pid "
 		argv[$pid]=$args
-	done < <(ps -ww -eo pid=,ppid=,args=)
+	done <<<"$PS_TABLE"
 	local queue=("$root")
 	while ((${#queue[@]})); do
 		pid=${queue[0]}; queue=("${queue[@]:1}")
@@ -517,15 +557,21 @@ resolve() {  # name or %pane-id -> pane id on this machine; two panes with one n
 # Waits out copy mode for a while.
 # fg_agent PANE-PID: is an agent among the processes in its terminal's foreground group?
 fg_agent() {
-	local fg pid pg args AK
+	local fg pid ppid pg args AK s f
 	[[ ${1:-} =~ ^[0-9]+$ ]] || return 1
-	fg="$(ps -o tpgid= -p "$1" 2>/dev/null | tr -d ' ')"
+	if [[ -r /proc/$1/stat ]] && read -r s <"/proc/$1/stat" 2>/dev/null; then
+		read -ra f <<<"${s##*) }"
+		fg=${f[5]:-}
+	else
+		fg="$(ps -o tpgid= -p "$1" 2>/dev/null | tr -d ' ')"
+	fi
 	[[ $fg =~ ^[0-9]+$ ]] && ((fg > 0)) || return 1
-	while read -r pid pg args; do
+	ps_table
+	while read -r pid ppid pg args; do
 		[[ $pg == "$fg" ]] || continue
 		agent_cmd "$args"
 		[[ -n $AK ]] && return 0
-	done < <(ps -ww -eo pid=,pgid=,args= 2>/dev/null)
+	done <<<"$PS_TABLE"
 	return 1
 }
 check_target() {
@@ -538,7 +584,7 @@ check_target() {
 		# tmux-revive restores runs inside its pane-init.sh (bash), in that script's group.
 		[[ "$SHELLS" == *" $cmd "* ]] && ! fg_agent "${ppid:-}" &&
 			die "no agent is running in $to ($p), just a $cmd prompt that would run the message as a command; not sent"
-		[[ -n "${ppid:-}" && -n "$(pane_agent_pid "$ppid")" ]] ||
+		ps_table; [[ -n "${ppid:-}" && -n "$(pane_agent_pid "$ppid")" ]] ||
 			die "no agent (claude, codex, cursor, crush, gemini) is running in $to ($p), just ${cmd:-nothing}, which would take the message as its own input; not sent"
 		[[ "$mode" == 1 ]] || return 0
 		((i >= MODE_WAIT * 2)) && soft_die "$to ($p) is scrolled back in copy mode (press q there to leave it)"
@@ -1284,12 +1330,11 @@ sender_identity() { # -> SENDER_PANE SENDER_SID
 	panes="$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null)" || return 1
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
 		anc+="$pid "
-		hit="$(awk -v p="$pid" '$1 == p {print $2; exit}' <<<"$panes")"
-		[[ -n $hit ]] && { SENDER_PANE=$hit; break; }
-		pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+		pane_of "$pid" "$panes" && { SENDER_PANE=$REPLY; break; }
+		proc_ppid "$pid"; pid=$REPLY
 	done
 	[[ -n $SENDER_PANE ]] || return 1
-	read -r kind apid < <(pane_agent_pid "$pid") || true
+	ps_table; read -r kind apid < <(pane_agent_pid "$pid") || true
 	[[ -z "${CODEX_THREAD_ID:-}" || ( "${kind:-}" == codex && "$anc" == *" ${apid:-x} "* ) ]] || return 2
 	SENDER_SID="$(session_id "$SENDER_PANE")"
 	return 0
@@ -1316,7 +1361,9 @@ internal_caller() { local k; k="$(internal_key)" && [[ -n $k && "${AGENT_SAY_INT
 # runs (/proc/PID/exe), which root installed, never by its name, which any process can set.
 # Without /proc (macOS) it can't be told, so never: a send there from outside any pane is refused.
 ssh_server_pid() { # ssh_server_pid PID [ITS-CHILD]: PID is sshd's side of an ssh login
-	local exe pp
+	local exe pp comm
+	# Not named sshd: not sshd's, with no readlink to start (a name can only narrow this).
+	read -r comm <"/proc/$1/comm" 2>/dev/null && [[ $comm != sshd* ]] && return 1
 	if exe="$(readlink "/proc/$1/exe" 2>/dev/null)" && [[ -n $exe ]]; then
 		[[ ${exe##*/} == sshd || ${exe##*/} == sshd-session ]] || return 1
 		[[ "$(stat -c %u -- "$exe" 2>/dev/null)" == 0 ]] || return 1 # installed by root
@@ -1390,11 +1437,11 @@ ssh_local_conn() {
 ssh_login_above() {
 	local pid=$$ below="" sshd="" AK
 	while [[ -n $pid && $pid -gt 1 ]]; do
-		agent_cmd "$(ps -ww -o args= -p "$pid" 2>/dev/null)"
+		proc_args "$pid"; agent_cmd "$REPLY"
 		[[ -z $AK ]] || return 1
 		ssh_server_pid "$pid" "$below" && sshd=1
 		below=$pid
-		pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+		proc_ppid "$pid"; pid=$REPLY
 	done
 	[[ -n $sshd ]]
 }
@@ -1440,7 +1487,7 @@ sending_agent() {
 	local below=""
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
 		anc+="$pid "
-		args="$(ps -ww -o args= -p "$pid" 2>/dev/null)"
+		proc_args "$pid"; args=$REPLY
 		if [[ "$args" == *codex*app-server* ]]; then
 			# Codex's shared command server, outside any pane: the one Codex pane working here.
 			AGENT_PANE="$(codex_pane_here)"
@@ -1449,17 +1496,16 @@ sending_agent() {
 		fi
 		agent_cmd "$args"; [[ -n $AK ]] && agent=1
 		ssh_server_pid "$pid" "$below" && sshd=1
-		hit="$(awk -v p="$pid" '$1 == p {print $2; exit}' <<<"$panes")"
-		[[ -n $hit ]] && break
+		pane_of "$pid" "$panes" && { hit=$REPLY; break; }
 		below=$pid
-		pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+		proc_ppid "$pid"; pid=$REPLY
 	done
 	if [[ -z $hit ]]; then
 		[[ -n $sshd && -z $agent ]] && return 0 # a login over ssh, no agent anywhere above
 		return 1
 	fi
 	if [[ -z $agent ]]; then
-		read -r _ apid < <(pane_agent_pid "$pid") || true
+		ps_table; read -r _ apid < <(pane_agent_pid "$pid") || true
 		[[ -z "${apid:-}" ]] && return 0 # a pane with no agent in it: a person
 		# An agent runs in that pane, though not above this: it is taken as that agent.
 		AGENT_PANE=$hit AGENT_SID="$(session_id "$hit")"
@@ -1468,7 +1514,7 @@ sending_agent() {
 	fi
 	sender_identity || return 1
 	# The pane's agent must be one of the callers: its session is the one sending.
-	read -r _ apid < <(pane_agent_pid "$pid") || true
+	ps_table; read -r _ apid < <(pane_agent_pid "$pid") || true
 	[[ -n "${apid:-}" && "$anc" == *" $apid "* && -n $SENDER_SID ]] || return 1
 	AGENT_PANE=$SENDER_PANE AGENT_SID=$SENDER_SID
 }
@@ -1497,7 +1543,7 @@ local_names() { tmux list-panes -a -F '#{@agent}' 2>/dev/null | grep -v '^$' | s
 valid_session() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$ ]]; }
 session_id() { # session_id PANE
 	local kind pid f sid="" start own rf
-	read -r kind pid < <(pane_agent_pid "$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null)") || true
+	ps_table; read -r kind pid < <(pane_agent_pid "$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null)") || true
 	case "${kind:-}" in
 		claude)
 			f="$(claude_record "$pid")"
@@ -2145,7 +2191,7 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 	# Code with a dialog of its own open (its record says "waiting": a question being answered,
 	# here or from the panel's peek, or an approval) is waited out too: what is typed then goes
 	# into the dialog, or is left in the prompt unsent once the dialog takes the Enter.
-	read -r tkind tapid < <(pane_agent_pid "$(tmux display-message -p -t "$target" '#{pane_pid}')") || true
+	ps_table; read -r tkind tapid < <(pane_agent_pid "$(tmux display-message -p -t "$target" '#{pane_pid}')") || true
 	if [[ "${tkind:-}" == claude || "${tkind:-}" == codex ]]; then
 		for ((i = 0; ; i++)); do
 			if [[ $tkind == claude ]] && claude_waiting "$tapid"; then
@@ -2394,7 +2440,7 @@ case "$cmd" in
 	name)
 		newname="${2:-}"
 		p="$(self_pane)"; [[ -n "$p" ]] || die "can't tell which pane this is: run it in the pane's terminal, or set AGENT_SAY_PANE=%<id> (see: agent-say list)"
-		read -r kind apid < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}')") || true
+		ps_table; read -r kind apid < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}')") || true
 		if [[ -z "$newname" ]]; then
 			[[ -n "${kind:-}" ]] && newname="$(session_name "$kind" "$apid")"
 			[[ -n "$newname" ]] || die "usage: agent-say name <name> (this pane's ${kind:-shell} session has no name of its own to use)"
@@ -2438,7 +2484,7 @@ case "$cmd" in
 		p="${2:-}" kind="${3:-}" apid="${4:-}" newname="${5:-}" prev="" deadline=$((SECONDS + ${AGENT_SAY_RENAME_WAIT:-1800}))
 		agent_there() {
 			local k a
-			read -r k a < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}')" "$kind") || true
+			ps_table; read -r k a < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}')" "$kind") || true
 			[[ "${k:-} ${a:-}" == "$kind $apid" ]]
 		}
 		[[ "$p" =~ ^%[0-9]+$ && "$apid" =~ ^[0-9]+$ ]] && tmux list-panes -a -F '#{pane_id}' | grep -qxF -- "$p" &&
@@ -3175,7 +3221,7 @@ case "$cmd" in
 		for ((i = 0; i < 180; i++)); do
 			sleep 1
 			tmux display-message -p -t "$2" '#{pane_id}' >/dev/null 2>&1 || exit 0 # the pane is gone
-			read -r ak apid < <(pane_agent_pid "$(tmux display-message -p -t "$2" '#{pane_pid}' 2>/dev/null)") || apid=""
+			ps_table; read -r ak apid < <(pane_agent_pid "$(tmux display-message -p -t "$2" '#{pane_pid}' 2>/dev/null)") || apid=""
 			[[ -n "${apid:-}" ]] || { same=0; continue; }
 			cur="$(tmux capture-pane -p -t "$2" 2>/dev/null | md5sum)"
 			if [[ "$cur" == "$prev" ]]; then same=$((same + 1)); else same=0 prev="$cur"; fi
@@ -3351,10 +3397,10 @@ case "$cmd" in
 		# another pane's session.
 		p="$(AGENT_SAY_PANE='' self_pane)"
 		[[ $p =~ ^%[0-9]+$ ]] || exit 0
-		read -r _ apid < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}' 2>/dev/null)" claude) || true
+		ps_table; read -r _ apid < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}' 2>/dev/null)" claude) || true
 		[[ -n ${apid:-} ]] || exit 0
 		anc=$ORIGIN
-		while [[ -n $anc && $anc -gt 1 && $anc != "$apid" ]]; do anc="$(ps -o ppid= -p "$anc" 2>/dev/null | tr -d ' ')"; done
+		while [[ -n $anc && $anc -gt 1 && $anc != "$apid" ]]; do proc_ppid "$anc"; anc=$REPLY; done
 		[[ ${anc:-} == "$apid" ]] || exit 0
 		mkdir -p "$STATE/ctx"
 		f="$(mktemp "$STATE/ctx/.${p#%}.XXXXXX")"
