@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "$self")/.." && pwd)" || exit 0
 # fires no Stop. Once a turn (STATE/noreply/SESSION has its prompt's id). What it did goes to
 # STATE/noreply.log, never to the screen.
 no_reply() {
-	local tr=$1 sid=$2 turn p uuid ts prompt from hdr rest you re c f text out
+	local tr=$1 sid=$2 turn p uuid ts prompt from hdr rest you re c f text out w
 	# The turn: its prompt (the last one a person, a message or Claude Code itself started a turn
 	# with, not a tool's result), then the commands its tool calls ran.
 	turn=$(tail -c 4000000 "$tr" 2>/dev/null | grep -e '"type":"user"' -e '"tool_use"' | jq -Rr '
@@ -69,9 +69,11 @@ no_reply() {
 	text="(no reply) $you finished the turn your message started and didn't reply."
 	[[ -n $re ]] && text="re: $re"$'\n'"$text"
 	# As a reply goes, and quick: a pane someone types in, or scrolled back, gets it queued.
-	# Tried once, whatever comes of it.
-	c=()
-	command -v timeout >/dev/null && c=(timeout 8)
+	# Tried once, whatever comes of it, within 8 seconds (install.sh gives the hook 10), or
+	# AGENT_SAY_NOREPLY_WAIT's.
+	c=() w=${AGENT_SAY_NOREPLY_WAIT:-8}
+	[[ $w =~ ^[1-9][0-9]{0,2}$ ]] || w=8
+	command -v timeout >/dev/null && c=(timeout "$w")
 	out=$(AGENT_SAY_TYPING_WAIT=0 AGENT_SAY_MODE_WAIT=0 "${c[@]}" "$ROOT/bin/agent-say" --from "$you" "$from" "$text" 2>&1 </dev/null)
 	f=$STATE/noreply.log
 	printf '%s %s -> %s: %s\n' "$(date -u +%FT%TZ)" "$you" "$from" "${out//$'\n'/ }" >>"$f"

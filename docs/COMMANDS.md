@@ -656,6 +656,7 @@ agent-say:
 | `AGENT_SAY_INLINE_MAX` | `300` | longer messages are read from the mailbox |
 | `AGENT_SAY_MODE_WAIT` | `10` | seconds to wait for a pane to leave copy mode |
 | `AGENT_SAY_TYPING_WAIT` | `60` | seconds to wait for someone to finish typing in a pane |
+| `AGENT_SAY_NOREPLY_WAIT` | `8` | seconds the Stop hook gives its "(no reply)" notice to send |
 | `AGENT_SAY_MSG_MAX` | `65536` | bytes a message keeps; past that it is cut, with a note |
 | `AGENT_SAY_QUEUE_MAX` | `50` | messages waiting at once |
 | `AGENT_SAY_QUEUE_MAX_AGE` | `86400` | seconds a queued message keeps trying |

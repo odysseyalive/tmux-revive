@@ -768,7 +768,9 @@ turn() {
 	done
 }
 stop() { # stop PANE TRANSCRIPT: Claude Code's Stop hook, run by the agent in PANE
-	run "0$1" "printf '%s' $(printf %q "$(jq -nc --arg t "$2" '{session_id: "s-hook", transcript_path: $t, hook_event_name: "Stop"}')") | $E0 bash $ROOT/scripts/claude-hook.sh ctx; echo rc=\$?"
+	# Its notice may take 20s, not 8: on a busy machine a send here takes 7-9s, and one cut short
+	# is never sent (run waits 30s).
+	run "0$1" "printf '%s' $(printf %q "$(jq -nc --arg t "$2" '{session_id: "s-hook", transcript_path: $t, hook_event_name: "Stop"}')") | $E0 AGENT_SAY_NOREPLY_WAIT=20 bash $ROOT/scripts/claude-hook.sh ctx; echo rc=\$?"
 }
 nr() { mailcount "^## \[$1 -> $2 .*(no reply)\$"; }
 asked="[agent-msg from=la 12:00Z re=0123abcd/i5] Can you run the tests? -- If you answer, run the shell command: agent-say --from lb la \"<your reply>\""
