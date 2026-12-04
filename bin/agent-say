@@ -489,6 +489,13 @@ agent_idle() { # agent_idle PANE KIND PID PREVIOUS-SCREEN -> prints the screen; 
 		'esc to (interrupt|cancel)|ctrl\+c to (interrupt|cancel)|yes, proceed|do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|trust (this|the) folder'
 }
 
+# claude_waiting PID: does this Claude Code have a dialog of its own open (its record: "waiting")?
+claude_waiting() {
+	local f
+	f="$(claude_record "$1")"
+	[[ -n $f && "$(jq -r '.status // empty' "$f" 2>/dev/null)" == waiting ]]
+}
+
 name_of() { tmux display-message -p -t "$1" '#{@agent}' 2>/dev/null; }
 
 panes_named() { tmux list-panes -a -F '#{pane_id} #{@agent}' | awk -v n="$1" '$2==n {print $1}'; }
@@ -2134,12 +2141,19 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 	take_pane_lock "$target"
 	check_target "$target" "$to"
 	# Someone typing in that pane: wait for them to send or clear it, so the message isn't
-	# typed on top of their draft. (Claude Code and Codex, whose prompts we can read.)
+	# typed on top of their draft. (Claude Code and Codex, whose prompts we can read.) A Claude
+	# Code with a dialog of its own open (its record says "waiting": a question being answered,
+	# here or from the panel's peek, or an approval) is waited out too: what is typed then goes
+	# into the dialog, or is left in the prompt unsent once the dialog takes the Enter.
 	read -r tkind tapid < <(pane_agent_pid "$(tmux display-message -p -t "$target" '#{pane_pid}')") || true
 	if [[ "${tkind:-}" == claude || "${tkind:-}" == codex ]]; then
 		for ((i = 0; ; i++)); do
-			input_empty "$target" && break
-			((i >= TYPING_WAIT * 2)) && soft_die "someone is typing in $to ($target)"
+			if [[ $tkind == claude ]] && claude_waiting "$tapid"; then
+				((i >= TYPING_WAIT * 2)) && soft_die "$to ($target) has a question or approval open"
+			else
+				input_empty "$target" && break
+				((i >= TYPING_WAIT * 2)) && soft_die "someone is typing in $to ($target)"
+			fi
 			sleep 0.5
 		done
 	fi
@@ -2174,7 +2188,7 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 		ascmd="$0"; [[ $ascmd == /* ]] || ascmd="$PWD/$ascmd"
 		ascmd="$(printf %q "$ascmd")"
 	fi
-	reply="To answer, run the shell command: $ascmd --from $you $from \"<your reply>\""
+	reply="If you answer, run the shell command: $ascmd --from $you $from \"<your reply>\""
 	if [[ -n "${AGENT_SAY_NOTICE:-}" && -n "${AGENT_SAY_LOCAL_ONLY:-}" ]]; then
 		# From agent-say on the machine that relays for us, about what this pane sent: no answer.
 		line="[agent-say notice from ${from#*@} $ts] $msg"

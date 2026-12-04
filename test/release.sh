@@ -373,6 +373,43 @@ check "and no Homebrew detour" "! said 'brew.sh'"
 rm "$T/mac/brew"
 stops "tmux 2.9: too old, stops, nothing installed" "too old" PATH="$T/tmux29:$T/notmux" REVIVE_OS_RELEASE="$T/osr/ubuntu"
 check "and says what it needs and how to get it" "said 'tmux is 2.9' && said '3.2 or newer' && said 'sudo apt install tmux'"
+
+# EL8's own tmux stops at 2.7: there the installer offers to build one, asking on the
+# terminal (REVIVE_TTY stands in for it). No, or no terminal, stops with the build steps.
+mkdir -p "$T/tmux27"
+printf '#!/bin/sh\necho "tmux 2.7"\n' >"$T/tmux27/tmux" && chmod +x "$T/tmux27/tmux"
+printf 'NAME="AlmaLinux"\nID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="8.10"\n' >"$T/osr/alma8"
+printf 'NAME="Rocky Linux"\nID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="8.10"\n' >"$T/osr/rocky8"
+printf 'NAME="AlmaLinux"\nID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="9.4"\n' >"$T/osr/alma9"
+echo n >"$T/tty-no"
+stops "tmux 2.7 on AlmaLinux 8: offers to build tmux" "Build tmux 3.8 from source into $H/.local now? [y/N]" \
+	PATH="$T/tmux27:$T/notmux" REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-no"
+check "said no: why, and the build steps, never dnf install tmux" \
+	"said \"AlmaLinux 8's own tmux stops below 3.2\" && said 'To build it yourself, run:' && said 'sudo dnf install -y gcc make bison libevent-devel ncurses-devel' && said './configure --prefix=\$HOME/.local' && said 'AlmaLinux 9 ships tmux 3.2a' && ! said 'dnf install tmux'"
+stops "no terminal to ask on: the same steps, no question" "To build it yourself, run:" \
+	PATH="$T/tmux27:$T/notmux" REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/no-such-tty"
+check "and nothing asked" "! said 'Build tmux 3.8' && ! said 'dnf install tmux'"
+stops "no tmux on Rocky 8: the same offer, not dnf install tmux" "Rocky Linux 8's own tmux stops below 3.2" \
+	PATH="$T/notmux" REVIVE_OS_RELEASE="$T/osr/rocky8" REVIVE_TTY="$T/no-such-tty"
+check "and says tmux isn't installed" "said \"tmux isn't installed\" && ! said 'dnf install tmux'"
+stops "tmux 2.9 on AlmaLinux 9: dnf, as before" "sudo dnf install tmux" \
+	PATH="$T/tmux29:$T/notmux" REVIVE_OS_RELEASE="$T/osr/alma9" REVIVE_TTY="$T/tty-no"
+check "and no build offered" "! said 'Build tmux' && ! said 'To build it yourself'"
+# A tmux built before into ~/.local/bin (the system's still 2.7): used, and the shell rc
+# block puts ~/.local/bin first. With a new enough system tmux, no PATH line.
+own() { # own SYSTEM-TMUX-DIR: install with a tmux 3.8 in ~/.local/bin and that one on PATH
+	fresh
+	mkdir -p "$H/.local/bin" && : >"$H/.bashrc"
+	printf '#!/bin/sh\n[ "$1" = -V ] && { echo "tmux 3.8"; exit 0; }\nexit 1\n' >"$H/.local/bin/tmux"
+	chmod +x "$H/.local/bin/tmux"
+	inst env PATH="$1:$T/ib:$PATH" REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-no" sh "$T/repo/install.sh"; rc=$?
+}
+own "$T/tmux27"
+check "a tmux built before in ~/.local/bin: installs, nothing asked" "((rc == 0)) && [[ -d $APP ]] && ! said 'too old' && ! said 'Build tmux'"
+check "and ~/.bashrc puts ~/.local/bin first" "grep -qxF \"case \\\":\\\$PATH:\\\" in ':$H/.local/bin:'*) ;; *) PATH='$H/.local/bin':\\\$PATH ;; esac\" $H/.bashrc"
+check "and terminals open now are told" "said 'exec \$SHELL -l'"
+own "$T/ib"
+check "a new enough system tmux: no PATH line" "((rc == 0)) && grep -qF tmux-revive $H/.bashrc && ! grep -q 'PATH=' $H/.bashrc"
 stops "a pinned version is asked for again the same way" "| REVIVE_VERSION=1.0.0 sh" PATH="$T/notmux" REVIVE_OS_RELEASE="$T/osr/arch" REVIVE_VERSION=1.0.0
 inst env PATH="$T/notmux" sh "$T/repo/install.sh" --uninstall; rc=$?
 check "uninstall doesn't need tmux" "((rc == 0)) && said 'uninstalled'"

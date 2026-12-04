@@ -68,7 +68,7 @@ seen() { tmux capture-pane -p -J -t "$1" -S -100 | grep -qF -- "$2"; }
 
 echo "delivery"
 AGENT_SAY_PANE=$A say beta "hello beta" >/dev/null
-check "short message typed into the pane, with a reply command" "seen $B '[agent-msg from=alpha' && seen $B 'hello beta -- To answer, run the shell command: agent-say --from beta alpha'"
+check "short message typed into the pane, with a reply command" "seen $B '[agent-msg from=alpha' && seen $B 'hello beta -- If you answer, run the shell command: agent-say --from beta alpha'"
 check "mailbox is private (600)" "[[ \$(stat -c %a $AGENT_SAY_MAILBOX) == 600 ]]"
 
 long=$(printf 'line %s\n' $(seq 1 60))
@@ -90,7 +90,7 @@ hdr_of() {
 	[[ -n $id ]] && tmux capture-pane -p -J -t "$B" -S -100 | grep -F -- "$2" | grep -F -- "${3:-agent-say show $id.}" | grep -o '^\[agent-msg from=alpha [^]]*\]' | tail -n 1
 }
 AGENT_SAY_PANE=$A say beta 're: 0123abcd/i5' >/dev/null
-h=$(hdr_of 're: 0123abcd/i5' '] re: 0123abcd/i5 -- To answer' '[agent-msg')
+h=$(hdr_of 're: 0123abcd/i5' '] re: 0123abcd/i5 -- If you answer' '[agent-msg')
 check "a first line re: <session8>/<iN> goes into an inline message's header ($h)" "[[ '$h' =~ ^\[agent-msg\ from=alpha\ [0-9]{2}:[0-9]{2}Z\ re=0123abcd/i5\]$ ]]"
 AGENT_SAY_PANE=$A say beta - >/dev/null <<<$'re: 89abcdef/i9999\nthe task is done'
 h=$(hdr_of 'the task is done' '] Long message, read it by running: agent-say show')
@@ -233,6 +233,15 @@ sleep 3
 check "nothing typed while claude shows a dialog (record says waiting)" "! typed claude '/rename zeta'"
 printf '{"pid":%s,"name":"auto-1","nameSource":"derived","status":"idle"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
 check "and typed once that dialog is gone" "wait_typed claude '/rename zeta'"
+# A message, likewise: answering a question (here or from the panel's peek) is never cut into.
+printf '{"pid":%s,"name":"auto-1","nameSource":"user","status":"waiting","waitingFor":"question"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
+tmux set-option -p -t "$C" @agent zeta
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say zeta "not into the question" 2>&1)
+check "a message to a claude with a question open is queued, not typed ($out)" "[[ '$out' == *'question or approval open'*'queued'* ]]"
+sleep 2
+check "and nothing is typed while the question is open" "! grep -q 'not into the question' $T/claude.typed"
+printf '{"pid":%s,"name":"auto-1","nameSource":"user","status":"idle"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
+check "it is delivered once the question is answered" "for _ in \$(seq 40); do grep -q 'not into the question' $T/claude.typed && break; sleep 0.25; done; grep -q 'not into the question' $T/claude.typed"
 
 printf '{"pid":%s,"name":"from-claude","nameSource":"user","status":"idle"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
 out=$(AGENT_SAY_PANE=$C say name 2>&1)
@@ -306,7 +315,7 @@ check "it is delivered once the prompt is empty" "wait_typed codex 'do not land 
 check "and the draft never got sent" "! grep -q 'another draft' $T/codex.typed"
 sleep 0.3
 AGENT_SAY_PANE=$A say delta "after the draft" >/dev/null 2>&1
-check "with the prompt empty it is delivered" "wait_typed codex '[agent-msg from=alpha2 \$(date -u +%H:%MZ)] after the draft -- To answer, run the shell command: agent-say --from delta alpha2 \"<your reply>\"' || grep -q 'after the draft' $T/codex.typed"
+check "with the prompt empty it is delivered" "wait_typed codex '[agent-msg from=alpha2 \$(date -u +%H:%MZ)] after the draft -- If you answer, run the shell command: agent-say --from delta alpha2 \"<your reply>\"' || grep -q 'after the draft' $T/codex.typed"
 
 # An idle prompt can leave the cursor far to the right of an empty prompt: that is not typing.
 touch "$T/codex.farcursor"
@@ -515,7 +524,7 @@ sleep 2
 check "a message waits while someone types there" "! grep -q 'after your draft' $T/codex.typed"
 check "and the link keeps checking in meanwhile" "[[ -n \$(find $T/rstate/agent-say/peers/laptop/alive -newermt '-2 seconds') ]]"
 tmux send-keys -t "$X" C-u
-check "it is delivered once the prompt is empty" "wait_typed codex '[agent-msg from=ops@devbox \$(date -u +%H:%MZ)] after your draft -- To answer, run the shell command: agent-say --from delta ops@devbox \"<your reply>\"' || grep -q 'after your draft' $T/codex.typed"
+check "it is delivered once the prompt is empty" "wait_typed codex '[agent-msg from=ops@devbox \$(date -u +%H:%MZ)] after your draft -- If you answer, run the shell command: agent-say --from delta ops@devbox \"<your reply>\"' || grep -q 'after your draft' $T/codex.typed"
 check "and only once" "[[ \$(grep -c 'after your draft' $T/codex.typed) -eq 1 ]]"
 
 echo "two servers linked here talk through it"
@@ -762,13 +771,13 @@ stop() { # stop PANE TRANSCRIPT: Claude Code's Stop hook, run by the agent in PA
 	run "0$1" "printf '%s' $(printf %q "$(jq -nc --arg t "$2" '{session_id: "s-hook", transcript_path: $t, hook_event_name: "Stop"}')") | $E0 bash $ROOT/scripts/claude-hook.sh ctx; echo rc=\$?"
 }
 nr() { mailcount "^## \[$1 -> $2 .*(no reply)\$"; }
-asked="[agent-msg from=la 12:00Z re=0123abcd/i5] Can you run the tests? -- To answer, run the shell command: agent-say --from lb la \"<your reply>\""
+asked="[agent-msg from=la 12:00Z re=0123abcd/i5] Can you run the tests? -- If you answer, run the shell command: agent-say --from lb la \"<your reply>\""
 sleep 1 # lb's answer to la above is from before these turns
 turn "$T/tr1" u1 0 "$asked" 'ls -la' 'make test'
 n=$(nr lb la)
 out=$(stop $LB "$T/tr1")
 check "a turn la's message started, with nothing sent back, has lb tell la ($out)" "[[ \$out == rc=0 ]] && wait_seen $LA '[agent-msg from=lb ' && (( \$(nr lb la) == n + 1 ))"
-check "in one line, with the message's re= carried back in its header, and no reply address" "wait_seen $LA \"re=0123abcd/i5] (no reply) lb finished the turn your message started and didn't reply.\" && ! seen $LA \"didn't reply. -- To answer\""
+check "in one line, with the message's re= carried back in its header, and no reply address" "wait_seen $LA \"re=0123abcd/i5] (no reply) lb finished the turn your message started and didn't reply.\" && ! seen $LA \"didn't reply. -- If you answer\""
 check "the mailbox keeps its re: line, marked (no reply)" "grep -A2 '^## \[lb -> la .*(no reply)\$' $AGENT_SAY_MAILBOX | grep -qx 're: 0123abcd/i5'"
 check "and what it did is logged, not shown" "grep -q ' lb -> la: sent to la' \$(dirname $AGENT_SAY_MAILBOX)/noreply.log"
 out=$(stop $LB "$T/tr1")
@@ -783,7 +792,7 @@ check "nor one with a message from lb to la in the mailbox since it began ($out)
 turn "$T/tr4" u4 0 'Please run the tests' 'make test'
 out=$(stop $LB "$T/tr4")
 check "nor a turn the user started ($out)" "[[ \$out == rc=0 ]] && (( \$(nr lb la) == n + 1 ))"
-turn "$T/tr5" u5 2 "[agent-msg from=lb 12:00Z] note to self -- To answer, run the shell command: agent-say --from lb lb \"<your reply>\""
+turn "$T/tr5" u5 2 "[agent-msg from=lb 12:00Z] note to self -- If you answer, run the shell command: agent-say --from lb lb \"<your reply>\""
 out=$(stop $LB "$T/tr5")
 check "nor a message lb sent itself ($out)" "[[ \$out == rc=0 ]] && (( \$(nr lb lb) == 0 ))"
 notice=$(tmux capture-pane -p -J -t "$LA" -S -100 | grep -o "\\[agent-msg from=lb [^]]*\\] (no reply) lb finished the turn your message started and didn't reply\\." | tail -n 1)
