@@ -14,7 +14,10 @@ reason=${1:-manual}
 quiet=0
 [[ ${2:-} == --quiet ]] && quiet=1
 
-server_alive || exit 0
+# The server this save is about. A save waiting its turn (below) can outlast it, and another
+# server started on its socket since is not this one: it is neither recorded nor ended.
+spid=$(tm display-message -p '#{pid}' 2>/dev/null) || exit 0
+same_server() { [[ $(tm display-message -p '#{pid}' 2>/dev/null) == "$spid" ]]; }
 DIR=$(revive_dir)
 
 # A periodic save while the machine is going down would capture panes whose
@@ -45,6 +48,7 @@ if [[ $reason == close ]]; then
 else
 	take_lock "$DIR/.save.lock" 10 || exit 0
 fi
+same_server || exit 0
 
 # ---------------------------------------------------------------- processes
 declare -A CHILDREN COMM
@@ -569,7 +573,7 @@ mapfile -t old < <(find "$DIR/snapshots" -mindepth 1 -maxdepth 1 -type d | sort 
 
 log "saved $count panes, $agents agent sessions ($reason) -> ${target##*/}"
 # Everything is closed: end the server the way tmux would have.
-if ((count == 0)) && [[ $(opt @revive-exit-empty on) == on && -z $(tm list-sessions -F x 2>/dev/null) ]]; then
+if ((count == 0)) && same_server && [[ $(opt @revive-exit-empty on) == on && -z $(tm list-sessions -F x 2>/dev/null) ]]; then
 	tm kill-server 2>/dev/null
 fi
 if [[ $reason == manual && $quiet == 0 ]]; then

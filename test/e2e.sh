@@ -26,14 +26,46 @@ check() {
 		printf '  \033[31mFAIL\033[0m %s\n' "$1"; ((fail++))
 	fi
 }
+# gone SOCKET: end the tmux server on SOCKET and wait until it has exited. kill-server returns
+# before it has, and a client started on that socket meanwhile joins the dying server and goes
+# with it ("server exited unexpectedly"), so every check after it fails.
+REAL_TMUX=$(command -v tmux)
+gone() {
+	local pid
+	pid=$("$REAL_TMUX" -S "$1" -f /dev/null display-message -p '#{pid}' 2>/dev/null)
+	"$REAL_TMUX" -S "$1" -f /dev/null kill-server 2>/dev/null
+	[[ -n $pid ]] || return 0
+	for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.05; done
+	echo "tmux server $pid on $1 still running 5 s after kill-server" >&2
+}
+# still_ours: the processes of this run, by command line, or by environment for what its tmux servers
+# started from $ROOT (revive.tmux, daemon.sh, save.sh, restore.sh, agent-say), whose command
+# lines hold no $T. Read from /proc in bash, so the scan never finds itself.
+still_ours() {
+	local d p a e
+	STILL=()
+	for d in /proc/[0-9]*; do
+		p=${d#/proc/}
+		[[ $p == "$$" || $p == "$BASHPID" ]] && continue
+		a=() e=()
+		mapfile -d '' a 2>/dev/null <"$d/cmdline" || continue
+		mapfile -d '' e 2>/dev/null <"$d/environ"
+		[[ "${a[*]} ${e[*]}" == *"$T/"* ]] && STILL+=("$p")
+	done
+	((${#STILL[@]}))
+}
 cleanup() {
-	t kill-server 2>/dev/null
-	for k in sock2 sock3 sock4 sock5; do tmux -S "$T/$k" kill-server 2>/dev/null; done
-	# A config's run-shell still going as its server is killed (revive.tmux's list-keys) starts
-	# that server again, with nothing left to end it, and a daemon.sh can outlive its server:
-	# whatever still runs from this run's folder goes too.
-	sleep 0.5
-	pkill -f -- "$T/" 2>/dev/null
+	[[ $T == */revive-e2e.* ]] || return # never an empty $T: "/" would match everything
+	for k in sock sock2 sock3 sock4 sock5; do gone "$T/$k"; done
+	# A revive.tmux still running as its server is killed starts that server again with its
+	# next tmux call (list-keys), and a daemon.sh lives as long as its server: round again
+	# until nothing of this run is left.
+	for i in $(seq 20); do
+		still_ours || break
+		kill $( ((i > 10)) && echo -KILL) "${STILL[@]}" 2>/dev/null
+		sleep 0.2
+	done
+	((${#STILL[@]})) && echo "e2e: still running after cleanup: ${STILL[*]}" >&2
 	[[ -n ${KEEP:-} ]] || rm -rf "$T"
 }
 trap cleanup EXIT
@@ -189,7 +221,7 @@ if ((AGENTS)); then
 fi
 
 echo "reboot"
-t kill-server
+gone "$T/sock"
 pkill -f "$T/bin/claude"
 : >"$T/claude-launches"
 t new-session -d -s 0 "$REVIVE_SHELL" # what a bare `tmux` makes
@@ -264,7 +296,7 @@ check "no duplicate claude" "[[ \$(wc -l <$T/claude-launches) -eq 1 ]]"
 # terminal you are attached from (a plain detach), "reboot", then type
 # `tmux attach` in a new shell. No keys, no tmux-revive commands.
 echo "close the terminal, reboot, tmux attach"
-t kill-server
+gone "$T/sock"
 pkill -f "$T/bin/claude"
 : >"$T/claude-launches"
 unset REVIVE_SOCKET
@@ -302,7 +334,7 @@ for _ in $(seq 50); do [[ -f $snapstate ]] && break; sleep 0.1; done
 check "closing the terminal saved a snapshot" "jq -e '.reason == \"detach\"' $snapstate >/dev/null"
 check "that snapshot holds the claude session" "jq -e '.. | objects | select(.kind? == \"claude\") | .cmd | test(\"--resume 99999999\")' $snapstate >/dev/null"
 
-tmux kill-server
+gone "$T/sock2"
 pkill -f "$T/bin/claude"
 sleep 0.5
 # A new terminal: an interactive shell with the installer's rc block, typing `tmux attach`.
@@ -331,10 +363,12 @@ tmux new-session -d -s last -c "$T/proj"
 tmux kill-session -t agent
 check "killing a session saves without it" "wait_snap '[.sessions[].name] == [\"last\"]'"
 sleep 0.5
+sp=$(tmux display-message -p '#{pid}')
 tmux send-keys -t last 'exit' Enter
 check "typing exit in the last pane leaves an empty snapshot" "wait_snap '.sessions == [] and .reason == \"close\"'"
-for _ in $(seq 50); do tmux has-session 2>/dev/null || break; sleep 0.1; done
-check "tmux exited" "! tmux has-session 2>/dev/null"
+# Its process gone, not just its sessions: has-session fails on a server left empty too.
+for _ in $(seq 50); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
+check "tmux exited" "[[ -n '$sp' ]] && ! kill -0 '$sp' 2>/dev/null"
 check "the snapshot before it is still listed" "[[ \$(find $REVIVE_DIR/snapshots -mindepth 1 -maxdepth 1 | wc -l) -ge 2 ]]"
 kill "$spid" 2>/dev/null
 pkill -f "$T/bin/claude"
@@ -342,7 +376,28 @@ tmux new-session -d -s 0
 sleep 2
 check "a fresh tmux restores nothing" "[[ \$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ') == '0 ' ]]"
 check "claude was not relaunched" "[[ \$(wc -l <$T/claude-launches) -eq $launches ]]"
-tmux kill-server
+
+# A close save still waiting its turn when its server has gone and another has started on the
+# same socket leaves the new one alone: it neither records it nor ends it as empty (a new tmux
+# has no session yet while its config loads).
+echo "a close save outlived by its server"
+before=$(cat "$REVIVE_DIR/last/state.json")
+exec {lk}>"$REVIVE_DIR/.save.lock"
+flock "$lk"
+bash "$ROOT/scripts/save.sh" close --quiet {lk}>&- &
+qs=$!
+waited=0
+for _ in $(seq 50); do flock -n "$REVIVE_DIR/.close.lock" true || { waited=1; break; }; sleep 0.1; done
+gone "$T/sock2"
+printf 'set -g exit-empty off\n' >"$T/keep.conf"
+"$REAL_TMUX" -S "$T/sock2" -f "$T/keep.conf" start-server
+np=$("$REAL_TMUX" -S "$T/sock2" -f /dev/null display-message -p '#{pid}')
+flock -u "$lk"
+exec {lk}>&-
+wait "$qs"
+check "a close save whose server is gone leaves the new one on its socket running" "((waited)) && [[ -n '$np' && \$(\"$REAL_TMUX\" -S $T/sock2 -f /dev/null display-message -p '#{pid}' 2>/dev/null) == '$np' ]]"
+check "and doesn't record it" "[[ \$(cat $REVIVE_DIR/last/state.json) == \"\$before\" ]]"
+gone "$T/sock2"
 pkill -f "$T/bin/claude"
 
 # A bare `tmux` hands off to `tmux-revive open`: one session attaches, several
@@ -505,8 +560,8 @@ check "the confirmation shows the whole name, cleaned" "on_screen 'close bidievi
 answer n
 check "n there: still there" "has \"\$bidi\""
 keys q
-o kill-server
-tmux kill-server
+gone "$T/sock3"
+gone "$T/sock2"
 
 # A restored program that ends, or is Ctrl-C'd, leaves its window at a shell. Under zsh the
 # shell after it used to start without the terminal, fail its first read, and close the
@@ -535,7 +590,7 @@ if command -v zsh >/dev/null; then
 	z send-keys -t keep:ends 'exit' Enter
 	sleep 1
 	check "and exit there still closes it" "[[ \$(z display -p -t keep:ends '#{pane_dead}') == 1 ]]"
-	z kill-server
+	gone "$T/sock5"
 fi
 
 # The installer loads tmux-revive into a running server, and says so loudly
@@ -708,7 +763,7 @@ other_inst "$T/newer"
 check "an update by that user records the new version" "[[ \$(cat $T/ownerstate/agent-say/users/$me 2>/dev/null) == 9.8.7 ]]"
 other_inst "" --uninstall
 check "and its uninstall takes the record away" "[[ -d $T/ownerstate/agent-say/users && ! -e $T/ownerstate/agent-say/users/$me ]]"
-"$T/tmux-ok" kill-server
+gone "$T/sock4"
 
 # What a restored session was left on: its question declined, whenever (asked again), or its
 # work cut short by the shutdown, told from its record after the snapshot and its status in
@@ -868,7 +923,7 @@ revive_done; rd=$?
 check "nothing cut short and no replies lost (only the notice about another pane): nothing typed" "((rd == 0)) && [[ ! -s $T/typed ]]"
 ko=$(PATH=${PATH//"$T/bin:"/}; TMUX=$T/sock5,0,0 AGENT_SAY_INTERNAL=$(tmux -S "$T/sock5" show-options -gqv @agent-say-key) "$ROOT/bin/agent-say" --from tmux-revive _revive "$rp" 'tasks;x' 2>&1)
 check "and what it says is only its own: a kind it doesn't know is refused, even with the key" "[[ \$ko == *'usage: agent-say _revive'* ]]"
-tmux -S "$T/sock5" kill-server
+gone "$T/sock5"
 check "only agent-say's own may send it: an agent running it is refused" "! $ROOT/bin/agent-say --from x _revive %1 declined 2>/dev/null && ! AGENT_SAY_INTERNAL=0123456789abcdef0123456789abcdef $ROOT/bin/agent-say --from x _revive %1 declined 2>/dev/null"
 unset REVIVE_SOCKET
 
