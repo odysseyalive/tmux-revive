@@ -2303,29 +2303,35 @@ submit_check() {
 }
 
 # revive_tell PANE TEXT: a notice of _revive's, after a restart. Every pane restored is told
-# what it needs at about the same moment, so they take turns, REVIVE_GAP seconds apart (a lock
-# and the time of the last, shared by all of them). Then as a queued message: tried every 2
-# seconds while the pane can't take it yet.
+# what it needs at about the same moment, so they take turns: each goes in REVIVE_GAP seconds at
+# least after the last one did (a lock, held while one is typed in, and the time the last went
+# in, shared by all of them). Then as a queued message: tried every 2 seconds while the pane
+# can't take it yet, a turn each time.
 REVIVE_GAP="${AGENT_SAY_REVIVE_GAP:-5}"
 revive_tell() {
-	local lock="$STATE/revive.turn" last now err rc i
+	local lock="$STATE/revive.turn" last now held err rc i w
 	mkdir -p "$STATE"
-	for ((i = 0; i < 300; i++)); do
-		mkdir "$lock" 2>/dev/null && break
-		# One left by a _revive that died holding it: no turn takes this long.
-		[[ -n $(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null) ]] && rmdir "$lock" 2>/dev/null
-		sleep 0.2
-	done
-	last=$(cat "$STATE/revive.last" 2>/dev/null || true)
-	[[ $last =~ ^[0-9]+$ ]] || last=0
-	now=$(date +%s)
-	((now - last < REVIVE_GAP)) && sleep $((REVIVE_GAP - (now - last)))
-	date +%s >"$STATE/revive.last"
-	rmdir "$lock" 2>/dev/null || true
 	err="$STATE/revive.${1#%}.err"
 	while :; do
+		# A restore can tell many panes, each turn a few seconds: waited for up to 10 minutes.
+		held=""
+		for ((i = 0; i < 3000; i++)); do
+			mkdir "$lock" 2>/dev/null && { held=1; break; }
+			# One left by a _revive that died holding it: no turn takes this long.
+			[[ -n $(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null) ]] && { rmdir "$lock" 2>/dev/null || true; }
+			sleep 0.2
+		done
+		# In whole seconds, as date gives them: the last may have gone in at the end of its
+		# second, so one more is waited.
+		last=$(cat "$STATE/revive.last" 2>/dev/null || true)
+		[[ $last =~ ^[0-9]+$ ]] || last=0
+		now=$(date +%s)
+		w=$((REVIVE_GAP + 1 - (now - last)))
+		((REVIVE_GAP > 0 && w > 0)) && sleep $((w > REVIVE_GAP + 1 ? REVIVE_GAP + 1 : w))
 		rc=0
 		deliver_here "$from" "$1" "$2" "" notice >/dev/null 2>"$err" || rc=$?
+		((rc == 75)) || date +%s >"$STATE/revive.last" # 75: the pane couldn't take it, nothing went in
+		[[ -z $held ]] || rmdir "$lock" 2>/dev/null || true
 		((rc == 75 && SECONDS < 600)) && { sleep 2; continue; }
 		((rc != 0)) && mail "[$from -> $1 $(date -u +%FT%TZ)] #$(date -u +%Y%m%d%H%M%S)-$$ (NOT DELIVERED: $(tr '\n' ' ' <"$err"))" "$2"
 		rm -f "$err"

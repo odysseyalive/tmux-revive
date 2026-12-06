@@ -284,6 +284,16 @@ check "and only once" "[[ \$(grep -c 'held by its first enter' $T/paste.typed) =
 AGENT_SAY_PANE=$A say from-claude 'sent at once' >/dev/null 2>&1
 check "one sent at its first Enter gets no second (nothing empty typed after it)" "sleep 2.5; [[ \$(tail -n 1 $T/claude.typed) == *'sent at once'* ]]"
 tmux kill-pane -t "$P"
+# After a restart, the notices take turns (revive_tell), REVIVE_GAP seconds apart at least: from
+# when the last one went in, though its second had nearly gone, and with the turn held while
+# one is typed in, so two never go in at once. Its typing stood in for by its times.
+rtell() { bash -c 'source "$1"; STATE=$2 from=tmux-revive REVIVE_GAP=2; deliver_here() { date +%s.%N >>"$STATE/start"; sleep "${DLV:-0}"; date +%s.%N >>"$STATE/end"; }; eval "$3"' _ "$ROOT/bin/agent-say" "$T/rtell" "$1"; }
+mkdir -p "$T/rtell"
+rtell 'until ((10#$(date +%N) >= 900000000)); do sleep 0.01; done; date +%s.%N >"$STATE/x"; date +%s >"$STATE/revive.last"; sleep 0.15; revive_tell %1 hi'
+check "a notice after a restart waits the whole gap after the last, which went in late in its second" "awk -v x=\$(cat $T/rtell/x) -v a=\$(cat $T/rtell/start) 'BEGIN { exit !(a - x >= 2) }'"
+rm -rf "$T/rtell" && mkdir "$T/rtell"
+rtell 'DLV=1; revive_tell %1 a & revive_tell %2 b & wait'
+check "two at once take turns: the second goes in the whole gap after the first has" "[[ \$(wc -l <$T/rtell/start) == 2 ]] && awk -v s=\$(sort -n $T/rtell/start | tail -n 1) -v e=\$(sort -n $T/rtell/end | head -n 1) 'BEGIN { exit !(s - e >= 2) }'"
 out=$(AGENT_SAY_PANE=$SH say name 2>&1)
 check "no name given in a plain shell pane is refused" "grep -q 'no name of its own' <<<\"\$out\""
 out=$(AGENT_SAY_PANE=$A say name alpha2 2>&1)
