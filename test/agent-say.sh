@@ -46,6 +46,18 @@ check() {
 		printf '  \033[31mFAIL\033[0m %s\n' "$1"; ((fail++))
 	fi
 }
+# panes VAR...: each holds the id of a pane just made, or the suite stops here and says which,
+# not later, at the first use of an empty id. (Panes are made with -t s:, not -t s: a bare s
+# would be taken for a window whose name starts with s, if the current session has one.)
+panes() {
+	local v
+	for v; do
+		[[ ${!v:-} == %[0-9]* ]] && continue
+		printf '  \033[31mFAIL\033[0m setup: no pane made for %s (tmux said why, above)\n' "$v"
+		echo "$pass passed, $((fail + 1)) failed"
+		exit 1
+	done
+}
 
 # Stand-in agents: a copy of bash named after an agent (only a pane with an agent in it is
 # typed into), running `cat`, which shows whatever is typed into it the way a prompt would.
@@ -55,10 +67,11 @@ printf '#!%s\ncat\n' "$T/abin/crush" >"$T/bin/crush"
 chmod +x "$T/bin/crush"
 cp "$(command -v bash)" "$T/abin/ssh" # not an agent: a program that takes typed text as its input
 tmux new-session -d -s s -x 200 -y 50 "$T/bin/crush"
-A=$(tmux display -p -t s '#{pane_id}')
-B=$(tmux split-window -d -P -F '#{pane_id}' -t s "$T/bin/crush")
-SH=$(tmux new-window -d -P -F '#{pane_id}' -t s 'exec /bin/bash --norc --noprofile')
-SS=$(tmux new-window -d -P -F '#{pane_id}' -t s "exec $T/abin/ssh --norc --noprofile")
+A=$(tmux display -p -t s: '#{pane_id}')
+B=$(tmux split-window -d -P -F '#{pane_id}' -t s: "$T/bin/crush")
+SH=$(tmux new-window -d -P -F '#{pane_id}' -t s: 'exec /bin/bash --norc --noprofile')
+SS=$(tmux new-window -d -P -F '#{pane_id}' -t s: "exec $T/abin/ssh --norc --noprofile")
+panes A B SH SS
 sleep 0.5
 AGENT_SAY_PANE=$A say name alpha >/dev/null
 AGENT_SAY_PANE=$B say name beta >/dev/null
@@ -206,7 +219,8 @@ done
 typed() { [[ -f $T/$1.typed ]] && grep -qxF -- "$2" "$T/$1.typed"; }
 wait_typed() { for _ in $(seq 60); do typed "$1" "$2" && return 0; sleep 0.25; done; return 1; }
 
-C=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/claude")
+C=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/claude")
+panes C
 sleep 0.5
 cpid=$(pgrep -f "^$T/abin/claude $T/bin/claude\$")
 printf '{"pid":%s,"name":"auto-1","nameSource":"derived","status":"busy"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
@@ -273,7 +287,8 @@ while IFS= read -r line; do
 done
 EOF
 chmod +x "$T/paste/claude"
-P=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/paste/claude")
+P=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/paste/claude")
+panes P
 sleep 0.5
 ppid2=$(pgrep -f "^$T/abin/claude $T/paste/claude\$")
 printf '{"pid":%s,"status":"idle"}' "$ppid2" >"$HOME/.claude/sessions/$ppid2.json"
@@ -301,7 +316,8 @@ check "a pane sharing its window leaves the window name alone" "[[ '$out' == *'w
 
 # Codex runs commands in a shared background server, outside any pane: agent-say finds the
 # one Codex pane working in the command's directory.
-X=$(tmux new-window -d -P -F '#{pane_id}' -t s -c "$T/cx" "$T/bin/codex")
+X=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T/cx" "$T/bin/codex")
+panes X
 sleep 0.5
 out=$(cd "$T/cx" && TMUX_PANE=$A bash -c 'exec -a "codex app-server" bash -c "\"\$0\" name delta; true" '"$ROOT/bin/agent-say" 2>&1)
 check "from inside codex's server, the codex pane in this directory is found ($out)" "[[ \$(tmux display -p -t $X '#{@agent}') == delta ]] && [[ \$(tmux display -p -t $A '#{@agent}') != delta ]]"
@@ -449,9 +465,10 @@ chmod +x "$T/bin/fakescan"
 export AGENT_SAY_KNOWN_HOSTS=$T/known_hosts AGENT_SAY_KEYSCAN=$T/bin/fakescan
 there() { "$T/bin/fakessh" devbox "$*"; }
 "$T/rbin/tmux" new-session -d -s r -x 200 -y 50 "$T/bin/crush"
-RC=$("$T/rbin/tmux" display -p -t r '#{pane_id}')
+RC=$("$T/rbin/tmux" display -p -t r: '#{pane_id}')
 there "AGENT_SAY_PANE=$RC $ROOT/bin/agent-say name codex" >/dev/null
-LC=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/crush")
+LC=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/crush")
+panes RC LC
 sleep 0.3
 AGENT_SAY_PANE=$LC say name me >/dev/null
 seen_there() { "$T/rbin/tmux" capture-pane -p -J -t "$RC" -S -100 | grep -qF -- "$1"; }
@@ -518,7 +535,8 @@ check "the link still works when the other side has no named panes" "wait_seen $
 # Its only named pane has no agent session in it (as when a pane closes while that side
 # answers): that pane's line is dropped, and the link keeps checking in. It must be the only
 # named pane there (codex is unnamed above), so its line is always the last one read.
-NA=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r 'exec /bin/bash --norc --noprofile')
+NA=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: 'exec /bin/bash --norc --noprofile')
+panes NA
 "$T/rbin/tmux" set-option -p -t "$NA" @agent noagent
 for _ in $(seq 40); do grep -qx noagent "$(dirname "$AGENT_SAY_MAILBOX")/links/devbox/names" 2>/dev/null && break; sleep 0.25; done # a check-in or two
 check "a pane there with no agent session in it doesn't stop the link" "say link | grep -q '^devbox  running' && grep -qx noagent \$(dirname $AGENT_SAY_MAILBOX)/links/devbox/names"
@@ -554,11 +572,12 @@ chmod +x "$T/bin/runner" "$T/bin/plainrunner"
 declare -A FIFO=()
 for f in dr tt lr cx pl; do mkfifo "$T/run.$f"; done
 "$T/r2bin/tmux" new-session -d -s r -x 200 -y 50 "$T/bin/runner $T/run.dr"
-DR=$("$T/r2bin/tmux" display -p -t r '#{pane_id}')
-TT=$("$T/r2bin/tmux" split-window -d -P -F '#{pane_id}' -t r "$T/bin/runner $T/run.tt")
-LR=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r "$T/bin/runner $T/run.lr")
-CX=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r "$T/bin/runner $T/run.cx")
-PL=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r "$T/bin/plainrunner $T/run.pl")
+DR=$("$T/r2bin/tmux" display -p -t r: '#{pane_id}')
+TT=$("$T/r2bin/tmux" split-window -d -P -F '#{pane_id}' -t r: "$T/bin/runner $T/run.tt")
+LR=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$T/bin/runner $T/run.lr")
+CX=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$T/bin/runner $T/run.cx")
+PL=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$T/bin/plainrunner $T/run.pl")
+panes DR TT LR CX PL
 FIFO[2$DR]=$T/run.dr FIFO[2$TT]=$T/run.tt FIFO[1$LR]=$T/run.lr FIFO[1$CX]=$T/run.cx FIFO[1$PL]=$T/run.pl # by machine: pane ids repeat
 sleep 0.3
 # As each machine's agents see it (what fakessh sets up), with no AGENT_SAY_PANE to lean on.
@@ -699,7 +718,8 @@ cp "$ROOT"/scripts/*.sh "$T/rootlib/app/scripts/" && cp "$ROOT/bin/agent-say" "$
 printf '#!%s\nwhile :; do IFS= read -r line <"$1" && eval "$line"; done\n' "$T/abin/claude" >"$T/bin/clrunner"
 chmod +x "$T/bin/clrunner"
 mkfifo "$T/run.cl"
-CL=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r "$T/bin/clrunner $T/run.cl")
+CL=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$T/bin/clrunner $T/run.cl")
+panes CL
 FIFO[1$CL]=$T/run.cl
 sleep 0.3
 mkdir -p "$T/roottr"
@@ -742,10 +762,11 @@ check "a link that logs in as a user with no tmux, where root's runs, is told to
 echo "every pair of agents needs your permission, on one computer too"
 # Stand-in agents on this computer (la, lb, lc), and a plain shell a person types in (lp).
 for f in la lb lc lp; do mkfifo "$T/run.$f"; done
-LA=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.la")
-LB=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.lb")
-LK=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.lc")
-LP=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/plainrunner $T/run.lp")
+LA=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.la")
+LB=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.lb")
+LK=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.lc")
+LP=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/plainrunner $T/run.lp")
+panes LA LB LK LP
 FIFO[0$LA]=$T/run.la FIFO[0$LB]=$T/run.lb FIFO[0$LK]=$T/run.lc FIFO[0$LP]=$T/run.lp
 for p in LA:la LB:lb LK:lc LP:lp; do v=${p%:*}; AGENT_SAY_PANE=${!v} say name "${p#*:}" >/dev/null; done
 # This computer's settings, which its panes (started before the test set them) don't have.
@@ -823,10 +844,11 @@ out=$(in0 $LK "$ROOT/bin/agent-say la 'the other way'")
 check "a decline covers the pair both ways ($out)" "[[ \$out == *'declined: the user on laptop declined your messages to la@laptop.' ]] && ! seen $LA 'the other way' && ! say intros | grep -F 'lc@laptop wants' >/dev/null"
 # Both wrote before you answered: an introduction waits each way. One answer settles both.
 for f in ld le lf lg; do mkfifo "$T/run.$f"; done
-LD=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.ld")
-LE=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.le")
-LF=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.lf")
-LG=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.lg")
+LD=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.ld")
+LE=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.le")
+LF=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.lf")
+LG=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.lg")
+panes LD LE LF LG
 FIFO[0$LD]=$T/run.ld FIFO[0$LE]=$T/run.le FIFO[0$LF]=$T/run.lf FIFO[0$LG]=$T/run.lg
 for p in LD:ld LE:le LF:lf LG:lg; do v=${p%:*}; AGENT_SAY_PANE=${!v} say name "${p#*:}" >/dev/null; done
 in0 $LD "$ROOT/bin/agent-say le 'ld here, first'" >/dev/null
@@ -938,7 +960,8 @@ mkdir -p "$T/evil/queue" && echo 'queued by an agent' >"$T/evil/queue/msg.evil1"
 out=$(in0 $LA "AGENT_SAY_MAILBOX=$T/evil/mailbox.md XDG_STATE_HOME=$T/evil AGENT_SAY_INTERNAL=0123456789abcdef0123456789abcdef $ROOT/bin/agent-say --from la _queued lb $T/evil/queue/msg.evil1")
 check "nor _queued, with a state dir and a key of its own ($out)" "[[ \$out == *\"_queued is agent-say's own; not run\"* ]] && sleep 1 && ! seen $LB 'queued by an agent'"
 mkfifo "$T/run.un"
-UN=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r "$T/bin/runner $T/run.un")
+UN=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$T/bin/runner $T/run.un")
+panes UN
 FIFO[1$UN]=$T/run.un
 sleep 0.3
 out=$(in1 $UN "$ROOT/bin/agent-say la 'from an unnamed pane'")
@@ -1550,9 +1573,10 @@ echo "a user's pane in root's tmux (su - USER in one of its tabs)"
 # asks for a password. Root's agent-say _serve answers for them, as this same user: there,
 # AGENT_SAY_TEST_ASKER stands in for the user's home.
 for f in jv jp jt; do mkfifo "$T/run.$f"; done
-JV=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.jv")
-JP=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/plainrunner $T/run.jp")
-JT=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.jt")
+JV=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.jv")
+JP=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/plainrunner $T/run.jp")
+JT=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.jt")
+panes JV JP JT
 FIFO[0$JV]=$T/run.jv FIFO[0$JP]=$T/run.jp FIFO[0$JT]=$T/run.jt
 AGENT_SAY_PANE=$JT say name jt >/dev/null
 mkdir -p "$T/jhome" "$HOME"
@@ -1629,7 +1653,8 @@ out=$(inj $JV "$ROOT/bin/agent-say name jt") && rc=0 || rc=$?
 check "it can't take a name another pane has, so not its mail either ($out)" "((rc != 0)) && [[ \$out == *\"'jt' is already another pane's name\"* && \$(tmux show-options -pqv -t $JV @agent) == jv ]]"
 # A name another pane had, gone now: what it got before this pane took the name isn't this pane's.
 mkfifo "$T/run.jw"
-JW=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.jw")
+JW=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.jw")
+panes JW
 FIFO[0$JW]=$T/run.jw
 sleep 0.3
 AGENT_SAY_PANE=$JW say name gone1 >/dev/null
@@ -1658,11 +1683,12 @@ rm -f "$T/presented.devbox" "$T/scan.presented"
 ln -sf "$T/rsay/agent-say" "$T/rhome/.local/bin/agent-say"
 mkfifo "$T/run.kx"
 "$T/rbin/tmux" new-session -d -s rk -x 200 -y 50 "$T/bin/runner $T/run.kx" # devbox's tmux, ended above
-KX=$("$T/rbin/tmux" display -p -t rk '#{pane_id}')
+KX=$("$T/rbin/tmux" display -p -t rk: '#{pane_id}')
 FIFO[1$KX]=$T/run.kx
-KP=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t rk "$T/bin/crush")
+KP=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t rk: "$T/bin/crush")
 "$T/rbin/tmux" set-environment -g XDG_STATE_HOME "$T/rstate"
-KM=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/crush")
+KM=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/crush")
+panes KX KP KM
 sleep 0.3
 there "AGENT_SAY_PANE=$KX $ROOT/bin/agent-say name kx" >/dev/null
 there "AGENT_SAY_PANE=$KP $ROOT/bin/agent-say name kp" >/dev/null
@@ -1728,7 +1754,8 @@ check "nor by an agent's detached child, with no ssh login above it ($out)" "[[ 
 out=$(in1 $KX "LINK_CALL=1 $ROOT/bin/agent-say --from kx kp 'LINK_CALL from outside'")
 check "LINK_CALL in the environment counts for nothing: an agent's message waits for you ($out)" "[[ \$out == *'introduction sent to kp'* ]] && sleep 0.5 && ! seenr $KP 'LINK_CALL from outside'"
 mkfifo "$T/run.kj"
-KJ=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/runner $T/run.kj")
+KJ=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.kj")
+panes KJ
 FIFO[0$KJ]=$T/run.kj
 sleep 0.3
 $E0 AGENT_SAY_TEST_ASKER="$T/jhome" "$ROOT/bin/agent-say" _serve "$(id -u)" >"$T/serve2.log" 2>&1 &
@@ -1745,7 +1772,8 @@ check "an agent run as root in the user's tmux there reaches here over the key (
 # Layout 1 on this side: a user's agent in root's tmux here (su - USER), through root's
 # agent-say, writes to a server linked on the key.
 mkfifo "$T/run.kw"
-KW=$(tmux new-window -d -P -F '#{pane_id}' -t s "$T/bin/plainrunner $T/run.kw")
+KW=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/plainrunner $T/run.kw")
+panes KW
 FIFO[0$KW]=$T/run.kw
 sleep 0.3
 $E0 AGENT_SAY_TEST_ASKER="$T/jhome" "$ROOT/bin/agent-say" _serve "$(id -u)" >"$T/serve3.log" 2>&1 &
