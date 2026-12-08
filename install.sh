@@ -203,14 +203,15 @@ fetch_release() {
 	[ "$(cat "$1/src/VERSION" 2>/dev/null)" = "$VER" ] || die "$file doesn't hold version $VER; refusing"
 }
 
-# panel_bin: the Rust panel's binary into $tmp/src/vendor/bin (moved into $APP with the rest),
-# checked and probed, or nothing: on any failure it is deleted, said, and the bash panel runs.
+# panel_bin: the Rust panel's binary into $tmp/src/vendor/bin (moved into $APP with the rest,
+# then probed there by panel_probe), checked, or nothing: on any failure it is deleted, said, and the bash panel runs.
 # Never dies. A release install takes its prebuilt asset, checked against the release's signed
 # SHA256SUMS (passed on by the outer installer as _REVIVE_SUMS; an older outer one passes
 # nothing, and then it is fetched and its signature checked here). An install from a checkout
 # (REVIVE_SOURCE alone) takes that checkout's build if it is newer than its source. Following a
 # branch (REVIVE_REF) has no assets. Nothing here compiles.
 panel_bin() {
+	PANEL_PV=""
 	pb=$tmp/src/vendor/bin/tmux-revive-panel
 	pv=$(cat "$tmp/src/VERSION" 2>/dev/null) || pv=""
 	is_version "$pv" || return 0
@@ -267,16 +268,23 @@ panel_bin() {
 	*) return 0 ;;
 	esac
 	chmod 0755 "$pb" || :
-	# The probe: a binary that won't run here (too old a glibc, musl, an unsigned macOS
-	# binary) or that belongs to another version is not installed.
+	PANEL_PV=$pv # probed by panel_probe once it is in $APP: servers often mount /tmp noexec
+}
+
+# panel_probe: the binary panel_bin put in, run where it is installed. One that won't run here
+# (too old a glibc, musl, an unsigned macOS binary) or that belongs to another version is
+# deleted, and the bash panel runs. Never dies.
+panel_probe() {
+	[ -n "${PANEL_PV:-}" ] || return 0
+	pb=$APP/vendor/bin/tmux-revive-panel
 	if have timeout; then got=$(timeout 10 "$pb" --probe 2>/dev/null </dev/null) || got=""
 	else got=$("$pb" --probe 2>/dev/null </dev/null) || got=""; fi
-	if [ "$got" != "ok $pv" ]; then
+	if [ "$got" != "ok $PANEL_PV" ]; then
 		rm -f "$pb"
-		warn "the panel's binary didn't pass its check here (--probe: ${got:-no answer}, wanted: ok $pv); not installed, the bash panel will run"
+		warn "the panel's binary didn't pass its check here (--probe: ${got:-no answer}, wanted: ok $PANEL_PV); not installed, the bash panel will run"
 		return 0
 	fi
-	say "the panel's binary checks out (tmux-revive-panel $pv)"
+	say "the panel's binary checks out (tmux-revive-panel $PANEL_PV)"
 }
 
 # The config tmux actually loads: the first of these that exists.
@@ -717,15 +725,36 @@ need_tmux() {
 
 tmux_url() { printf 'https://github.com/tmux/tmux/releases/download/%s/tmux-%s.tar.gz' "$TMUX_BUILD" "$TMUX_BUILD"; }
 
+# build_dir BASE...: a new directory under the first BASE where a program can run, as
+# configure runs what it compiles. Servers often mount /tmp noexec.
+build_dir() {
+	for b in "$@"; do
+		d=$(mktemp -d "$b/tmux-build.XXXXXX" 2>/dev/null) || continue
+		if printf '#!/bin/sh\nexit 0\n' >"$d/probe" 2>/dev/null && chmod +x "$d/probe" && "$d/probe" 2>/dev/null; then
+			rm -f "$d/probe"
+			printf '%s\n' "$d"
+			return 0
+		fi
+		rm -rf "$d"
+	done
+	return 1
+}
+
 # build_tmux: tmux $TMUX_BUILD from its release tarball into $TP, what building it needs
 # installed first when it isn't here. Says why when it doesn't work.
 build_tmux() {
+	# Last, a place of root's or this user's own: never a home sudo left HOME pointing at.
+	near=$HOME
+	[ "$TP" = /usr/local ] && near=$TP
+	if ! bt=$(build_dir "${TMPDIR:-/tmp}" /var/tmp "$near"); then
+		warn "tmux won't build here: ${TMPDIR:-/tmp}, /var/tmp and $near are all mounted noexec, so nothing can run from them"
+		return 1
+	fi
 	if ! { have gcc && have make && { have bison || have yacc; } && [ -f /usr/include/event2/event.h ] && [ -f /usr/include/ncurses.h ]; }; then
 		say "installing what building tmux needs: $TMUX_BUILD_DEPS"
 		# shellcheck disable=SC2086 # a word each
-		pkg_install $TMUX_BUILD_DEPS || { warn "couldn't install $TMUX_BUILD_DEPS"; return 1; }
+		pkg_install $TMUX_BUILD_DEPS || { rm -rf "$bt"; warn "couldn't install $TMUX_BUILD_DEPS"; return 1; }
 	fi
-	bt=$(mktemp -d) || return 1
 	say "building tmux $TMUX_BUILD into $TP (a minute or two)"
 	if ! fetch "$(tmux_url)" "$bt/tmux.tgz"; then
 		warn "download failed: $(tmux_url)"
@@ -952,6 +981,7 @@ main() {
 	mv "$tmp/src" "$APP"
 	rm -rf "$APP.old"
 	chmod +x "$APP/revive.tmux" "$APP/scripts/"*.sh "$APP/bin/tmux-revive" "$APP/bin/agent-say"
+	panel_probe || :
 	mkdir -p "$BIN"
 	ln -sf "$APP/bin/tmux-revive" "$BIN/tmux-revive"
 	ln -sf "$APP/bin/agent-say" "$BIN/agent-say"

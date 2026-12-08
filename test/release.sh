@@ -395,6 +395,53 @@ check "and says tmux isn't installed" "said \"tmux isn't installed\" && ! said '
 stops "tmux 2.9 on AlmaLinux 9: dnf, as before" "sudo dnf install tmux" \
 	PATH="$T/tmux29:$T/notmux" REVIVE_OS_RELEASE="$T/osr/alma9" REVIVE_TTY="$T/tty-no"
 check "and no build offered" "! said 'Build tmux' && ! said 'To build it yourself'"
+# Servers often mount /tmp noexec, and configure runs what it compiles: tmux is built where a
+# program can run. Real noexec mounts in a private mount namespace (unshare -rm, so root
+# there; -u is you again), with TMPDIR for /tmp and fresh tmpfs over /var/tmp and /usr/local.
+# A stand-in dnf and curl keep it offline: curl notes where the download goes, then fails.
+# Skipped where user namespaces aren't allowed.
+nx() { # nx [-u] DIR...: say yes to the build on AlmaLinux 8 as root (-u: as you), DIR... noexec
+	local u=""
+	[[ $1 == -u ]] && { u=$(id -u); shift; }
+	fresh
+	: >"$T/nxb/curl.log"
+	inst env PATH="$T/nxb:$T/tmux27:$T/notmux" REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-yes" TMPDIR="$T/nx" \
+		unshare -rm sh -c 'u=$1 l=$2; shift 2
+		mount -t tmpfs t /var/tmp && mount -t tmpfs t /usr/local || exit 99
+		for d; do mount -t tmpfs -o noexec t "$d" || exit 99; done
+		if [ -n "$u" ]; then unshare -U --map-user="$u" --map-group="$u" sh "$0" --no-config; else sh "$0" --no-config; fi
+		rc=$?; ls -A "$TMPDIR" /var/tmp /usr/local "$HOME" | grep "^tmux-build" >"$l"; exit $rc' \
+		"$T/repo/install.sh" "$u" "$T/nx-left" "$@"
+	rc=$?
+}
+mkdir -p "$T/nx" "$T/nxb"
+echo y >"$T/tty-yes"
+printf '#!/bin/sh\nexit 0\n' >"$T/nxb/dnf"
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo "$2" >>%q; shift; done\nexit 22\n' "$T/nxb/curl.log" >"$T/nxb/curl"
+chmod +x "$T/nxb/dnf" "$T/nxb/curl"
+if unshare -rm sh -c "mount -t tmpfs -o noexec t $(printf %q "$T/nx") && unshare -U --map-user=$(id -u) --map-group=$(id -g) true" 2>/dev/null; then
+	nx "$T/nx"
+	check "/tmp noexec: tmux is built in /var/tmp instead" \
+		"((rc != 0)) && grep -qx '/var/tmp/tmux-build\.[^/]*/tmux\.tgz' $T/nxb/curl.log && said 'download failed' && ! said 'Permission denied'"
+	check "and nothing is left behind" "[[ -f $T/nx-left && ! -s $T/nx-left ]]"
+	nx "$T/nx" /var/tmp
+	check "root, /tmp and /var/tmp noexec: built in /usr/local, nothing left there" \
+		"((rc != 0)) && grep -qx '/usr/local/tmux-build\.[^/]*/tmux\.tgz' $T/nxb/curl.log && said 'download failed' && [[ -f $T/nx-left && ! -s $T/nx-left ]]"
+	nx "$T/nx" /var/tmp /usr/local
+	check "root, nowhere a program can run: says so, then the build steps" \
+		"((rc != 0)) && said \"won't build here: $T/nx, /var/tmp and /usr/local are all mounted noexec, so nothing can run from them\" && said './configure --prefix=/usr/local' && [[ ! -s $T/nxb/curl.log && -f $T/nx-left && ! -s $T/nx-left ]]"
+	nx -u "$T/nx" /var/tmp "$H"
+	check "a user, nowhere a program can run: names their home, then the build steps" \
+		"((rc != 0)) && said \"won't build here: $T/nx, /var/tmp and $H are all mounted noexec, so nothing can run from them\" && said './configure --prefix=\$HOME/.local' && [[ ! -s $T/nxb/curl.log && -f $T/nx-left && ! -s $T/nx-left ]]"
+	# The panel's binary is probed where it is installed, never in /tmp: a release install as you.
+	fresh
+	inst env TMPDIR="$T/nx" unshare -rm sh -c 'mount -t tmpfs -o noexec t "$TMPDIR" || exit 99
+		exec unshare -U --map-user="$1" --map-group="$1" sh "$0" --no-config' "$T/repo/install.sh" "$(id -u)"; rc=$?
+	check "/tmp noexec: the panel's binary is still installed, probed in the app" \
+		"((rc == 0)) && v=\$(cat $APP/VERSION) && [[ \$($PB --probe) == \"ok \$v\" ]] && said 'binary checks out' && ! said 'the bash panel will run'"
+else
+	echo "  skipped: building tmux where /tmp is noexec (no user namespaces here)"
+fi
 # A tmux built before into ~/.local/bin (the system's still 2.7): used, and the shell rc
 # block puts ~/.local/bin first. With a new enough system tmux, no PATH line.
 own() { # own SYSTEM-TMUX-DIR: install with a tmux 3.8 in ~/.local/bin and that one on PATH
