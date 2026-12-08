@@ -94,9 +94,30 @@ older() {
 
 follow_main() {
 	die "$1
-  To follow main instead (not signed; trusts only HTTPS and GitHub):
+$(main_how)"
+}
+main_how() {
+	printf '%s\n' "  To follow main instead (not signed; trusts only HTTPS and GitHub):
     curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | REVIVE_REF=main sh
   or, if tmux-revive is installed:  tmux-revive update --main"
+}
+
+# sig_tools: this ssh-keygen can check a release's signature, or it can't (none, or older than
+# OpenSSH 8.1, as EL8's 8.0) and the terminal is asked whether to follow main instead, the way
+# REVIVE_REF=main does, which this installer then does. Not for a version asked for by name,
+# which main isn't, nor under `tmux-revive update` (_REVIVE_UPDATE): that installer is the
+# installed copy, not main's, and `update --main` fetches main's. No terminal, or a no: it
+# stops as it always has. A signature that doesn't check out is never asked about.
+sig_tools() {
+	if ! have ssh-keygen; then
+		why="checking a release's signature needs ssh-keygen (OpenSSH 8.1 or later); install OpenSSH and rerun"
+	elif ! ssh-keygen '-?' 2>&1 | grep -q -- '-Y verify'; then
+		why="this ssh-keygen is too old to check signatures (it needs -Y verify, OpenSSH 8.1 or later); update OpenSSH and rerun"
+	else return 0; fi
+	{ [ -z "$PIN" ] && [ -z "${_REVIVE_UPDATE:-}" ] && (: <"${REVIVE_TTY:-/dev/tty}"); } 2>/dev/null || follow_main "$why"
+	warn "$why"
+	ask "Install from main instead? It isn't signed and trusts only HTTPS and GitHub." || { main_how >&2; exit 1; }
+	REF=main REF_ASKED=main
 }
 
 # REVIVE_RELEASE_BASE stands in for https://github.com/$REPO/releases, for tests: a local
@@ -164,9 +185,6 @@ fetch_release() {
 	rd=$1/release
 	mkdir -p "$rd"
 	case $ALLOWED_SIGNERS in *REPLACE-WITH*) follow_main "$REPO has no signed releases yet (this installer carries no release key)" ;; esac
-	have ssh-keygen || follow_main "checking a release's signature needs ssh-keygen (OpenSSH 8.1 or later); install OpenSSH and rerun"
-	ssh-keygen '-?' 2>&1 | grep -q -- '-Y verify' ||
-		follow_main "this ssh-keygen is too old to check signatures (it needs -Y verify, OpenSSH 8.1 or later); update OpenSSH and rerun"
 	release_base
 	if [ -n "$PIN" ]; then at=$RB/download/v$PIN rel=tags/v$PIN; else at=$RB/latest/download rel=latest; fi
 	if ! rget "$rel" SHA256SUMS "$rd/SHA256SUMS"; then
@@ -907,6 +925,8 @@ main() {
 	fi
 
 	# ------------------------------------------------------------------- fetch
+	# A release is fetched only where its signature can be checked (sig_tools), or main instead.
+	[ -n "${REVIVE_SOURCE:-}" ] || [ -n "$REF" ] || sig_tools
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	if [ -n "${REVIVE_SOURCE:-}" ]; then

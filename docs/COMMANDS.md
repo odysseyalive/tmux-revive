@@ -705,6 +705,7 @@ Add `--purge` to also delete your saves. The installer's `--uninstall` and
 - It needs `jq`. The installer uses your system's, or fetches a checked copy.
 - If tmux-continuum's auto-restore is on, turn it off, or both will restore.
 - Installing a signed release needs OpenSSH 8.1 or later, for `ssh-keygen -Y verify`.
+  Without it, the installer asks whether to install from `main` instead.
 - A linked server needs `agent-say` in `~/.local/bin` or on its PATH, or set
   `AGENT_SAY_REMOTE_CMD`.
 - An agent running as root (`sudo -i`, `sudo claude`) inside your tmux says "no

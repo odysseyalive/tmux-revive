@@ -319,8 +319,10 @@ check "REVIVE_VERSION with REVIVE_REF is refused" "((rc != 0)) && said 'pick one
 mkdir -p "$T/old"
 printf '#!/bin/sh\necho "ssh-keygen: illegal option -- Y" >&2\necho "usage: ssh-keygen [-q] [-b bits]" >&2\nexit 1\n' >"$T/old/ssh-keygen"
 chmod +x "$T/old/ssh-keygen"
-inst env PATH="$T/old:$T/ib:$PATH" sh "$T/repo/install.sh" --no-config; rc=$?
+# No terminal to ask on (REVIVE_TTY stands in for /dev/tty): stops as it always has.
+inst env PATH="$T/old:$T/ib:$PATH" REVIVE_TTY="$T/no-such-tty" sh "$T/repo/install.sh" --no-config; rc=$?
 check "an ssh-keygen without -Y verify: a clear error" "((rc != 0)) && said 'too old to check signatures' && [[ ! -e $APP ]]"
+check "and, with no terminal, nothing asked" "! said 'Install from main instead'"
 mkdir -p "$T/nossh"
 for d in /usr/bin /bin; do
 	for f in "$d"/*; do
@@ -328,8 +330,9 @@ for d in /usr/bin /bin; do
 		[[ $n == ssh-keygen || -e $T/nossh/$n || ! -x $f ]] || ln -s "$f" "$T/nossh/$n"
 	done
 done
-inst env PATH="$T/ib:$T/nossh" sh "$T/repo/install.sh" --no-config; rc=$?
+inst env PATH="$T/ib:$T/nossh" REVIVE_TTY="$T/no-such-tty" sh "$T/repo/install.sh" --no-config; rc=$?
 check "no ssh-keygen: a clear error" "((rc != 0)) && said 'needs ssh-keygen' && [[ ! -e $APP ]]"
+check "and, with no terminal, nothing asked" "! said 'Install from main instead'"
 
 # No tmux, or one too old: the installer stops before it fetches anything, saying how to
 # get tmux on this system. PATH is the system's commands less tmux and package managers;
@@ -592,6 +595,57 @@ inst env REVIVE_VERSION=1.1.0 sh "$T/repo/install.sh" --no-config
 inst env PATH="$T/fc:$T/ib:$PATH" "$H/.local/bin/tmux-revive" update --main --no-config; rc=$?
 check "update --main follows main again, from and to shown" \
 	"((rc == 0)) && said 'updating from 1.1.0 to main (not signed)' && said '1.1.0 -> 1.0.0, commit $REPO_SHA (not signed)' && grep -q 'raw.githubusercontent.com/.*/$REPO_SHA/install.sh' $T/curl.log"
+
+# Where ssh-keygen can't check a signature (EL8's OpenSSH 8.0 has no -Y verify), the terminal
+# is asked whether to follow main instead; a yes is REVIVE_REF=main. The latest release is
+# 1.1.0 and main is 1.0.0, so what got installed says which one it was.
+echo "no way to check a signature: main, if asked for"
+Q="Install from main instead? It isn't signed and trusts only HTTPS and GitHub. [y/N]"
+offer() { # offer PATH VAR=VALUE...: a fresh install with the stand-in curl first on PATH
+	local p=$1
+	shift
+	fresh; : >"$T/curl.log"
+	inst env PATH="$T/fc:$p" "$@" sh "$T/repo/install.sh" --no-config; rc=$?
+}
+as_main() { # installed from main, as REVIVE_REF=main does, and nothing signed checked
+	((rc == 0)) && installed 1.0.0 && grep -qxF "main at commit $REPO_SHA (not signed)" "$APP/INSTALLED" &&
+		grep -qx "https://codeload.github.com/odysseyalive/tmux-revive/tar.gz/$REPO_SHA" "$T/curl.log" && ! said 'signed by the release key'
+}
+offer "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes"
+check "an ssh-keygen without -Y verify: says why, then asks" "said 'too old to check signatures' && said \"\$Q\""
+check "and a yes installs main, as REVIVE_REF=main does" "as_main"
+offer "$T/ib:$T/nossh" REVIVE_TTY="$T/tty-yes"
+check "no ssh-keygen: asks, and a yes installs main" "said 'needs ssh-keygen' && said \"\$Q\" && as_main"
+offer "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-no"
+check "a no: stops with how to follow main, nothing installed" \
+	"((rc == 1)) && said \"\$Q\" && said 'REVIVE_REF=main sh' && said 'tmux-revive update --main' && [[ ! -e $APP && ! -s $T/curl.log ]]"
+check "and says why once" "(( \$(grep -c 'too old to check signatures' $T/out) == 1 ))"
+offer "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/no-such-tty"
+check "no terminal: stops the same, nothing asked" \
+	"((rc == 1)) && said 'too old to check signatures' && said 'REVIVE_REF=main sh' && ! said 'Install from main' && [[ ! -e $APP && ! -s $T/curl.log ]]"
+offer "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" REVIVE_VERSION=1.1.0
+check "a version asked for by name isn't main: not asked, stops" \
+	"((rc == 1)) && said 'too old to check signatures' && ! said 'Install from main' && [[ ! -e $APP && ! -s $T/curl.log ]]"
+bad; rm "$B/SHA256SUMS.sig"; ssh-keygen -q -Y sign -f "$T/other" -n tmux-revive-release "$B/SHA256SUMS"
+offer "$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" REVIVE_RELEASE_BASE="$T/bad"
+check "a signature that doesn't check out: refused, main never offered" \
+	"((rc != 0)) && said 'NOT signed by the tmux-revive release key' && ! said 'Install from main' && [[ ! -e $APP && ! -s $T/curl.log ]]"
+# tmux-revive update runs the installed copy, not main's: it isn't asked, and points at --main.
+fresh
+inst env REVIVE_VERSION=1.1.0 sh "$T/repo/install.sh" --no-config
+: >"$T/curl.log"
+inst env PATH="$T/fc:$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" "$H/.local/bin/tmux-revive" update --no-config; rc=$?
+check "update without -Y verify: not asked, says update --main, 1.1.0 kept" \
+	"((rc != 0)) && said 'too old to check signatures' && said 'tmux-revive update --main' && ! said 'Install from main' && installed 1.1.0 && [[ ! -s $T/curl.log ]]"
+# As root (in a user namespace, a fresh /usr/local), the same yes installs main the same way.
+if unshare -rm sh -c 'mount -t tmpfs t /usr/local' 2>/dev/null; then
+	fresh; : >"$T/curl.log"
+	inst env PATH="$T/fc:$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" \
+		unshare -rm sh -c 'mount -t tmpfs t /usr/local || exit 99; [ "$(id -u)" = 0 ] || exit 98; sh "$0" --no-config' "$T/repo/install.sh"; rc=$?
+	check "as root: asks, and a yes installs main" "said \"\$Q\" && as_main"
+else
+	echo "  skipped: the root case (no user namespaces here)"
+fi
 
 echo "$pass passed, $fail failed"
 ((fail == 0))

@@ -313,8 +313,10 @@ update)
 	# A release is checked by the installer already here: its key is what a new release
 	# has to be signed with. A freshly downloaded installer would vouch for itself.
 	# REVIVE_REF in the environment is the same explicit opt-out as --main.
+	# _REVIVE_UPDATE: where ssh-keygen can't check a signature, that installer doesn't offer
+	# main itself (it isn't main's); it stops, pointing at update --main.
 	if ((!main)) && [[ -n $pin || -z ${REVIVE_REF:-} ]]; then
-		REVIVE_REF="" REVIVE_VERSION=$pin exec sh "$ROOT/install.sh" ${args[@]+"${args[@]}"}
+		REVIVE_REF="" REVIVE_VERSION=$pin _REVIVE_UPDATE=1 exec sh "$ROOT/install.sh" ${args[@]+"${args[@]}"}
 	fi
 	repo=${REVIVE_REPO:-odysseyalive/tmux-revive} ref=${REVIVE_REF:-main}
 	# Pin the commit first and hand it on, so the installer fetched here and the app it
