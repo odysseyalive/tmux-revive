@@ -552,12 +552,15 @@ agent_idle() { # agent_idle PANE KIND PID PREVIOUS-SCREEN -> prints the screen; 
 		'esc to (interrupt|cancel)|ctrl\+c to (interrupt|cancel)|yes, proceed|do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|trust (this|the) folder'
 }
 
-# claude_waiting PID: does this Claude Code have a dialog of its own open (its record: "waiting")?
-claude_waiting() {
+# claude_status PID: what this Claude Code's record says it is doing (idle, busy, waiting), or
+# nothing when it has none this user can read.
+claude_status() {
 	local f
 	f="$(claude_record "$1")"
-	[[ -n $f && "$(jq -r '.status // empty' "$f" 2>/dev/null)" == waiting ]]
+	[[ -z $f ]] || jq -r '.status // empty' "$f" 2>/dev/null || true
 }
+# claude_waiting PID: does this Claude Code have a dialog of its own open (its record: "waiting")?
+claude_waiting() { [[ "$(claude_status "$1")" == waiting ]]; }
 
 name_of() { tmux display-message -p -t "$1" '#{@agent}' 2>/dev/null; }
 
@@ -2279,27 +2282,61 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 	submit_check "$target" "${tkind:-}" "${tapid:-}" "$line"
 	echo "sent to $to ($target)"
 }
-# submit_check PANE KIND PID LINE: a long line can still be taking its Enter as a new line when
-# it comes (a TUI reads a burst of typing as a paste), and the message sits in the prompt
-# unsent. Claude Code's record says busy once it is sent; failing that within 2 s, with its
-# record still idle (no dialog of its own open) just before, and the start of the line in the
-# rows just above the cursor (the prompt, not scrollback), one more Enter, once. Claude Code
-# only: the others' prompts can't be told from an approval, which an Enter would answer.
+# submit_check PANE KIND PID LINE: did its Enter send it? Judged by the prompt: emptied, it was
+# sent or queued. A long line can still be taking its Enter as a new line when it comes (a TUI
+# reads a burst of typing as a paste), and an Enter that comes as Claude Code ends a turn, while
+# its Stop hooks run (its record: busy), can be lost: either way the message sits in the prompt
+# unsent. Still there after 2 s with the record idle (no dialog of its own open), one more
+# Enter, once (submit_enter). With the record busy, that is watched for in the background
+# (submit_watch), so the sender isn't kept waiting. Claude Code only: the others' prompts can't
+# be told from an approval, which an Enter would answer.
 submit_check() {
-	local i f head cy
+	local i
 	[[ $2 == claude ]] || return 0
-	head=${4:0:40}
-	idle_rec() { f="$(claude_record "$1")"; [[ -n $f && "$(jq -r '.status // empty' "$f" 2>/dev/null)" == idle ]]; }
 	for ((i = 0; i < 8; i++)); do
 		sleep 0.25
-		idle_rec "$3" || return 0
 		input_empty "$1" && return 0
+		case "$(claude_status "$3")" in
+			idle) ;;
+			busy) at_cursor "$1" "$4" && submit_watch "$1" "$3" "$4"; return 0 ;;
+			*) return 0 ;;
+		esac
 	done
-	cy="$(tmux display-message -p -t "$1" '#{cursor_y}' 2>/dev/null)" || return 0
-	[[ $cy =~ ^[0-9]+$ ]] || return 0
-	tmux capture-pane -p -t "$1" 2>/dev/null | sed -n "$((cy > 8 ? cy - 8 : 1)),$((cy + 1))p" | grep -qF -- "$head" || return 0
-	idle_rec "$3" && ! input_empty "$1" || return 0
+	submit_enter "$1" "$3" "$4" || true
+}
+# at_cursor PANE LINE: is LINE the last thing in the prompt? Read in the rows up to the cursor's
+# (the prompt, not scrollback), spaces left out, as the prompt wraps a line its own way and an
+# Enter taken as a new line leaves an empty row after it: its first 40 characters among them,
+# and its last 40 at their very end, so not once someone has typed after it. Not by the cursor's
+# column, which Claude Code can leave far right.
+at_cursor() {
+	local cy have want n
+	cy="$(tmux display-message -p -t "$1" '#{cursor_y}' 2>/dev/null)" || return 1
+	[[ $cy =~ ^[0-9]+$ ]] || return 1
+	have="$(tmux capture-pane -p -t "$1" 2>/dev/null | sed -n "$((cy > 8 ? cy - 8 : 1)),$((cy + 1))p" | tr -d '[:space:]')"
+	want="$(printf '%s' "$2" | tr -d '[:space:]')"
+	n=$((${#want} > 40 ? ${#want} - 40 : 0))
+	[[ -n $want && $have == *"${want:0:40}"* && $have == *"${want:n}" ]]
+}
+# submit_enter PANE PID LINE: the one more Enter, with the record idle and the line still the
+# last thing in the prompt.
+submit_enter() {
+	[[ "$(claude_status "$2")" == idle ]] && at_cursor "$1" "$3" && ! input_empty "$1" || return 1
 	tmux send-keys -t "$1" Enter
+}
+# submit_watch PANE PID LINE: agent-say _submit watches on, in a process of its own, with the
+# line and this pane's lock handed to it, so nothing else is typed on top meanwhile. Once it has
+# put its pid in the lock, the lock is its own and is left as this exits; if it hasn't within
+# 1.5 s, the lock is dropped as ever and nothing more is done.
+submit_watch() {
+	local lock i
+	lock="$(lock_path "$1")"
+	[[ "$(cat "$lock/pid" 2>/dev/null)" == "$$" ]] && printf '%s' "$3" >"$lock/line" || return 0
+	detach _submit "$1" "$2" "$$"
+	for ((i = 0; i < 30; i++)); do
+		sleep 0.05
+		[[ "$(cat "$lock/pid" 2>/dev/null)" == "$$" ]] || { trap - EXIT; return 0; }
+	done
 }
 
 # revive_tell PANE TEXT: a notice of _revive's, after a restart. Every pane restored is told
@@ -2535,6 +2572,38 @@ case "$cmd" in
 		note="agent-say: $kind never went idle; type /rename $newname there yourself"
 		tmux display-message -t "$p" "${note//#/##}" 2>/dev/null # ## so no #{...} or #(...) in it runs
 		exit 1 ;;
+	_submit)
+		# Background half of submit_check, for a message typed into a Claude Code at work (its
+		# record: busy) and still in its prompt. It takes over the pane lock, with the line, from
+		# the send that typed it (that send's pid is given) and watches for up to a minute: gone
+		# from the prompt, it was sent or queued; a dialog open (waiting), an Enter would answer
+		# it; idle, one more Enter if the line is still the last thing in the prompt (submit_enter),
+		# once. Only agent-say's own (detach gives it the key), and only for that Claude Code.
+		internal_caller || die "agent-say _submit is agent-say's own; not run"
+		p="${2:-}" apid="${3:-}" deadline=$((SECONDS + ${AGENT_SAY_SUBMIT_WAIT:-60}))
+		[[ $p =~ ^%[0-9]+$ && $apid =~ ^[0-9]+$ && ${4:-} =~ ^[0-9]+$ ]] ||
+			die "usage: agent-say _submit <%pane-id> <claude-pid> <sender-pid>"
+		lock="$(lock_path "$p")"
+		[[ "$(cat "$lock/pid" 2>/dev/null)" == "$4" && -f $lock/line ]] || exit 0
+		echo $$ >"$lock/pid" 2>/dev/null || exit 0
+		# shellcheck disable=SC2064 # expand now, as take_pane_lock does
+		trap "rm -rf $(printf %q "$lock")" EXIT
+		line="$(cat "$lock/line")"
+		claude_there() {
+			local k a
+			read -r k a < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}' 2>/dev/null)" claude) || true
+			[[ ${a:-} == "$apid" ]]
+		}
+		while ((SECONDS < deadline)); do
+			sleep 0.5
+			claude_there && ! input_empty "$p" || exit 0
+			case "$(claude_status "$apid")" in
+				busy | "") ;; # nothing read: its record being written
+				idle) sleep 0.5; claude_there && submit_enter "$p" "$apid" "$line" || true; exit 0 ;;
+				*) exit 0 ;;
+			esac
+		done
+		exit 0 ;;
 	list)
 		tmux list-panes -a -F '#{pane_id} #{?@agent,#{@agent},-} #{session_name}:#{window_index}.#{pane_index} #{pane_current_command}'
 		for d in "$STATE"/links/*/ "$STATE"/peers/*/; do

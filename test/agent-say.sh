@@ -299,6 +299,69 @@ check "and only once" "[[ \$(grep -c 'held by its first enter' $T/paste.typed) =
 AGENT_SAY_PANE=$A say from-claude 'sent at once' >/dev/null 2>&1
 check "one sent at its first Enter gets no second (nothing empty typed after it)" "sleep 2.5; [[ \$(tail -n 1 $T/claude.typed) == *'sent at once'* ]]"
 tmux kill-pane -t "$P"
+# Typed as Claude Code ends its turn, while its Stop hooks run (its record: busy), the Enter can
+# be lost and the message left in the prompt. A stand-in that, given drop, leaves the line in
+# its prompt with the cursor after it (given wrap, over two rows), or, given queue, takes it as
+# queued and clears its prompt.
+# Each logs what it took: "sent LINE" or "queued LINE". It is watched for in the background
+# while busy, and sent with one more Enter once idle, only if nothing was typed after it.
+mkdir -p "$T/drop"
+cat >"$T/drop/claude" <<EOF
+#!$T/abin/claude
+printf '> '
+buf=
+while IFS= read -r line; do
+	if [[ \$1 == queue ]]; then echo "queued \$line" >>$T/drop/\$2.log; printf '> '; continue; fi
+	if [[ -z \$buf ]]; then
+		buf=\$line # given wrap, its last 20 characters on a row of their own, as a soft wrap
+		if [[ \$1 == wrap ]]; then printf '\033[1A\r\033[J> %s\n  %s' "\${buf::-20}" "\${buf: -20}"; else printf '\033[1A\r> %s' "\$buf"; fi
+		continue
+	fi
+	echo "sent \$buf\$line" >>$T/drop/\$2.log; buf=; printf '> '
+done
+EOF
+chmod +x "$T/drop/claude"
+declare -A dpane dpid
+for d in da:drop db:queue dc:drop dd:drop de:wrap; do
+	dpane[${d%:*}]=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/drop/claude ${d#*:} ${d%:*}")
+done
+panes 'dpane[da]' 'dpane[db]' 'dpane[dc]' 'dpane[dd]' 'dpane[de]'
+sleep 0.5
+drec() { printf '{"pid":%s,"status":"%s"}' "${dpid[$1]}" "$2" >"$HOME/.claude/sessions/${dpid[$1]}.json"; }
+dlog() { cat "$T/drop/$1.log" 2>/dev/null; }
+for d in da db dc dd de; do
+	dpid[$d]=$(pgrep -f "^$T/abin/claude $T/drop/claude [a-z]+ $d\$")
+	drec $d busy
+	tmux set-option -p -t "${dpane[$d]}" @agent $d
+done
+t0=$(date +%s%N)
+AGENT_SAY_PANE=$A say da 'lost while busy' >/dev/null 2>&1
+t1=$(date +%s%N)
+check "a send into a busy claude still returns at once ($(((t1 - t0) / 1000000)) ms)" "((t1 - t0 < 2000000000))"
+dlock=$T/locks/agent-say-$(id -u)-${dpane[da]#%}.lock
+check "its line left in the prompt keeps the pane's lock, held by its watcher" "[[ \$(ps -o args= -p \$(cat $dlock/pid)) == *'agent-say _submit '* ]]"
+AGENT_SAY_PANE=$A say db 'queued while busy' >/dev/null 2>&1
+AGENT_SAY_PANE=$A say dc 'typed after while busy' >/dev/null 2>&1
+AGENT_SAY_PANE=$A say dd 'a dialog opens while busy' >/dev/null 2>&1
+AGENT_SAY_PANE=$A say de 'wrapped over two rows while busy' >/dev/null 2>&1
+sleep 0.5
+tmux send-keys -t "${dpane[dc]}" -l '1' # a person types after it
+drec dd waiting
+sleep 3
+check "nothing more is pressed while claude is busy" "[[ -z \$(dlog da) && -z \$(dlog dc) && -z \$(dlog dd) && -z \$(dlog de) ]]"
+drec da idle; drec db idle; drec dc idle; drec de idle
+sleep 2
+drec dd idle
+check "a message whose Enter was lost while busy is sent once claude is idle" "for _ in \$(seq 40); do [[ -n \$(dlog da) ]] && break; sleep 0.25; done; [[ \$(dlog da) == 'sent '*'lost while busy'* ]]"
+sleep 3
+check "and only once ($(dlog da | wc -l))" "[[ \$(dlog da | wc -l) == 1 ]]"
+check "one claude queued while busy gets no second Enter ($(dlog db | tr '\n' '|'))" "[[ \$(dlog db | wc -l) == 1 && \$(dlog db) == 'queued '*'queued while busy'* ]]"
+check "one wrapped over two rows is sent too, once ($(dlog de | wc -l))" "[[ \$(dlog de | wc -l) == 1 && \$(dlog de) == 'sent '*'wrapped over two rows while busy'* ]]"
+check "nor one with a person's typing after it" "[[ -z \$(dlog dc) ]]"
+check "nor one that opened a dialog (waiting) while busy" "[[ -z \$(dlog dd) ]]"
+check "and every pane's lock is released once watched" "[[ -z \$(find $T/locks -maxdepth 1 -name 'agent-say-*.lock') ]]"
+check "with no watcher left running" "! pgrep -f '$ROOT/bin/agent-say _submit' >/dev/null"
+for d in da db dc dd de; do tmux kill-pane -t "${dpane[$d]}"; done
 # After a restart, the notices take turns (revive_tell), REVIVE_GAP seconds apart at least: from
 # when the last one went in, though its second had nearly gone, and with the turn held while
 # one is typed in, so two never go in at once. Its typing stood in for by its times.
