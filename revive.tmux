@@ -53,6 +53,20 @@ panel_key=$(get @revive-panel-key none)
 	tmux bind-key "$panel_key" display-popup -E -w 95% -h 95% \
 		"REVIVE_PANEL_POPUP=1 $(printf %q "$ROOT/bin/tmux-revive") panel"
 
+# A plain click on a link in the panel opens it in your browser (with mouse on, tmux takes
+# every click, so the terminal's own link click never gets it). Only the panel's pane, the
+# Rust one by name and the bash one by the mark it sets, and not while it's in copy mode or
+# wants the mouse itself; a release anywhere else goes to the pane as before. The link is read
+# off the screen by tmux-revive, never put in this command. A click of your own is kept.
+link=$(printf '%q %q _open-link' "$BASH4" "$ROOT/bin/tmux-revive")
+link="${link//\#/##} #{pane_id} #{mouse_x} #{mouse_y} >/dev/null 2>&1 || true"
+if ! tmux list-keys -T root MouseUp1Pane >/dev/null 2>&1 ||
+	tmux list-keys -T root MouseUp1Pane 2>/dev/null | grep -q tmux-revive; then
+	tmux bind-key -T root MouseUp1Pane if-shell -F -t = \
+		'#{&&:#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}},#{||:#{==:#{pane_current_command},tmux-revive-panel},#{@revive-panel}}}' \
+		"run-shell -b -t = $(tq "$link")" 'send-keys -M'
+fi
+
 # Save the moment you detach: the usual last thing before a shutdown.
 # An indexed hook slot keeps any client-detached hooks of your own intact.
 tmux set-hook -g 'client-detached[77]' "run-shell -b $(tq "$(rs save.sh detach)")"

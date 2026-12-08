@@ -56,7 +56,7 @@ still_ours() {
 }
 cleanup() {
 	[[ $T == */revive-e2e.* ]] || return # never an empty $T: "/" would match everything
-	for k in sock sock2 sock3 sock4 sock5; do gone "$T/$k"; done
+	for k in sock sock2 sock3 sock4 sock5 sock6 sock7; do gone "$T/$k"; done
 	# A revive.tmux still running as its server is killed starts that server again with its
 	# next tmux call (list-keys), and a daemon.sh lives as long as its server: round again
 	# until nothing of this run is left.
@@ -91,6 +91,9 @@ export AGENT_SAY_MAILBOX=$T/mail/mailbox.md AGENT_SAY_KNOWN_HOSTS=$T/known_hosts
 t new-window -d -t agent -n panel -c "$T/proj" "$ROOT/bin/tmux-revive panel"
 t send-keys -t agent "$T/bin/claude --model opus 'do not resend this prompt'" Enter
 sleep 1
+# Its pane is one a plain click on a link opens the link in (revive.tmux's MouseUp1Pane): the Rust
+# panel by its name, the bash one by the pid it marks its pane with.
+check "the live panel's pane is the one link clicks open in ($(t display -p -t agent:panel '#{pane_current_command} #{@revive-panel}'))" "[[ \$(t display -p -t agent:panel '#{||:#{==:#{pane_current_command},tmux-revive-panel},#{@revive-panel}}') == 1 && \$(t show -pqv -t agent:panel @revive-panel) =~ ^[0-9]+\$ ]]"
 
 # Register it the way Claude Code does: <config>/sessions/<pid>.json
 cpid=$(pgrep -f "$T/bin/claude" | head -1)
@@ -926,6 +929,93 @@ check "and what it says is only its own: a kind it doesn't know is refused, even
 gone "$T/sock5"
 check "only agent-say's own may send it: an agent running it is refused" "! $ROOT/bin/agent-say --from x _revive %1 declined 2>/dev/null && ! AGENT_SAY_INTERNAL=0123456789abcdef0123456789abcdef $ROOT/bin/agent-say --from x _revive %1 declined 2>/dev/null"
 unset REVIVE_SOCKET
+
+# A plain click on a link in the panel opens it (revive.tmux's MouseUp1Pane), through a real tmux
+# client: its own server (sock6), attached in a pane of another (sock7), with mouse events typed
+# into that pane as a terminal sends them. A stand-in xdg-open on the server's PATH logs what it's
+# given; never your browser. Panels are stand-ins: the Rust one by its name, the bash one in a
+# tree of its own (bin/tmux-revive marks its pane, scripts/panel.sh prints and waits).
+L=$T/link
+mkdir -p "$L/bin" "$L/tree/bin" "$L/tree/scripts"
+printf '#!/bin/sh\n{ printf "n=%%s" "$#"; printf " [%%s]" "$@"; echo; } >>%q\n' "$L/opened" >"$L/bin/xdg-open"
+chmod +x "$L/bin/xdg-open"
+cp "$ROOT/bin/tmux-revive" "$L/tree/bin/" && cp "$ROOT/scripts/common.sh" "$L/tree/scripts/"
+printf '%s\n' "printf '║ │ https://example.com/bash-panel ║\n'; sleep 600" >"$L/tree/scripts/panel.sh"
+lw=$(printf 'https://example.com/%s' "$(printf 'a%.0s' $(seq 74))") # 94 characters: to the box's edge
+{
+	printf '║ │ see https://example.com/a/b?c=1&d=2. ok\n'
+	printf '║ │ %s ║\n' "$lw"
+	printf '║ │   %-92s ║\n' 'tail/end.html'
+	printf '║ │ 日本語 https://example.com/wide\n'
+	printf '║ │ %s\n' "https://example.com/a;b'\$(touch $L/pwned)" "\$(touch $L/pwned2) ; touch $L/pwned3"
+} >"$L/rs.txt"
+printf '%s\n' "cat $(printf %q "$L/rs.txt"); exec -a tmux-revive-panel sleep 600" >"$L/rs.sh"
+printf '%s\n' "printf 'https://example.com/plain\n'; exec sleep 600" >"$L/plain.sh"
+for g in grab-plain grab-panel; do
+	a=""; [[ $g == grab-panel ]] && a="-a tmux-revive-panel"
+	printf '%s\n' "printf 'https://example.com/$g\n\033[?1000h\033[?1006h'; stty raw -echo; exec $a cat >$(printf %q "$L/$g")" >"$L/$g.sh"
+done
+lk() { "$REAL_TMUX" -S "$T/sock6" -f /dev/null "$@"; }
+lo() { "$REAL_TMUX" -S "$T/sock7" -f /dev/null "$@"; }
+(
+	export PATH=$L/bin:${PATH//"$T/bin:"/} DISPLAY=:9 REVIVE_DIR=$T/linkdata
+	unset WAYLAND_DISPLAY REVIVE_SOCKET
+	lk new-session -d -s lk -n rs -x 100 -y 30 "bash $L/rs.sh"
+	lk set -g mouse on \; set -g status off \; set -g @revive-interval 0 \; set -g @revive-shutdown-hook off
+	lk new-window -d -n plain "bash $L/plain.sh"
+	lk new-window -d -n grab-plain "bash $L/grab-plain.sh"
+	lk new-window -d -n grab-panel "bash $L/grab-panel.sh"
+	lk new-window -d -n bash-panel "REVIVE_PANEL_BASH=1 $L/tree/bin/tmux-revive panel"
+	lk run-shell "$ROOT/revive.tmux"
+	lo new-session -d -s lo -x 100 -y 30 "$REAL_TMUX -S $T/sock6 -f /dev/null attach -t lk"
+	lo set -g status off
+)
+sleep 1.5
+# click WINDOW X Y [X2]: a press and release at the pane's cell X,Y (from 0); with X2, a drag to it.
+click() {
+	lk select-window -t "lk:$1"; sleep 0.3
+	lo send-keys -t lo -l $'\e[<0;'"$(($2 + 1));$(($3 + 1))M"; sleep 0.1
+	[[ -n ${4:-} ]] && { lo send-keys -t lo -l $'\e[<32;'"$(($4 + 1));$(($3 + 1))M"; sleep 0.1; }
+	lo send-keys -t lo -l $'\e[<0;'"$((${4:-$2} + 1));$(($3 + 1))m"; sleep 0.5
+}
+opened() { # opened LINES: waits for the log to have that many, then prints it
+	for _ in $(seq 40); do (($(cat "$L/opened" 2>/dev/null | wc -l) >= $1)) && break; sleep 0.1; done
+	cat "$L/opened" 2>/dev/null
+}
+: >"$L/opened"
+click rs 10 0
+check "a click on a link in the panel opens it, punctuation after it left out" "[[ \$(opened 1) == 'n=1 [https://example.com/a/b?c=1&d=2]' ]]"
+: >"$L/opened"; click rs 10 1
+check "a link carried on in the row under it opens whole" "[[ \$(opened 1) == 'n=1 [${lw}tail/end.html]' ]]"
+: >"$L/opened"; click rs 8 2
+check "and so does a click on the part in that row" "[[ \$(opened 1) == 'n=1 [${lw}tail/end.html]' ]]"
+: >"$L/opened"; click rs 34 3
+check "columns count wide characters as two" "[[ \$(opened 1) == 'n=1 [https://example.com/wide]' ]]"
+: >"$L/opened"; click rs 10 4; click rs 8 5; sleep 1
+check "a link with ' and \$(...) after it opens only up to the ', as one argument, and nothing runs" "[[ \$(opened 1) == 'n=1 [https://example.com/a;b]' && ! -e $L/pwned && ! -e $L/pwned2 && ! -e $L/pwned3 ]]"
+: >"$L/opened"; lk delete-buffer 2>/dev/null; click rs 6 0 20; sleep 1
+check "a drag over a link selects, and opens nothing" "[[ ! -s $L/opened ]] && lk show-buffer >/dev/null 2>&1"
+lk send-keys -t lk:rs -X cancel 2>/dev/null
+lk copy-mode -t lk:rs; click rs 10 0; lk send-keys -t lk:rs -X cancel 2>/dev/null
+lk set-environment -gu DISPLAY \; set-environment -t lk -u DISPLAY; click rs 10 0
+lk set-environment -g DISPLAY :9 \; set-environment -g REVIVE_TEST_ROOT 1; click rs 10 0
+lk set-environment -gu REVIVE_TEST_ROOT; sleep 1
+check "nothing opens in copy mode, with no desktop, or in root's tmux" "[[ ! -s $L/opened ]]"
+click plain 5 0
+click grab-plain 5 0
+click grab-panel 5 0
+lk set -p -t lk:plain @revive-panel 1; click plain 5 0; sleep 1
+check "a click in another pane, or in a panel that wants the mouse, opens nothing" "[[ ! -s $L/opened ]]"
+check "and a mark left on a pane that isn't the panel is dropped" "[[ -z \$(lk show -pqv -t lk:plain @revive-panel) ]]"
+check "a program that wants the mouse still gets the release, panel or not" "grep -q '\[<0;6;1m' $L/grab-plain && grep -q '\[<0;6;1m' $L/grab-panel"
+: >"$L/opened"; click bash-panel 10 0
+check "the bash panel, by its pane's mark, opens links too" "[[ \$(opened 1) == 'n=1 [https://example.com/bash-panel]' ]]"
+check "the click's command holds no text from the screen" "! lk list-keys -T root MouseUp1Pane | grep -q 'mouse_line\|mouse_word\|mouse_hyperlink'"
+lk unbind -T root MouseUp1Pane \; bind -T root MouseUp1Pane display-message mine
+lk run-shell "$ROOT/revive.tmux"
+check "a click binding of your own is kept" "lk list-keys -T root MouseUp1Pane | grep -q 'display-message mine'"
+gone "$T/sock7"
+gone "$T/sock6"
 
 echo "$pass passed, $fail failed"
 ((fail == 0))
