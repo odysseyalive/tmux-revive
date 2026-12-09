@@ -2458,6 +2458,28 @@ check "one whose poller isn't running is not connected too, on its heading and i
 mv "$lk/pid.kept" "$lk/pid"
 out=$(farv "$T/fakessh" | plain)
 check "working again, both say linked" "grep -c 'FAR.EXAMPLE · linked · [0-9]* panes\{0,1\} *║' <<<\"\$out\" >/dev/null && grep -c '● far.example · linked · 2 names' <<<\"\$out\" >/dev/null"
+# Access waiting on that computer, as its check-in counted it (agent-say's poller writes the
+# count to the link's folder): on its LINKS row, right after its name, as status only. Nothing
+# for 0, a missing file or one that isn't a count, nor on a link that isn't working.
+echo 2 >"$lk/waiting"
+raw=$(farv "$T/fakessh") out=$(plain <<<"$raw")
+check "access waiting there: counted on its LINKS row, right after its name, in yellow" "grep -c '● far.example · ⚑ 2 awaiting approval' <<<\"\$out\" >/dev/null && grep -F 'far.example' <<<\"\$raw\" | grep -cF $'\\e[93m· ⚑ 2 awaiting approval\\e[0m' >/dev/null"
+check "and only there: no box, nothing else says it" "! grep -c 'Esc closes' <<<\"\$out\" >/dev/null && [[ \$(grep -c 'awaiting approval' <<<\"\$out\") == 1 ]]"
+printf ' 5 ' >"$lk/waiting"
+out=$(farv "$T/fakessh" | plain)
+check "the count as read: spaces around it and no newline are fine" "grep -c '● far.example · ⚑ 5 awaiting approval' <<<\"\$out\" >/dev/null"
+for x in 0 007 x 1234567 '-1' ''; do
+	printf '%s\n' "$x" >"$lk/waiting"
+	out=$(farv "$T/fakessh" | plain)
+	check "a waiting file of '$x': no count" "grep -c '● far.example · linked' <<<\"\$out\" >/dev/null && ! grep -c '⚑ .* awaiting approval' <<<\"\$out\" >/dev/null"
+done
+rm -f "$lk/waiting"
+out=$(farv "$T/fakessh" | plain)
+check "no waiting file: no count" "grep -c '● far.example · linked · 2 names' <<<\"\$out\" >/dev/null && ! grep -c 'awaiting approval' <<<\"\$out\" >/dev/null"
+echo 4 >"$lk/waiting"; mv "$lk/pid" "$lk/pid.kept"
+out=$(farv "$T/fakessh" | plain)
+check "a link that isn't working: no count, just not connected" "grep -c '● far.example · not connected · \\[B\\]ridge' <<<\"\$out\" >/dev/null && ! grep -c 'awaiting approval' <<<\"\$out\" >/dev/null"
+rm -f "$lk/waiting"; mv "$lk/pid.kept" "$lk/pid"
 printf '#version 1.2.3;touch %s/pwn\n' "$T" >"$T/badver"; head -c 2000 /dev/zero | tr '\0' 9 >>"$T/badver"; printf '\n' >>"$T/badver"
 printf '#!/bin/bash\n%q "$@" | sed 1d | cat %q -\n' "$T/fakessh" "$T/badver" >"$T/badverssh"; chmod +x "$T/badverssh"
 out=$(farv "$T/badverssh" | plain)

@@ -267,11 +267,18 @@ impl G {
                 let al = clean(&sh::split_lines(&raw).join(&b','));
                 mode.extend(cat(&[b" ", BYEL, "· only ".as_bytes(), &substr(&al, 0, Some(40)).unwrap_or_default(), R]));
             }
+            // Access waiting on that computer, as its check-in last counted it (agent-say's poller
+            // writes it): answered in its own panel, so only a count here, and only while linked.
+            // Right after the name, so a narrow panel cuts the rest, not it.
+            // read -r wn <"$d/waiting"; [[ $wn =~ ^[1-9][0-9]{0,5}$ ]] || wn=""
+            let wn = sh::read_ws(&sh::read_line(&sh::path(&[&d, b"waiting"])).unwrap_or_default(), 1, b" \t\n").remove(0);
+            let wn_ok = wn.len() <= 6 && crate::render::panes::all_digits(&wn) && wn[0] != b'0';
+            let wait: Bytes = if wn_ok { cat(&[b" ", BYEL, "· ⚑ ".as_bytes(), &wn, b" awaiting approval", R]) } else { Vec::new() };
             // Working or not, as gather found it (LUP, as the heading in PANES says). Not: B makes
             // it again, and its list says why it isn't.
             if up {
                 let nm = if names.is_empty() { b"0".to_vec() } else { names };
-                side.push(cat(&[BGRN, "●".as_bytes(), R, b" ", BWHT, &h, R, &mode, b" ", GRY, "· linked · ".as_bytes(), &nm, b" names", R]));
+                side.push(cat(&[BGRN, "●".as_bytes(), R, b" ", BWHT, &h, R, &wait, &mode, b" ", GRY, "· linked · ".as_bytes(), &nm, b" names", R]));
             } else {
                 side.push(cat(&[BRED, "●".as_bytes(), R, b" ", BWHT, &h, R, &mode, b" ", GRY, "· not connected ·".as_bytes(), R, b" ", BBLU, b"[", B, BYEL, b"B", R, BBLU, b"]", R, BWHT, b"ridge", R]));
             }

@@ -3347,7 +3347,7 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 
 links_saves() { # -> SIDE lines: saves, then links
 	SIDE=()
-	local last at reason n iv d h up names mode al
+	local last at reason n iv d h up names mode al wn
 	last=$(cd -P "$DIR/last" 2>/dev/null && pwd)
 	# The folders in snapshots/ (as find -type d counts them: dot ones too, no links), without a
 	# find and a wc each frame.
@@ -3378,10 +3378,16 @@ links_saves() { # -> SIDE lines: saves, then links
 			clean al
 			mode+=" $BYEL· only ${al:0:40}$R"
 		fi
+		# Access waiting on that computer, as its check-in last counted it (agent-say's poller
+		# writes it): answered in its own panel, so only a count here, and only while linked.
+		# Right after the name, so a narrow panel cuts the rest, not it.
+		wn=""
+		read -r wn 2>/dev/null <"$d/waiting"
+		[[ $wn =~ ^[1-9][0-9]{0,5}$ ]] || wn=""
 		# Working or not, as gather found it (LUP, as the heading in PANES says). Not: B makes it
 		# again, and its list says why it isn't.
 		if [[ $up == 1 ]]; then
-			SIDE+=("$BGRN●$R $BWHT$h$R$mode $GRY· linked · ${names:-0} names$R")
+			SIDE+=("$BGRN●$R $BWHT$h$R${wn:+ $BYEL· ⚑ $wn awaiting approval$R}$mode $GRY· linked · ${names:-0} names$R")
 		else
 			SIDE+=("$BRED●$R $BWHT$h$R$mode $GRY· not connected ·$R $BBLU[$B${BYEL}B$R$BBLU]$R${BWHT}ridge$R")
 		fi
@@ -3392,7 +3398,8 @@ links_saves() { # -> SIDE lines: saves, then links
 		clean h
 		if young "$d/alive"; then SIDE+=("$BGRN◌$R $BWHT$h$R $GRY· checks in here$R"); fi
 	done
-	# Access waiting and approved shows in MESSAGES (messages()), not here.
+	# Access waiting and approved here shows in MESSAGES (messages()); on a linked computer, as a
+	# count on its row above.
 	# ssh connections in panes that aren't linked yet: offered for linking with B.
 	local i seen=" "
 	for i in "${!P_SSH[@]}"; do
