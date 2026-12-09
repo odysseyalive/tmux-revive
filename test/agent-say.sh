@@ -59,6 +59,8 @@ panes() {
 	done
 }
 
+check "a check-in with no G (an older agent-say there), or one not a number, leaves no waiting file: read as 0" "bash -c 'source \"\$1\" && d=\$(mktemp -d) && printf \"N x\\nG 3\\n\" | link_waiting \$d && [[ \$(cat \$d/waiting) == 3 ]] && echo N x | link_waiting \$d && [[ ! -e \$d/waiting ]] && echo 2 >\$d/waiting && echo G -1 | link_waiting \$d && [[ ! -e \$d/waiting ]] && rmdir \$d' _ $ROOT/bin/agent-say"
+check "an environment it can't read (pid 1's, a login's sshd-session) says nothing on stderr" "[[ -r /proc/1/environ ]] || [[ -z \$(bash -c 'source \"\$1\" && { ssh_from_elsewhere 1 || true; }' _ $ROOT/bin/agent-say 2>&1) ]]"
 # Stand-in agents: a copy of bash named after an agent (only a pane with an agent in it is
 # typed into), running `cat`, which shows whatever is typed into it the way a prompt would.
 mkdir -p "$T/abin"
@@ -766,8 +768,17 @@ check "and the answer comes back to its pane" "wait_seen1 $LR 'answer for root'"
 out=$(run 1$LR "$ASROOT $ROOT/bin/agent-say cx 'root here, next door'" 2>&1)
 check "a send to an agent in the same tmux waits for the user there ($out)" "[[ \$out == 'introduction sent to cx@devbox-1; waiting for the user on devbox-1 to allow it. Next time, add --why \"short reason\" so they can see why you'\''re asking.' ]] && ! \"$T/rbin/tmux\" capture-pane -p -J -t $CX -S -200 | grep -F 'root here, next door' >/dev/null"
 iid=$(there "$ROOT/bin/agent-say intros" | awk '$1 == "waiting" && /live-root@devbox-1 wants to talk with cx@devbox-1/ {print $2; exit}')
+# Waiting there, between two of its own panes, it is answered only in a panel there: the link
+# brings the count back here (G n), for this panel's LINKS row.
+gw=$(there "$ROOT/bin/agent-say intros" | grep -c '^waiting')
+gs=$(there "printf '' | $ROOT/bin/agent-say _sync laptop" 2>/dev/null | sed -n 's/^G //p')
+wfile=$(dirname "$AGENT_SAY_MAILBOX")/links/devbox/waiting
+waiting_is() { for _ in $(seq 40); do [[ $(cat "$wfile" 2>/dev/null) == "$1" ]] && return 0; sleep 0.25; done; return 1; }
+check "a check-in there says how many introductions wait (G $gs, intros lists $gw)" "(( gw >= 1 )) && [[ '$gs' == '$gw' ]]"
+check "and the poller here keeps that count in links/devbox/waiting, one integer" "waiting_is $gw && [[ \$(wc -l <$wfile) == 1 ]]"
 there "AGENT_SAY_APPROVE_CODE=4321 bash -c 'source $ROOT/bin/agent-say && approve $iid 4321'" >/dev/null 2>&1
 check "allowed there, it is typed in" "wait_seen1 $CX '(introduction, allowed by the user on devbox-1) root here, next door'"
+check "answered there, the count here drops by one" "waiting_is $((gw - 1))"
 id=$(sed -n 's/^## \[live-root -> cx .*\] #\([0-9-]*\)$/\1/p' "$T/rstate/agent-say/mailbox.md" | tail -n 1)
 out=$(run 1$LR "$ASROOT $ROOT/bin/agent-say show $id" 2>&1)
 check "show reads the owner's mailbox ($id)" "[[ -n '$id' && '$out' == *'root here, next door'* ]]"

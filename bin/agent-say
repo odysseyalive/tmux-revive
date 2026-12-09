@@ -1097,6 +1097,15 @@ link_log() { # link_log STDERR-FILE (in the link's dir)
 	(($(wc -l <"$log") > 200)) && { tail -n 200 "$log" >"$log.$$" && mv "$log.$$" "$log"; }
 	return 0
 }
+# How many introductions wait for the user on a linked computer, as its check-in says (G n),
+# kept for the panel's LINKS row: links/HOST/waiting, one integer. None said (an older
+# agent-say there) or not a number: no file, read as 0. link_waiting DIR <CHECK-IN
+link_waiting() {
+	local n
+	n="$(sed -n 's/^G \([0-9]\{1,4\}\)$/\1/p' | head -n 1)"
+	if [[ -n $n ]]; then { echo "$n" >"$1/waiting.$BASHPID" && mv "$1/waiting.$BASHPID" "$1/waiting"; } || true
+	else rm -f "$1/waiting"; fi
+}
 link_why() { # link_why HOST STATUS STDERR-FILE
 	local e
 	e="$(cat "$3" 2>/dev/null || true)"
@@ -1413,7 +1422,9 @@ ssh_from_elsewhere() {
 	local c cip sip sport ports=" 22 " p
 	[[ -n ${1:-} ]] || return 1
 	host_namespaces || return 1
-	c="$(tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | sed -n 's/^SSH_CONNECTION=//p' | head -n 1)"
+	# 2>/dev/null before the <: the one a login runs under (sshd-session, as its user) is not
+	# ours to read, and a failed < would say so on stderr, over the link, before it took effect.
+	c="$(tr '\0' '\n' 2>/dev/null <"/proc/$1/environ" | sed -n 's/^SSH_CONNECTION=//p' | head -n 1)"
 	read -r cip _ sip sport <<<"$c"
 	[[ -n $cip && $cip != "$sip" ]] || return 1 # no ssh login at all, or plainly from here
 	[[ $sport =~ ^[0-9]{1,5}$ ]] && ports+="$sport "
@@ -2734,6 +2745,7 @@ case "$cmd" in
 			sed -n 's/^N //p' "$d/check.out" >"$d/names.$$" && mv "$d/names.$$" "$d/names"
 			sed -n 's/^I //p' "$d/check.out" | while read -r n s _; do valid_name "$n" && valid_session "${s:-}" && echo "$n $s"; done >"$d/sessions.$$" || true
 			mv "$d/sessions.$$" "$d/sessions"
+			link_waiting "$d" <"$d/check.out"
 			rm -f "$d/check.out"
 			return "$rc"
 		}
@@ -3015,6 +3027,7 @@ case "$cmd" in
 				# Its panes' agent sessions, and the session each waiting message was sent from.
 				sed -n 's/^I //p' <<<"$out" | while read -r n s _; do valid_name "$n" && valid_session "${s:-}" && echo "$n $s"; done >"$d/sessions.new" || true
 				mv "$d/sessions.new" "$d/sessions"
+				link_waiting "$d" <<<"$out"
 				declare -A msid=()
 				while read -r tag id s _; do
 					[[ "$tag" == S && "$id" =~ ^[A-Za-z0-9-]+$ ]] && valid_session "${s:-}" && msid[$id]=$s
@@ -3239,6 +3252,17 @@ case "$cmd" in
 		touch "$d/alive"
 		local_names | sed 's/^/N /'
 		pane_sessions
+		# How many introductions wait here for the user (G n), so the computer linked here shows
+		# it by the link: one between two panes here is answered only in a panel here. Not a
+		# lapsed one, which the next cull clears.
+		printf -v gnow '%(%s)T' -1
+		gn=0
+		for gf in "$INTROS"/*/created; do
+			gc=""
+			{ read -r gc <"$gf"; } 2>/dev/null || true
+			if [[ $gc =~ ^[0-9]{1,12}$ && -f ${gf%created}from ]] && ((gc > gnow - SESSION_TTL)); then gn=$((gn + 1)); fi
+		done
+		echo "G $gn"
 		for f in "$d"/outbox/*; do
 			[[ -f "$f" ]] || continue
 			{ read -r mto; read -r mfrom; } <"$f"
@@ -3446,7 +3470,7 @@ case "$cmd" in
 			if [[ "$(AGENT_SAY_PANE='' TMUX_PANE='' ORIGIN=$pid self_pane)" =~ ^%[0-9]+$ ]]; then
 				# Its codex thread, if any, from its own environment; and its working folder.
 				aenv=(AGENT_SAY_FOR="$pid" AGENT_SAY_INTERNAL="$(internal_key)")
-				while IFS= read -r -d '' a; do [[ $a == CODEX_THREAD_ID=* ]] && aenv+=("$a"); done <"/proc/$pid/environ" 2>/dev/null
+				while IFS= read -r -d '' a; do [[ $a == CODEX_THREAD_ID=* ]] && aenv+=("$a"); done 2>/dev/null <"/proc/$pid/environ"
 				cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || cwd=/
 				(cd "$cwd" 2>/dev/null || cd /; exec env -u AGENT_SAY_PANE -u TMUX_PANE -u CODEX_THREAD_ID -u AGENT_SAY_TO_SESSION \
 					-u AGENT_SAY_VIA -u AGENT_SAY_LOCAL_ONLY -u AGENT_SAY_NOTICE -u AGENT_SAY_APPROVE_CODE -u SSH_ORIGINAL_COMMAND "${aenv[@]}" "$0" "${args[@]}") \
