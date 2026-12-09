@@ -105,18 +105,21 @@ main_how() {
 # sig_tools: this ssh-keygen can check a release's signature, or it can't (none, or older than
 # OpenSSH 8.1, as EL8's 8.0) and the terminal is asked whether to follow main instead, the way
 # REVIVE_REF=main does, which this installer then does. Not for a version asked for by name,
-# which main isn't, nor under `tmux-revive update` (_REVIVE_UPDATE): that installer is the
-# installed copy, not main's, and `update --main` fetches main's. No terminal, or a no: it
-# stops as it always has. A signature that doesn't check out is never asked about.
+# which main isn't. Under `tmux-revive update` (_REVIVE_UPDATE: a file it made) this installer
+# is the installed copy, not main's, so a yes is written to that file and update goes on as
+# `update --main` does, with main's installer. No terminal, or a no: it stops as it always has.
+# A signature that doesn't check out is never asked about. Nothing is remembered: it asks each time.
 sig_tools() {
 	if ! have ssh-keygen; then
 		why="checking a release's signature needs ssh-keygen (OpenSSH 8.1 or later); install OpenSSH and rerun"
 	elif ! ssh-keygen '-?' 2>&1 | grep -q -- '-Y verify'; then
 		why="this ssh-keygen is too old to check signatures (it needs -Y verify, OpenSSH 8.1 or later); update OpenSSH and rerun"
 	else return 0; fi
-	{ [ -z "$PIN" ] && [ -z "${_REVIVE_UPDATE:-}" ] && (: <"${REVIVE_TTY:-/dev/tty}"); } 2>/dev/null || follow_main "$why"
+	{ [ -z "$PIN" ] && { [ -z "${_REVIVE_UPDATE:-}" ] || [ -w "$_REVIVE_UPDATE" ]; } &&
+		(: <"${REVIVE_TTY:-/dev/tty}"); } 2>/dev/null || follow_main "$why"
 	warn "$why"
 	ask "Install from main instead? It isn't signed and trusts only HTTPS and GitHub." || { main_how >&2; exit 1; }
+	if [ -n "${_REVIVE_UPDATE:-}" ]; then echo main >"$_REVIVE_UPDATE"; exit 0; fi
 	REF=main REF_ASKED=main
 }
 

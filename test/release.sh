@@ -630,19 +630,62 @@ bad; rm "$B/SHA256SUMS.sig"; ssh-keygen -q -Y sign -f "$T/other" -n tmux-revive-
 offer "$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" REVIVE_RELEASE_BASE="$T/bad"
 check "a signature that doesn't check out: refused, main never offered" \
 	"((rc != 0)) && said 'NOT signed by the tmux-revive release key' && ! said 'Install from main' && [[ ! -e $APP && ! -s $T/curl.log ]]"
-# tmux-revive update runs the installed copy, not main's: it isn't asked, and points at --main.
-fresh
-inst env REVIVE_VERSION=1.1.0 sh "$T/repo/install.sh" --no-config
-: >"$T/curl.log"
-inst env PATH="$T/fc:$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" "$H/.local/bin/tmux-revive" update --no-config; rc=$?
-check "update without -Y verify: not asked, says update --main, 1.1.0 kept" \
-	"((rc != 0)) && said 'too old to check signatures' && said 'tmux-revive update --main' && ! said 'Install from main' && installed 1.1.0 && [[ ! -s $T/curl.log ]]"
+# tmux-revive update asks the same, and a yes is update --main: main's installer, fetched,
+# not the installed copy. 1.1.0 is installed first each time, so 1.1.0 kept means nothing was.
+up() { # up PATH VAR=VALUE... [-- UPDATE-ARGS...]: tmux-revive update from 1.1.0
+	local p=$1 a=()
+	shift
+	while (($#)) && [[ $1 != -- ]]; do a+=("$1"); shift; done
+	(($#)) && shift
+	fresh
+	inst env REVIVE_VERSION=1.1.0 sh "$T/repo/install.sh" --no-config
+	: >"$T/curl.log"
+	rm -rf "$T/tmpd"; mkdir -p "$T/tmpd" # update's own temp files, to see none are left
+	inst env PATH="$T/fc:$p" TMPDIR="$T/tmpd" "${a[@]}" "$H/.local/bin/tmux-revive" update "$@" --no-config; rc=$?
+}
+main_inst() { # updated as update --main does: main's installer fetched, the app at main's commit
+	((rc == 0)) && installed 1.0.0 && grep -qxF "commit $REPO_SHA (not signed)" "$APP/INSTALLED" &&
+		grep -q "raw.githubusercontent.com/.*/$REPO_SHA/install.sh" "$T/curl.log" &&
+		grep -qx "https://codeload.github.com/odysseyalive/tmux-revive/tar.gz/$REPO_SHA" "$T/curl.log" && ! said 'signed by the release key'
+}
+up "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes"
+check "update without -Y verify: says why, then asks" "said 'too old to check signatures' && said \"\$Q\""
+check "and a yes updates from main, with main's installer, as update --main does" \
+	"main_inst && said '1.1.0 -> 1.0.0, commit $REPO_SHA (not signed)'"
+check "and leaves no file of the answer behind" "[[ -z \$(ls -A $T/tmpd) ]]"
+# Nothing remembered: the same home, updated again, after that yes and then after a no, is asked again.
+again() { inst env PATH="$T/fc:$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-no" "$H/.local/bin/tmux-revive" update --no-config; rc=$?; }
+again
+check "and asks again the next time: nothing remembered" "((rc == 1)) && said \"\$Q\" && installed 1.0.0"
+again
+check "and again after a no" "((rc == 1)) && said \"\$Q\" && installed 1.0.0"
+up "$T/ib:$T/nossh" REVIVE_TTY="$T/tty-yes"
+check "update with no ssh-keygen: asks, and a yes updates from main" "said 'needs ssh-keygen' && said \"\$Q\" && main_inst"
+up "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-no"
+check "update, a no: stops with how to follow main, 1.1.0 kept" \
+	"((rc == 1)) && said \"\$Q\" && said 'REVIVE_REF=main sh' && said 'tmux-revive update --main' && installed 1.1.0 && [[ ! -s $T/curl.log ]]"
+up "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/no-such-tty"
+check "update, no terminal: stops the same, nothing asked, 1.1.0 kept" \
+	"((rc == 1)) && said 'too old to check signatures' && said 'tmux-revive update --main' && ! said 'Install from main' && installed 1.1.0 && [[ ! -s $T/curl.log ]]"
+up "$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" -- --version 1.0.0
+check "update --version: not asked, stops, 1.1.0 kept" \
+	"((rc == 1)) && said 'too old to check signatures' && ! said 'Install from main' && installed 1.1.0 && [[ ! -s $T/curl.log ]]"
+up "$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" REVIVE_RELEASE_BASE="$T/bad"
+check "update, a signature that doesn't check out: refused, main never offered, 1.1.0 kept" \
+	"((rc != 0)) && said 'NOT signed by the tmux-revive release key' && ! said 'Install from main' && installed 1.1.0 && [[ ! -s $T/curl.log ]]"
 # As root (in a user namespace, a fresh /usr/local), the same yes installs main the same way.
 if unshare -rm sh -c 'mount -t tmpfs t /usr/local' 2>/dev/null; then
 	fresh; : >"$T/curl.log"
 	inst env PATH="$T/fc:$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" \
 		unshare -rm sh -c 'mount -t tmpfs t /usr/local || exit 99; [ "$(id -u)" = 0 ] || exit 98; sh "$0" --no-config' "$T/repo/install.sh"; rc=$?
 	check "as root: asks, and a yes installs main" "said \"\$Q\" && as_main"
+	# and root's tmux-revive update, from 1.1.0, asks the same and a yes updates from main.
+	fresh; : >"$T/curl.log"
+	inst env PATH="$T/fc:$T/old:$T/ib:$PATH" REVIVE_TTY="$T/tty-yes" \
+		unshare -rm sh -c 'mount -t tmpfs t /usr/local || exit 99; [ "$(id -u)" = 0 ] || exit 98
+			REVIVE_VERSION=1.1.0 PATH="${PATH#*:*:}" sh "$0" --no-config >/dev/null 2>&1 || exit 97
+			exec "$HOME/.local/bin/tmux-revive" update --no-config' "$T/repo/install.sh"; rc=$?
+	check "as root: update asks, and a yes updates from main" "said \"\$Q\" && main_inst"
 else
 	echo "  skipped: the root case (no user namespaces here)"
 fi
