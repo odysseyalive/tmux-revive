@@ -157,6 +157,12 @@ MAIL
 	# the working link only.
 	echo 2 >"$st/links/far.example/waiting"
 	echo 3 >"$st/links/Zed.example/waiting"
+	# And listed (links/HOST/intros): G lists far.example's, not Zed.example's (not connected).
+	# far-claude's (asking) is its row's too, by its name there (far-own is far.example's name
+	# for itself): in INTROS.
+	printf '%s\tfar-claude@far-own\tfar-top@far-own\t1\t1795000000\n' 9999999999999999cccccccccccccccc >"$st/links/far.example/intros"
+	printf '%s\tfar-a@far.example\tfar-b@far.example\t2\t1795000000\n' 8888888888888888bbbbbbbbbbbbbbbb >>"$st/links/far.example/intros"
+	printf '%s\tzed-a@Zed.example\tzed-b@Zed.example\t1\t1795000000\n' 7777777777777777aaaaaaaaaaaaaaaa >"$st/links/Zed.example/intros"
 	mkdir -p "$d/data/panel/fold" && : >"$d/data/panel/fold/folded.example"
 	# The fake ssh: the host is the next to last argument, the command the last.
 	{
@@ -325,6 +331,12 @@ snaps() {
 	# A notice, short and long: on the key bar since 1.2.57, with no box over the panel.
 	save notice 0 "REVIVE_PANEL_NOTICE=saved"
 	save notice-long 0 "REVIVE_PANEL_NOTICE=$LONG_NOTICE"
+	# Access waiting only on linked computers (no intros here, no grants): far.example's, whose
+	# link works, offers G; Zed.example's alone (not connected) doesn't.
+	mkdir -p "$T/fx/ro" "$T/fx/ro-off" && cp -a "$T/fx/state/links" "$T/fx/ro/" && cp -a "$T/fx/state/links" "$T/fx/ro-off/"
+	rm -f "$T/fx/ro-off/links/far.example/intros"
+	save remote-only 0 AGENT_SAY_MAILBOX="$T/fx/ro/mailbox.md"
+	save remote-off 0 AGENT_SAY_MAILBOX="$T/fx/ro-off/mailbox.md"
 	local n s ok
 	for n in "${SAVED[@]}"; do
 		# Loaded back, at the size it was saved at and the save's own clock: the frame the save drew.
@@ -433,6 +445,8 @@ snaps() {
 	check "linked: at 80 columns too, with its pane count" "sframe linked 80 40 | grep -ac 'ZED.EXAMPLE · not connected · \\[B\\]ridge · 2 panes' >/dev/null"
 	check "folded: far.example folded to its heading" "sframe folded | grep -ac '▶.*FAR.EXAMPLE · linked · 2 panes' >/dev/null && ! sframe folded | grep -ac '0\\.1\\] *far-top' >/dev/null"
 	check "help: the ? page" "sframe help | grep -ac 'HELP · HOW TO USE REVIVE' >/dev/null"
+	check "remote-only: access waiting on far.example alone: the bar offers [G]rant access" "sframe remote-only | grep -acF '[G]rant access' >/dev/null"
+	check "remote-off: on Zed.example alone (not connected): no [G]rant access" "! sframe remote-off | grep -acF '[G]rant access' >/dev/null"
 	check "notice: on the key bar, no box over the panel" "sframe notice | grep -ac ' saved .*\\[O\\]pen' >/dev/null && ! sframe notice | grep -ac 'Esc closes' >/dev/null && sframe notice | grep -ac 'C O N T R O L' >/dev/null"
 	check "notice-long: on the key bar at 80 columns too, no box" "sframe notice-long 80 24 | grep -ac '║ *linked to far.example' >/dev/null && ! sframe notice-long 80 24 | grep -ac 'Esc closes' >/dev/null"
 	check "answering-notice: no box while a question is answered" "! sframe answering-notice | grep -ac 'Esc closes' >/dev/null && sframe answering-notice | grep -ac 'ANSWERING asker' >/dev/null"
@@ -609,12 +623,15 @@ liveonce() {
 	agents_addon "$T/lx" "$LS"
 	mail_addon "$T/lx"
 	env_for "$T/lx" "$LS"
+	# Access waiting only on linked computers (remote-only's state: the links alone).
+	mkdir -p "$T/lx/ro" && cp -a "$T/lx/state/links" "$T/lx/ro/"
 	sleep 2 # the panes draw their screens, the agents write their records
 	# NAME SEL [ENV...], as save's
 	local -a scen=(
 		"shell 0" "shell-hidden 0 REVIVE_PANEL_PEEK=0" "outside 0 REVIVE_PANEL_PEEK=0 REVIVE_PANEL_OUTSIDE_SSH=1 REVIVE_PANEL_PROCS=ps PATH=$T/lx/fakeps:$PATH"
 		"question asker" "odd odd" "linked far-top@far.example" "linked-ask far-claude@far.example" "help 0 REVIVE_PANEL_HELP=1"
 		"tick7 0 REVIVE_PANEL_PEEK=0 REVIVE_PANEL_TICK=7 REVIVE_PANEL_ART=space" "cl-limit cl-limit" "cl-wait cl-wait" "cx-wait cx-wait"
+		"remote-only 0 AGENT_SAY_MAILBOX=$T/lx/ro/mailbox.md"
 	)
 	for sc in "${scen[@]}"; do
 		read -ra x <<<"$sc"
@@ -649,6 +666,7 @@ liveonce() {
 	echo "  $n scenarios: $sdiff with snapshots that differ, $fdiff with frames that differ"
 	check "git_info ran no filter of a submodule's own config (neither panel)" "[[ ! -e $T/lx/submodule-filter-ran ]]"
 	check "every scenario: A and B gather the same snapshot (CPU and memory masked)" "((sdiff == 0 && n > 0))"
+	check "remote-only: A and B offer [G]rant access for access waiting on far.example alone" "grep -aqF 'rant access' $T/lo/remote-only.a && grep -aqF 'rant access' $T/lo/remote-only.b"
 	check "every scenario: a plain --once of A and of B draw the same frame (CPU and memory masked)" "((fdiff == 0 && n > 0))"
 }
 
@@ -1230,6 +1248,7 @@ case "\$1 \${2:-}" in
 "link keyhost.example") printf 'linked to keyhost.example\nlink key: set up; one line is yours to place\nlink key line, put it in ~/.ssh/authorized_keys there: restrict,command="agent-say _link" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv4Q0bFz2k9yW3mXr7Pq8sTu1VcL6nJ0hGdE5aB2cK9 link@golden\n'; exit 0 ;;
 "link changed.example") echo "agent-say: changed.example answers with another host key; check it, then link again and confirm the new key"; exit 1 ;;
 "_login pw.example") [[ \${3:-} == --check ]] && exit 1; exit 0 ;;
+"_remote-answer far.example") echo "answered there: \$4"; exit 0 ;;
 esac
 exec "\$REAL" "\$@"
 ASAY
@@ -1242,6 +1261,9 @@ ASAY
 	for d in lvh lvi; do
 		s=$T/$d.sock
 		fixtures "$T/$d" "$s" links
+		# far.example's link works; what waits there is listed after the steps below.
+		poller "$T/$d/state" far.example
+		rm -f "$T/$d/state/links/far.example/intros"
 		# A link that waits for its login.
 		mkdir -p "$T/$d/state/links/pw.example" && : >"$T/$d/state/links/pw.example/on" && : >"$T/$d/state/links/pw.example/login"
 		# An intro waiting now, to approve or deny.
@@ -1364,6 +1386,24 @@ SSH
 	lv_step "$H" "$I" Enter "▸ PANES" "G, remove all, No: "
 	lv_step "$H" "$I" "G 3 2" "Removed 2 grants" "G, remove all, Yes: "
 	check "G, remove all: none approved on both" "! grep -q '^allow ' $T/lvh/state/grants && ! grep -q '^allow ' $T/lvi/state/grants"
+	# Access waiting on far.example (its link works), as its check-in listed it: the bar's G for it
+	# alone; G lists it by the computer's name; Approve opens the same code popup (closed here), for
+	# remote_approve HOST ID (as approve is reached); Deny answers it there.
+	flash_out # "Removed 2 grants"
+	for d in lvh lvi; do printf '%s\tfar-a@far.example\tfar-b@far.example\t1\t%s\n' 8888888888888888bbbbbbbbbbbbbbbb "$now" >"$T/$d/state/links/far.example/intros"; done
+	lv_step "$H" "$I" x "rant access" "G, waiting on far.example: "
+	# (The box sits over pane rows whose CPU and memory columns mask.py blanks: what it says is
+	# read unmasked, after the screens are compared.)
+	lvsays() { tmux -S "$H" capture-pane -p -t work:panel | grep -qF "$1" && tmux -S "$I" capture-pane -p -t work:panel | grep -qF "$1"; }
+	lv_step "$H" "$I" G "LINK AGENTS TOGETHER" "G, waiting on far.example: "
+	check "G, waiting on far.example: listed by the computer's name, on both" "lvsays '1  far-a → far-b  on far.example' && ! lvsays 'zed-a → zed-b'"
+	lv_step "$H" "$I" 1 "far-a@far.example → far-b@far.example" "G, one on far.example: "
+	check "G, one on far.example: on the computer, then Approve or Deny, on both" "lvsays 'on far.example' && lvsays '1  Approve' && lvsays '2  Deny'"
+	: >"$T/lvh/state/popup.log"; : >"$T/lvi/state/popup.log"
+	lv_step "$H" "$I" 1 "far-a@far.example → far-b@far.example" "G, one on far.example, the code popup closed: "
+	check "G, one on far.example: Approve's popup runs remote_approve far.example ID, on both" "grep -q 'remote_approve.*far\\.example.*8888888888888888bbbbbbbbbbbbbbbb' $T/lvh/state/popup.log && grep -q 'remote_approve.*far\\.example.*8888888888888888bbbbbbbbbbbbbbbb' $T/lvi/state/popup.log"
+	lv_step "$H" "$I" 2 "answered there: deny" "G, Deny on far.example: "
+	check "G, Deny on far.example: _remote-answer far.example ID deny, on both" "grep -qx '_remote-answer far.example 8888888888888888bbbbbbbbbbbbbbbb deny' $T/lvh/state/asay.log && grep -qx '_remote-answer far.example 8888888888888888bbbbbbbbbbbbbbbb deny' $T/lvi/state/asay.log"
 	check "U, B and G did not go to the bash panel" "! lv_bash $I && [[ -e $T/lvi-shim/handoffs && ! -s $T/lvi-shim/handoffs ]]"
 }
 

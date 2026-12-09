@@ -2480,6 +2480,100 @@ echo 4 >"$lk/waiting"; mv "$lk/pid" "$lk/pid.kept"
 out=$(farv "$T/fakessh" | plain)
 check "a link that isn't working: no count, just not connected" "grep -c '● far.example · not connected · \\[B\\]ridge' <<<\"\$out\" >/dev/null && ! grep -c 'awaiting approval' <<<\"\$out\" >/dev/null"
 rm -f "$lk/waiting"; mv "$lk/pid.kept" "$lk/pid"
+# Access waiting on that computer, as its check-in listed it (links/HOST/intros: ID FROM TO HELD
+# CREATED, by tabs): the bar offers G for it alone, and G lists each by the computer's name and
+# answers it there (agent-say _remote-answer HOST ID allow|deny). Only while its link works;
+# lines that aren't one are skipped.
+rid=5555555555555555eeeeeeeeeeeeeeee
+printf '%s\tfar-a@far.example\tfar-b@far.example\t2\t%s\nnot a line\n%s\tbad name@far.example\tfar-b@far.example\t1\t1\n' $rid "$(date +%s)" 6666666666666666ffffffffffffffff >"$lk/intros"
+out=$(farv "$T/fakessh" | plain)
+check "access waiting only on a linked computer: the bar offers [G]rant access" "[[ ! -e $st/grants && -z \$(ls $st/intros 2>/dev/null) ]] && grep -cF '[G]rant access' <<<\"\$out\" >/dev/null"
+mv "$lk/pid" "$lk/pid.kept"
+out=$(farv "$T/fakessh" | plain)
+check "and not while its link isn't working" "! grep -cF '[G]rant access' <<<\"\$out\" >/dev/null"
+mv "$lk/pid.kept" "$lk/pid"
+printf 'not a line\n%s\tfar-a@far.example\tfar-b@far.example\tx\t1\n' $rid >"$lk/intros"
+out=$(farv "$T/fakessh" | plain)
+check "nor for lines that aren't one" "! grep -cF '[G]rant access' <<<\"\$out\" >/dev/null"
+printf '%s\tfar-a@far.example\tfar-b@far.example\t2\t%s\nnot a line\n%s\tbad name@far.example\tfar-b@far.example\t1\t1' $rid "$(date +%s)" 6666666666666666ffffffffffffffff >"$lk/intros"
+# Its sender's row there says so, as one waiting here does: by its name on that computer (whose
+# name for itself isn't the link's), when just one pane there has it; not while the link isn't
+# working.
+printf '%s\tfar-top@ip-1-2-3-4\tfar-b@ip-1-2-3-4\t1\t%s\n' $rid "$(date +%s)" >"$lk/intros"
+out=$(farv "$T/fakessh" | plain)
+check "a linked computer's agent waiting there: ⚑ [G]RANT ACCESS on its row" "grep -c 'far-top .*⚑ \[G\]RANT ACCESS' <<<\"\$out\" >/dev/null && ! grep -c 'far-two .*GRANT' <<<\"\$out\" >/dev/null"
+mv "$lk/pid" "$lk/pid.kept"
+out=$(farv "$T/fakessh" | plain)
+check "not while its link isn't working" "! grep -c 'GRANT ACCESS' <<<\"\$out\" >/dev/null"
+mv "$lk/pid.kept" "$lk/pid"
+printf '#!/bin/bash\n%q "$@" | sed "/far-top/{p;s/^%%[0-9]*/%%99/}"\n' "$T/fakessh" >"$T/twotopssh"; chmod +x "$T/twotopssh"
+out=$(farv "$T/twotopssh" | plain)
+check "nor when two panes there have that name" "[[ \$(grep -c '║ \[[0-9.]*\] *far-top ' <<<\"\$out\") == 2 ]] && ! grep -c 'GRANT ACCESS' <<<\"\$out\" >/dev/null"
+printf '%s\tfar-a@far.example\tfar-b@far.example\t2\t%s\nnot a line\n%s\tbad name@far.example\tfar-b@far.example\t1\t1' $rid "$(date +%s)" 6666666666666666ffffffffffffffff >"$lk/intros"
+# Live, from a copy of the tree whose agent-say logs what _remote-answer and (read in, as the
+# code popup reads it) remote_approve are asked, and the code they were given, and answers as
+# $T/ra.fail says.
+rtree=$T/rtree
+mkdir -p "$rtree"
+tar -C "$ROOT" --exclude=./.git --exclude=./panel-rs/target --exclude=./.claude -cf - . | tar -C "$rtree" -xf -
+cat >"$rtree/bin/agent-say" <<RSAY
+#!/bin/bash
+if [[ \${BASH_SOURCE[0]} != "\$0" ]]; then
+	source $(printf %q "$ROOT/bin/agent-say")
+	remote_approve() {
+		echo "remote_approve \$* code=\${AGENT_SAY_APPROVE_CODE:-}" >>$(printf %q "$T/ra.log")
+		[[ -e $(printf %q "$T/ra.fail") ]] && { echo "agent-say: far.example didn't answer; still waiting there"; return 1; }
+		echo "answered there: allow"
+	}
+	return
+fi
+if [[ \$1 == _remote-answer ]]; then
+	echo "\$* code=\${AGENT_SAY_APPROVE_CODE:-}" >>$(printf %q "$T/ra.log")
+	[[ -e $(printf %q "$T/ra.fail") ]] && { echo "agent-say: far.example didn't answer; still waiting there"; exit 1; }
+	echo "answered there: \$4"; exit 0
+fi
+exec $(printf %q "$ROOT/bin/agent-say") "\$@"
+RSAY
+chmod +x "$rtree/bin/agent-say"
+case $PANEL in
+"bash "*) rpanel="bash $rtree/scripts/panel.sh" ;;
+*) mkdir -p "$rtree/panel-rs/target/release" && cp "$PANEL" "$rtree/panel-rs/target/release/tmux-revive-panel" && rpanel=$rtree/panel-rs/target/release/tmux-revive-panel ;;
+esac
+rm -f "$st/panel/far.example.rows"* "$T/ra.log" "$T/ra.fail" "$T/popup.log"
+echo right >"$T/popup.code"
+# Run as the popup panel (@revive-panel-key's), as a server's own would be: nothing here
+# assumes which computer it is.
+tm new-window -d -t work -n rem "env PATH=$T/popbin:\$PATH REVIVE_PANEL_POPUP=1 AGENT_SAY_SSH=$T/fakessh REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX REVIVE_PANEL_REFRESH=1 $rpanel"
+rscreen() { tm capture-pane -p -t work:rem; }
+wait_r() { for _ in $(seq 1 ${2:-40}); do rscreen | grep -cF -- "$1" >/dev/null && return 0; sleep 0.2; done; return 1; }
+gone_r() { for _ in $(seq 1 40); do rscreen | grep -cF -- "$1" >/dev/null || return 0; sleep 0.2; done; return 1; }
+rkey() { tm send-keys -t work:rem "$@"; sleep 0.4; }
+wait_r 'C O N T R O L' >/dev/null
+check "live: the bar offers [G]rant access for it" "wait_r '[G]rant access'"
+# And one waiting on this computer itself, as on a server with links of its own: it first.
+intro $ia here-a@near.invalid here-b@near.invalid 'may I?'
+rkey g
+check "G lists what waits here, then on the linked computer, by its name; not a line that isn't one" "wait_r 'WAITING' && wait_r '1  here-a@near.invalid → here-b@near.invalid' && wait_r '2  far-a → far-b  on far.example' && ! rscreen | grep -cF 'bad name' >/dev/null && ! rscreen | grep -cE '[0-9]  WAITING' >/dev/null"
+rkey 2
+check "its box: FROM → TO, on the computer, Approve or Deny" "wait_r 'far-a@far.example → far-b@far.example' && wait_r 'on far.example' && wait_r '1  Approve' && wait_r '2  Deny' && ! rscreen | grep -cE '[0-9]  on far' >/dev/null"
+rkey 1
+check "Approve: the code popup, then remote_approve HOST ID CODE there, as approve is reached, the code set too" "wait_r 'answered there: allow' && grep -q '^display-popup -E -w 76 ' $T/popup.log && grep -qE '^remote_approve far\\.example $rid ([0-9]{4}) code=\\1\$' $T/ra.log && ! grep -q 'allow' <(grep '^_remote-answer' $T/ra.log)"
+np=$(grep -c . "$T/popup.log")
+rkey g; wait_r '2  far-a' >/dev/null; rkey 2; wait_r '2  Deny' >/dev/null; rkey 2
+check "Deny: _remote-answer HOST ID deny, no code asked" "wait_r 'answered there: deny' && grep -qx '_remote-answer far.example $rid deny code=' $T/ra.log && [[ \$(grep -c . $T/popup.log) == $np ]]"
+: >"$T/ra.fail"
+sleep 5 # the flash before gone
+rkey g; wait_r '2  far-a' >/dev/null; rkey 2; wait_r '2  Deny' >/dev/null; rkey 2
+check "a failure's reason goes on the bar" "wait_r \"far.example didn't answer; still waiting there\" && ! rscreen | grep -cF 'agent-say: far' >/dev/null && nobox rscreen"
+rm -rf "$T/mail/intros"
+mv "$lk/pid" "$lk/pid.kept"
+check "its link not working: no [G]rant access" "gone_r '[G]rant access'"
+rkey g
+check "and G lists nothing, and no box" "sleep 1.5 && ! rscreen | grep -cF 'LINK AGENTS TOGETHER' >/dev/null && nobox rscreen"
+rkey q
+tm kill-window -t work:rem 2>/dev/null
+mv "$lk/pid.kept" "$lk/pid"
+rm -f "$lk/intros" "$T/ra.log" "$T/ra.fail" "$T/popup.log" "$st/panel/far.example.rows"*
 printf '#version 1.2.3;touch %s/pwn\n' "$T" >"$T/badver"; head -c 2000 /dev/zero | tr '\0' 9 >>"$T/badver"; printf '\n' >>"$T/badver"
 printf '#!/bin/bash\n%q "$@" | sed 1d | cat %q -\n' "$T/fakessh" "$T/badver" >"$T/badverssh"; chmod +x "$T/badverssh"
 out=$(farv "$T/badverssh" | plain)

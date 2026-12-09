@@ -17,6 +17,35 @@ fn read_ok(f: &[u8]) -> Option<Bytes> {
     Some(sh::read_ws(&d[..nl], 1, b" \t\n").remove(0))
 }
 
+/// remote_intros -> RINTROS: access waiting on a linked computer whose link works, as its
+/// check-in last listed it (agent-say's poller writes links/HOST/intros: ID FROM TO HELD CREATED,
+/// by tabs), each (HOST, ID, FROM, TO). Not while its link isn't working: that list is stale. G
+/// answers them.
+pub fn remote_intros(astate: &[u8], lup: &std::collections::BTreeMap<Bytes, Bytes>) -> Vec<[Bytes; 4]> {
+    const NRE: &str = "^[A-Za-z0-9][A-Za-z0-9_.:+=-]*@[A-Za-z0-9][A-Za-z0-9._-]*$";
+    let mut v = Vec::new();
+    for d in crate::compat::glob_dirs(&sh::path(&[astate, b"/links"])) {
+        let h = sh::basename_dir(&d);
+        if !(sh::is_file(&sh::path(&[&d, b"on"])) && lup.get(&h).map(|x| x.as_slice()) == Some(b"1") && m(super::HOST_RE, &h)) {
+            continue;
+        }
+        // head -n 50 | while IFS=$'\t' read -r id f t n c || [[ -n $id ]] (read drops NULs)
+        let data = std::fs::read(sh::os(&sh::path(&[&d, b"intros"]))).unwrap_or_default();
+        for l in sh::mapfile(&data).into_iter().take(50) {
+            let l: Bytes = l.into_iter().filter(|&c| c != 0).collect();
+            let r = sh::read_ws(&l, 5, b"\t");
+            if r[0].is_empty() {
+                // the last line, with no newline and nothing in its first field: read failed
+                continue;
+            }
+            if m("^[0-9a-f]{32}$", &r[0]) && m(NRE, &r[1]) && m(NRE, &r[2]) && m("^[0-9]{1,6}$", &r[3]) && m("^[0-9]{1,12}$", &r[4]) {
+                v.push([h.clone(), r[0].clone(), r[1].clone(), r[2].clone()]);
+            }
+        }
+    }
+    v
+}
+
 impl G {
     /// intros_look -> INTROS: who waits for access (G), each introduction's sender
     pub fn intros_look(&mut self) -> Vec<Bytes> {
@@ -27,6 +56,20 @@ impl G {
                 if let Some(x) = read_ok(&f) {
                     v.push(x);
                 }
+            }
+        }
+        // And on a linked computer whose link works (remote_intros): its sender as NAME@LINK,
+        // for its row there, when just one of that computer's panes has that name (the
+        // computer's name for itself in it isn't the link's).
+        for [h, _, f, _] in remote_intros(&self.astate, &self.lup) {
+            // ${f%@*}
+            let f = match f.iter().rposition(|&c| c == b'@') {
+                Some(i) => f[..i].to_vec(),
+                None => f,
+            };
+            let k = (0..self.p.host.len()).filter(|&i| self.p.host[i] == h && self.p.name.get(i) == Some(&f)).count();
+            if k == 1 {
+                v.push(cat(&[&f, b"@", &h]));
             }
         }
         v
@@ -51,6 +94,10 @@ impl G {
             if m("^[0-9]{1,12}$", &c) {
                 asks.insert(c);
             }
+        }
+        // And on a linked computer: G lists those too.
+        if !remote_intros(&self.astate, &self.lup).is_empty() {
+            intro_on = b"1".to_vec();
         }
         const HRE: &str = "^## \\[([^ ]+) -> ([^ ]+) ([^]]+)\\] #([^ ]+)(.*)$";
         if sh::is_file(&self.amail) {
@@ -268,7 +315,7 @@ impl G {
                 mode.extend(cat(&[b" ", BYEL, "· only ".as_bytes(), &substr(&al, 0, Some(40)).unwrap_or_default(), R]));
             }
             // Access waiting on that computer, as its check-in last counted it (agent-say's poller
-            // writes it): answered in its own panel, so only a count here, and only while linked.
+            // writes it): a count here, only while linked; G lists them (remote_intros).
             // Right after the name, so a narrow panel cuts the rest, not it.
             // read -r wn <"$d/waiting"; [[ $wn =~ ^[1-9][0-9]{0,5}$ ]] || wn=""
             let wn = sh::read_ws(&sh::read_line(&sh::path(&[&d, b"waiting"])).unwrap_or_default(), 1, b" \t\n").remove(0);

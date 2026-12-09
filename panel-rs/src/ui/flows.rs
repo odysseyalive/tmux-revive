@@ -130,8 +130,10 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
 }
 
 /// G's list: agents on two linked computers asking to talk through this one (waiting), and
-/// those you let (approved), with the time each has left of TTL by NOW. -> (ids, labels)
-pub fn access_list(astate: &[u8], ttl: i64, now: i64) -> (Vec<Bytes>, Vec<Bytes>) {
+/// those you let (approved), with the time each has left of TTL by NOW. REMOTE: those waiting
+/// on a linked computer whose link works (remote_intros), listed after the ones here, by its
+/// name. -> (ids, labels)
+pub fn access_list(astate: &[u8], ttl: i64, now: i64, remote: &[[Bytes; 4]]) -> (Vec<Bytes>, Vec<Bytes>) {
     let mut ids: Vec<Bytes> = Vec::new();
     let mut labels: Vec<Bytes> = Vec::new();
     for d in glob_dirs(&sh::path(&[astate, b"/intros"])) {
@@ -146,6 +148,20 @@ pub fn access_list(astate: &[u8], ttl: i64, now: i64) -> (Vec<Bytes>, Vec<Bytes>
         }
         ids.push(cat(&[b"i ", &sh::basename_dir(&d)]));
         labels.push(cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30)]));
+    }
+    // Then those waiting on a linked computer whose link works, by its name.
+    for [rh, a, f, t] in remote {
+        // ${f%@*}
+        let name = |x: &[u8]| match x.iter().rposition(|&c| c == b'@') {
+            Some(i) => x[..i].to_vec(),
+            None => x.to_vec(),
+        };
+        if ids.is_empty() {
+            ids.push(Vec::new());
+            labels.push(cat(&[&[NOTE], b"WAITING"]));
+        }
+        ids.push(cat(&[b"r ", a, b" ", rh]));
+        labels.push(cat(&[&cut(&name(f), 30), " → ".as_bytes(), &cut(&name(t), 30), b"  on ", rh]));
     }
     let nw = ids.len();
     let grants = std::fs::read(sh::os(&sh::path(&[astate, b"/grants"]))).unwrap_or_default();
@@ -287,7 +303,8 @@ impl Ui {
         });
         let ttl = if m("^[1-9][0-9]{0,9}$", &ttl) { num(&ttl) } else { 86400 };
         let now = self.now();
-        let (ids, labels) = access_list(&self.astate, ttl, now);
+        let remote = crate::collect::mail::remote_intros(&self.astate, &self.mail_lup);
+        let (ids, labels) = access_list(&self.astate, ttl, now, &remote);
         if ids.is_empty() {
             return;
         }
@@ -332,6 +349,32 @@ impl Ui {
                 }
             }
             out = if bad.is_empty() { cat(&[b"Removed ", &ng, b" grants"]) } else { bad };
+        } else if g == b"r" {
+            // Waiting on a linked computer (a is its id, b the computer): the same box, and the
+            // same code popup to approve; agent-say answers it there, over the link.
+            let remote = crate::collect::mail::remote_intros(&self.astate, &self.mail_lup);
+            let Some([_, _, f, t]) = remote.into_iter().filter(|r| r[0] == b && r[1] == a).last() else {
+                return;
+            };
+            let labels = vec![cat(&[&[NOTE], b"on ", &b]), b"Approve".to_vec(), b"Deny".to_vec()];
+            if !self.pick(&mut PickOpts::default(), &cat(&[&cut(&f, 24), " → ".as_bytes(), &cut(&t, 24)]), &labels) {
+                self.prev.clear();
+                return;
+            }
+            if num(&self.picked) == 1 {
+                let (ok, cp) = self.code_popup(&cat(&[b"Allow ", &f, b" to talk with ", &t, b"?"]), b"allow", &[b"remote_approve", &b, &a]);
+                if !ok {
+                    return;
+                }
+                out = cp;
+                self.prev.clear();
+                if out.is_empty() {
+                    out = b"not approved: the code didn't match, so it's still waiting".to_vec();
+                }
+            } else {
+                let argv = vec![self.asay(), b"_remote-answer".to_vec(), b.clone(), a.clone(), b"deny".to_vec()];
+                out = last_line(&self.wait_job(move || run_all(&argv, &[]).1));
+            }
         } else if g == b"i" {
             let d = sh::path(&[&self.astate, b"/intros/", &a]);
             if !(m("^[0-9a-f]{32}$", &a) && sh::is_file(&sh::path(&[&d, b"/from"]))) {
@@ -834,7 +877,7 @@ mod tests {
         .unwrap();
         let stb = st.as_os_str().as_encoded_bytes().to_vec();
         let mut ours = String::new();
-        let (ids, labels) = access_list(&stb, 86400, now);
+        let (ids, labels) = access_list(&stb, 86400, now, &[]);
         ours += &format!("{}--\n{}--\n", show(&ids), show(&labels));
         for id in [ia, ib, ic] {
             let dd = sh::path(&[&stb, b"/intros/", id.as_bytes()]);

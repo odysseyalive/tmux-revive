@@ -2742,9 +2742,19 @@ state_cell() { # state_cell STATE [ROW] -> CELL: coloured status, 18 characters 
 }
 
 intros_look() { # -> INTROS: who waits for access (G), each introduction's sender as NAME@HOST
-	local d f
+	local d f ri h i k
 	INTROS=()
 	for d in "$ASTATE"/intros/*/; do [[ -f $d/from ]] && read -r f <"$d/from" && INTROS+=("$f"); done
+	# And on a linked computer whose link works (remote_intros): its sender as NAME@LINK, for its
+	# row there, when just one of that computer's panes has that name (the computer's name for
+	# itself in it isn't the link's).
+	remote_intros
+	for ri in "${RINTROS[@]}"; do
+		read -r h _ f _ <<<"$ri"
+		f=${f%@*} k=0
+		for i in "${!P_ID[@]}"; do [[ ${P_HOST[i]:-} == "$h" && ${P_NAME[i]:-} == "$f" ]] && k=$((k + 1)); done
+		((k == 1)) && INTROS+=("$f@$h")
+	done
 }
 INTROS=()
 draw_panes() {
@@ -3262,6 +3272,22 @@ question_parts() {
 	done
 }
 
+# remote_intros -> RINTROS: access waiting on a linked computer whose link works, as its check-in
+# last listed it (agent-say's poller writes links/HOST/intros: ID FROM TO HELD CREATED, by tabs),
+# each "HOST ID FROM TO". Not while its link isn't working: that list is stale. G answers them.
+remote_intros() {
+	local d h id f t n c nre='^[A-Za-z0-9][A-Za-z0-9_.:+=-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
+	RINTROS=()
+	for d in "$ASTATE"/links/*/; do
+		h=$(basename "$d")
+		[[ -f $d/on && ${LUP[$h]:-} == 1 && $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+		while IFS=$'\t' read -r id f t n c || [[ -n $id ]]; do
+			[[ $id =~ ^[0-9a-f]{32}$ && $f =~ $nre && $t =~ $nre && $n =~ ^[0-9]{1,6}$ && $c =~ ^[0-9]{1,12}$ ]] && RINTROS+=("$h $id $f $t")
+			id=""
+		done < <(head -n 50 "$d/intros" 2>/dev/null)
+	done
+}
+
 messages() { # -> MSG lines for the message center; INTRO_ON
 	MSG=()
 	local h b from to when id rest qn why k i j d c f t gn now more
@@ -3276,6 +3302,9 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 		c=$(head -n 1 "$d/created" 2>/dev/null)
 		[[ $c =~ ^[0-9]{1,12}$ ]] && asks[$c]=1
 	done
+	# And on a linked computer: G lists those too.
+	remote_intros
+	((${#RINTROS[@]})) && INTRO_ON=1
 	if [[ -f $AMAIL ]]; then
 		# A held message gets a row when it's held and another when its fate is known, under
 		# the same id: only the last one for each is shown, so its row says what became of it.
@@ -3379,7 +3408,7 @@ links_saves() { # -> SIDE lines: saves, then links
 			mode+=" $BYEL· only ${al:0:40}$R"
 		fi
 		# Access waiting on that computer, as its check-in last counted it (agent-say's poller
-		# writes it): answered in its own panel, so only a count here, and only while linked.
+		# writes it): a count here, only while linked; G lists them (remote_intros).
 		# Right after the name, so a narrow panel cuts the rest, not it.
 		wn=""
 		read -r wn 2>/dev/null <"$d/waiting"
@@ -5437,6 +5466,15 @@ act() {
 			((${#ids[@]})) || ids+=("") labels+=("${NOTE}WAITING")
 			ids+=("i $(basename "$d")") labels+=("${f:0:30} → ${t:0:30}")
 		done
+		# Then those waiting on a linked computer whose link works, by its name.
+		local ri rh
+		remote_intros
+		for ri in "${RINTROS[@]}"; do
+			read -r rh a f t <<<"$ri"
+			f=${f%@*} t=${t%@*}
+			((${#ids[@]})) || ids+=("") labels+=("${NOTE}WAITING")
+			ids+=("r $a $rh") labels+=("${f:0:30} → ${t:0:30}  on $rh")
+		done
 		local nw=${#ids[@]}
 		while read -r g a b f t w _; do
 			[[ $g == allow && $w =~ ^[0-9]{1,12}$ ]] && ((w + ttl > now)) || continue
@@ -5463,6 +5501,22 @@ act() {
 				out=$("$ASAY" revoke "$a" "$b" 2>&1) || [[ -n $bad ]] || bad=${out##*$'\n'}
 			done
 			out=${bad:-"Removed $ng grants"}
+		elif [[ $g == r ]]; then
+			# Waiting on a linked computer (a is its id, b the computer): the same box, and the
+			# same code popup to approve; agent-say answers it there, over the link.
+			f="" t=""
+			remote_intros
+			for ri in "${RINTROS[@]}"; do [[ $ri == "$b $a "* ]] && read -r _ _ f t <<<"$ri"; done
+			[[ -n $f ]] || return
+			pick "${f:0:24} → ${t:0:24}" "${NOTE}on $b" "Approve" "Deny" || { PREV=(); return; }
+			if ((PICKED == 1)); then
+				code_popup "Allow $f to talk with $t?" allow remote_approve "$b" "$a" || return
+				out=$CP_OUT
+				PREV=()
+				[[ -n $out ]] || out="not approved: the code didn't match, so it's still waiting"
+			else
+				out=$("$ASAY" _remote-answer "$b" "$a" deny 2>&1 | tail -n 1)
+			fi
 		elif [[ $g == i ]]; then
 			d="$ASTATE/intros/$a"
 			[[ $a =~ ^[0-9a-f]{32}$ && -f $d/from ]] || return
