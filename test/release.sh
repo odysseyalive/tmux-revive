@@ -15,7 +15,7 @@ check() {
 		printf '  \033[31mFAIL\033[0m %s\n' "$1"; ((fail++))
 	fi
 }
-cleanup() { [[ -n ${KEEP:-} ]] || rm -rf "$T"; }
+cleanup() { pkill -f -- "$T/" 2>/dev/null; [[ -n ${KEEP:-} ]] || rm -rf "$T"; } # and any link poller started here
 trap cleanup EXIT
 
 ssh-keygen -q -t ed25519 -N '' -C revive-test -f "$T/key"
@@ -195,7 +195,90 @@ inst "$H/.local/bin/tmux-revive" update --no-config; rc=$?
 check "update moves to the latest release, saying from and to" "((rc == 0)) && installed 1.1.0 && said '1.0.0 -> 1.1.0'"
 inst "$H/.local/bin/tmux-revive" update --version 1.0.0 --no-config; rc=$?
 check "update --version goes to that one, even back" "((rc == 0)) && installed 1.0.0 && said '1.1.0 -> 1.0.0'"
-inst "$H/.local/bin/tmux-revive" update --no-config
+# An update while a link runs (1.2.68 to 1.2.69, on the user's laptop): agent-say's poller for
+# the link went on in the old app's agent-say, deleted with app.old, and none of the new one's
+# link code ever ran. The installer, as update runs it, starts each link again from the agent-say
+# it installed (once: revive.tmux does it where it loads into this user's tmux). Here a
+# stand-in poller from the old app, run as agent-say _poll runs (flock holding the link's lock,
+# its pid kept); the one started in its place is the real one, its ssh a stand-in that waits.
+# Linux only: a poller from before an update is told by /proc.
+LK=$H/.local/state/agent-say/links/devbox.invalid
+stale() { # the pids still running an agent-say that went with $APP.old
+	local p
+	for p in /proc/[0-9]*; do
+		[[ $(readlink "$p/fd/255" 2>/dev/null) == "$APP.old/bin/agent-say (deleted)" ]] && echo "${p#/proc/}"
+	done
+}
+oldpoller() { # a stand-in poller for devbox.invalid, run from the app installed now
+	# The last install's start of the links (detached, in the background) is through first.
+	for _ in $(seq 100); do pgrep -f "unset TMUX TMUX_PANE.*$T/" >/dev/null || break; sleep 0.1; done
+	pkill -f -- "$T/" 2>/dev/null
+	rm -rf "$LK" && mkdir -p "$LK" && touch "$LK/on"
+	cat >"$APP/bin/agent-say" <<'EOF'
+#!/usr/bin/env bash
+# Stands in for an old agent-say's link poller (_poll HOST): holds the link's lock, and waits.
+[[ $1 == _poll ]] || exit 0
+d=$XDG_STATE_HOME/agent-say/links/$2
+[[ -n ${STANDIN:-} ]] || STANDIN=1 exec flock -n -o "$d/lock" "$0" "$@"
+echo $$ >"$d/pid"
+while :; do sleep 1; done
+EOF
+	XDG_STATE_HOME=$H/.local/state setsid -f "$APP/bin/agent-say" _poll devbox.invalid </dev/null >/dev/null 2>&1
+	for _ in $(seq 50); do [[ -s $LK/pid ]] && break; sleep 0.1; done
+	old=$(cat "$LK/pid" 2>/dev/null)
+	[[ $(readlink "/proc/$old/fd/255" 2>/dev/null) == "$APP/bin/agent-say" ]] || echo "    (the stand-in poller didn't start)"
+}
+restarted() { # the stand-in is gone, none runs the old app's agent-say, and the new one runs the link
+	local i
+	for i in $(seq 100); do [[ -z $(stale) && $(readlink "/proc/$(cat "$LK/pid" 2>/dev/null)/fd/255" 2>/dev/null) == "$APP/bin/agent-say" ]] && break; sleep 0.1; done
+	[[ -n $old && -z $(stale) && $(readlink "/proc/$(cat "$LK/pid" 2>/dev/null)/fd/255" 2>/dev/null) == "$APP/bin/agent-say" ]] && ! kill -0 "$old" 2>/dev/null
+}
+inpane() { # inpane VAR=VALUE... -- UPDATE-ARGS...: tmux-revive update, run in a pane of a tmux
+	# standing in for another user's (AGENT_SAY_TEST_OWNER), as inst runs it otherwise
+	local -a e=()
+	while [[ $1 != -- ]]; do e+=("$1"); shift; done
+	shift
+	rm -f "$T/pane.rc"
+	tmux -S "$T/sock" -f /dev/null new-session -d -s other "$(printf '%q ' env -u ZDOTDIR -u CLAUDE_CONFIG_DIR HOME="$H" \
+		XDG_DATA_HOME="$H/.local/share" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_CACHE_HOME="$H/.cache" \
+		TMUX_TMPDIR="$H" CODEX_HOME="$H/.codex" REVIVE_RELEASE_BASE="$T/rel" PATH="$T/ib:$PATH" AGENT_SAY_SSH="$T/waitssh" "${e[@]}" \
+		"$H/.local/bin/tmux-revive" update "$@") >$(printf %q "$T/out") 2>&1; echo \$? >$(printf %q "$T/pane.rc")"
+	for _ in $(seq 600); do [[ -s $T/pane.rc ]] && break; sleep 0.1; done
+	tmux -S "$T/sock" kill-server 2>/dev/null
+	rc=$(cat "$T/pane.rc" 2>/dev/null) || rc=99
+}
+if [[ -d /proc/self/fd ]] && command -v flock >/dev/null && command -v setsid >/dev/null; then
+	printf '#!/bin/sh\nwhile :; do sleep 1; done\n' >"$T/waitssh" && chmod +x "$T/waitssh"
+	oldpoller
+	inst env AGENT_SAY_SSH="$T/waitssh" "$H/.local/bin/tmux-revive" update --no-config; rc=$?
+	check "an update starts a running link again from the new agent-say, so none goes on in the old one, deleted" \
+		"((rc == 0)) && installed 1.1.0 && restarted"
+	check "quietly: nothing said, nothing logged" \
+		"! said 'agent-say:' && ! said '_resume-links' && ! grep -qs 'links not started' $H/.local/share/tmux-revive/revive.log"
+	# Updated in a pane of someone else's tmux, where agent-say works for that tmux's owner: this
+	# user's links start again, as this user, and nothing of the owner's is touched. Root's tmux,
+	# with a user who ran su there (agent-say would ask root's for it):
+	oldpoller
+	inpane AGENT_SAY_TEST_OWNER=root:"$T/ownerhome" -- --version 1.0.0 --no-config
+	check "updated in root's tmux by a user (su): that user's own link starts again" \
+		"((rc == 0)) && installed 1.0.0 && restarted && [[ ! -e $H/.local/state/agent-say/ask ]]"
+	# A user's tmux, with root in it (sudo -i): root's links, never the user's.
+	OL=$T/ownerhome/.local/state/agent-say/links/ownerbox.invalid
+	mkdir -p "$OL" && touch "$OL/on"
+	oldpoller
+	inpane AGENT_SAY_TEST_OWNER=owner:"$T/ownerhome" AGENT_SAY_TEST_ROOT=1 -- --no-config
+	check "updated in a user's tmux by root (sudo -i): root's own link starts again, none of that user's" \
+		"((rc == 0)) && installed 1.1.0 && restarted && [[ ! -e $OL/pid && ! -e $OL/lock ]]"
+	# The installer run on its own (curl ... | sh, as on a server) does the same.
+	oldpoller
+	inst env AGENT_SAY_SSH="$T/waitssh" sh "$T/repo/install.sh" --no-config; rc=$?
+	check "the installer run on its own (curl | sh) starts a running link again too" "((rc == 0)) && installed 1.1.0 && restarted"
+	pkill -f -- "$T/" 2>/dev/null
+	rm -rf "$LK"
+else
+	echo "  (an update while a link runs: not checked here, it needs /proc, flock and setsid)"
+	inst "$H/.local/bin/tmux-revive" update --no-config
+fi
 rm "$T/rel/latest/download" && ln -s ../download/v1.0.0 "$T/rel/latest/download"
 inst "$H/.local/bin/tmux-revive" update --no-config; rc=$?
 check "a 'latest' older than what's installed is refused" "((rc != 0)) && installed 1.1.0 && said 'refusing to go back'"

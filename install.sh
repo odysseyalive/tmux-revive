@@ -509,6 +509,32 @@ tmux_ours() {
 	[ -z "$to" ] || [ "$to" = "$(my_uid)" ]
 }
 
+# resume_links: once installed, this user's agent-say links to other computers (a poller each,
+# running as long as the link is on) start again from the agent-say just installed. One left as it
+# was goes on in the old file, which is gone, and none of the new link code would ever run there.
+# agent-say _resume-links does it (it puts a new poller in place of one from before). This user's
+# links only, as this user: in someone else's tmux (su, sudo -i) agent-say works for that tmux's
+# owner, so it runs with no tmux above it, detached, once the subshell that starts it has ended.
+# In the background, so the install never waits on it or fails for it. Quiet: a failure is logged.
+resume_links() {
+	[ -x "$APP/bin/agent-say" ] || return 0
+	(
+		# Not ended with the terminal or tmux pane the install ran in: a hangup is ignored, from here on.
+		trap '' HUP
+		# This subshell, by its pid, asked of a child while it waits (the one started below may
+		# only look once it has gone, and its own $PPID would by then be whoever took it over).
+		# shellcheck disable=SC2016 # expanded by that sh
+		p=$(sh -c 'echo "$PPID"')
+		# shellcheck disable=SC2016
+		sh -c 'unset TMUX TMUX_PANE
+			while kill -0 "$1" 2>/dev/null; do sleep 0.05 2>/dev/null || sleep 1; done
+			e=$("$2" _resume-links 2>&1 >/dev/null) || printf "%s [install.sh] links not started again: %s\n" \
+				"$(date +%Y-%m-%dT%H:%M:%S)" "${e:-agent-say _resume-links failed}" >>"$3"' \
+			_ "$p" "$APP/bin/agent-say" "$DATA/revive.log" </dev/null >/dev/null 2>&1 &
+	)
+	return 0
+}
+
 # agent_note FILE START-COMMAND: tell an agent, in its own instructions file, what an
 # [agent-msg ...] prompt is. Without it agents tend to answer in their own pane, where
 # the sender never sees the reply, or take the message for the user's words.
@@ -1070,6 +1096,7 @@ EOF
 		fi
 	fi
 
+	loaded=0
 	# Start protecting the running server now; no restart needed. Then check it took:
 	# revive.tmux sets @revive-loaded as its very last step, so a run that stopped
 	# partway (a run-shell failing under set -e would end the install without a word)
@@ -1085,6 +1112,7 @@ EOF
 		if out=$(tmux run-shell "$(sq "$APP/revive.tmux" | sed 's/#/##/g')" 2>&1) &&
 			[ -n "$(tmux show-option -gqv @revive-loaded 2>/dev/null)" ]; then
 			"$BIN/tmux-revive" save >/dev/null 2>&1 || true
+			loaded=1 # and revive.tmux started the links again (agent-say _resume-links)
 			say "running tmux server is protected, first snapshot taken"
 		else
 			[ -z "$prev" ] || tmux set-option -g @revive-loaded "$prev" 2>/dev/null || true
@@ -1098,6 +1126,7 @@ EOF
 			warn "fix: run  $fix  (or restart tmux), then  tmux-revive doctor"
 		fi
 	fi
+	[ $loaded = 1 ] || resume_links
 	if [ $wire_config = 1 ] && { [ $old_wrapper = 1 ] || [ $pathed = 1 ]; } && [ $wrapped = 1 ]; then
 		say "terminals already open get the new \`tmux\` after:  exec \$SHELL -l"
 	fi
