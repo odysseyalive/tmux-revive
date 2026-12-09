@@ -796,6 +796,10 @@ lv_shim() {
 	chmod +x "$1/bash"
 	: >"$1/handoffs"
 }
+# flash_out: the bar's flash runs out before the next key (5 s, each panel by its own
+# whole-second clock, gone at its next draw): otherwise that key's frame can fall either side
+# of that edge on each panel, the Rust one drawing sooner.
+flash_out() { sleep 6; }
 # lv_step SA SB KEYS TEXT LABEL: KEYS sent to both panels, then the same screen and cursor, TEXT on it
 lv_step() {
 	local k i
@@ -1267,8 +1271,10 @@ SSH
 		env_for "$T/$d" "$s"
 		local cmd="bash $TR/scripts/panel.sh" path=$shim:$PATH
 		[[ $d == lvi ]] && cmd=$TR/panel-rs/target/release/tmux-revive-panel path=$T/lvi-shim:$path
+		# The tip under the title held (TIP_SECS 99999): each panel counts its 30 s from its own
+		# start, and these two start apart, so a step could fall between their changes.
 		# shellcheck disable=SC2145
-		tmux -S "$s" new-window -d -t work -n panel "env ${ENV[*]} PATH=$path AGENT_SAY_SSH=$T/$d/bin/updssh REVIVE_SOURCE=$T/$d/src REVIVE_PANEL_REFRESH=60 REVIVE_PANEL_NOW=$RNOW REVIVE_PANEL_PEEK=0 AGENT_SAY_KEYSCAN=false AGENT_SAY_KNOWN_HOSTS=$T/$d/kh AGENT_SAY_TEST_NO_LINK_KEY=1 $cmd"
+		tmux -S "$s" new-window -d -t work -n panel "env ${ENV[*]} REVIVE_PANEL_TIP_SECS=99999 PATH=$path AGENT_SAY_SSH=$T/$d/bin/updssh REVIVE_SOURCE=$T/$d/src REVIVE_PANEL_REFRESH=60 REVIVE_PANEL_NOW=$RNOW REVIVE_PANEL_PEEK=0 AGENT_SAY_KEYSCAN=false AGENT_SAY_KNOWN_HOSTS=$T/$d/kh AGENT_SAY_TEST_NO_LINK_KEY=1 $cmd"
 	done
 	check "U B G: B is the Rust panel" "for _ in \$(seq 1 25); do [[ \$(lv_cmd $I) == tmux-revive-pan* ]] && break; sleep 0.2; done; [[ \$(lv_cmd $I) == tmux-revive-pan* ]]"
 	settle "$H" far-top && settle "$I" far-top
@@ -1290,6 +1296,7 @@ SSH
 	check "U while it runs: nothing tried twice" "both update.log run && [[ \$(wc -l <$T/lvi/update.calls) == 2 && \$(wc -l <$T/lvh/update.calls) == 2 ]]"
 	: >"$T/lvh/update.gate"; : >"$T/lvi/update.gate"
 	lv_step "$H" "$I" "" "4/4" "U while it runs, the gate open: "
+	flash_out # "still updating", from the Esc above
 	lv_step "$H" "$I" Escape "▸ PANES" "U: "
 	# Not this user's to update: [I], and I shows the command for their pane, copied.
 	: >"$T/lvh/update.perm"; : >"$T/lvi/update.perm"
@@ -1345,10 +1352,8 @@ SSH
 	check "G: Approve opened the code popup on both, and Esc in it brought the intro's box back" "grep -q 'display-popup' $T/lvh/state/popup.log && grep -q 'display-popup' $T/lvi/state/popup.log && grep -aq 'to see why it failed' $T/shot.b"
 	lv_step "$H" "$I" 2 "declined" "G, Deny: "
 	check "G, Deny: declined on both" "[[ ! -e $T/lvh/state/intros/9999999999999999aaaaaaaaaaaaaaaa && ! -e $T/lvi/state/intros/9999999999999999aaaaaaaaaaaaaaaa ]]"
-	# Two approved: Remove all grants, last; its box No first, then Yes removes both. Deny's
-	# "declined" first runs out (5 s, each panel by its own whole-second clock, gone at its next
-	# draw): otherwise No's frame can fall either side of that edge on each panel.
-	sleep 6
+	# Two approved: Remove all grants, last; its box No first, then Yes removes both.
+	flash_out # Deny's "declined"
 	local now
 	now=$(date +%s)
 	for d in lvh lvi; do
