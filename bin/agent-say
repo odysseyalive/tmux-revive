@@ -40,8 +40,8 @@ umask 077 # the mailbox holds whatever agents say to each other: yours only
 die() { echo "agent-say: $*" >&2; exit 1; }
 # Set only inside agent-say, never from outside: LINK_TRY and KEY_TRY (see ssh_to), LINK_CALL
 # (see _link).
-unset LINK_TRY KEY_TRY LINK_CALL
-LINK_CALL=""
+unset LINK_TRY KEY_TRY LINK_CALL GRANT_BY
+LINK_CALL="" GRANT_BY=""
 
 # --- the input box -----------------------------------------------------------------------
 # input_box TITLE PROMPT [secret|plain|note] [HINT] [QUESTION] -> BOX_REPLY: one line typed into a
@@ -271,6 +271,9 @@ follow_tmux_owner() {
 		return 0
 	fi
 	unset AGENT_SAY_CALLER
+	# After an install or an update (tmux-revive runs it): the links of the user who installed,
+	# as they are, never those of a tmux above it that's someone else's.
+	[[ ${1:-} == _resume-links ]] && return 0
 	# The tmux $TMUX names is ours: nothing to follow.
 	[[ -z ${AGENT_SAY_TEST_OWNER:-} && -n ${TMUX:-} && -S ${TMUX%%,*} && -O ${TMUX%%,*} ]] && return 0
 	tmux_server_above || return 0
@@ -1106,6 +1109,21 @@ link_waiting() {
 	if [[ -n $n ]]; then { echo "$n" >"$1/waiting.$BASHPID" && mv "$1/waiting.$BASHPID" "$1/waiting"; } || true
 	else rm -f "$1/waiting"; fi
 }
+# And each of them (GI id from to held created), kept for the panel to show and answer
+# (remote_approve, _remote-answer deny): links/HOST/intros, a line each, tab-separated: id, from, to,
+# held, created. Every field checked here again; none (an older agent-say there): no file.
+# link_intros DIR <CHECK-IN
+link_intros() {
+	local tag id f t h c out="" n=0
+	while read -r tag id f t h c _; do
+		[[ $tag == GI && $id =~ ^[0-9a-f]{32}$ && $f == *@* && $t == *@* && $h =~ ^[0-9]{1,4}$ && $c =~ ^[0-9]{1,12}$ ]] || continue
+		valid_sender "$f" && valid_sender "$t" || continue
+		out+="$id"$'\t'"$f"$'\t'"$t"$'\t'"$h"$'\t'"$c"$'\n'
+		((++n < 50)) || break
+	done
+	if [[ -n $out ]]; then { printf '%s' "$out" >"$1/intros.$BASHPID" && mv "$1/intros.$BASHPID" "$1/intros"; } || true
+	else rm -f "$1/intros"; fi
+}
 link_why() { # link_why HOST STATUS STDERR-FILE
 	local e
 	e="$(cat "$3" 2>/dev/null || true)"
@@ -1762,8 +1780,8 @@ grant_set() { # grant_set allow|deny|none SENDER-SESSION RECIPIENT-SESSION [SEND
 	# has closed by now) and that one's own parent.
 	local me=${BASHPID:-$$} up
 	up=$(ps -o ppid= -p "$me" 2>/dev/null | tr -d ' ')
-	printf '%s %s %s %s %s %s by pid %s (%s) under %s\n' "$(date -u +%FT%TZ)" "$1" "${4:-$2}" "${5:-$3}" "$2" "$3" "$me" \
-		"$(ps -o args= -p "$me" 2>/dev/null | head -c 80)" "$(ps -o args= -p "${up:-$PPID}" 2>/dev/null | head -c 80)" >>"$GRANTS.log"
+	printf '%s %s %s %s %s %s by pid %s (%s) under %s%s\n' "$(date -u +%FT%TZ)" "$1" "${4:-$2}" "${5:-$3}" "$2" "$3" "$me" \
+		"$(ps -o args= -p "$me" 2>/dev/null | head -c 80)" "$(ps -o args= -p "${up:-$PPID}" 2>/dev/null | head -c 80)" "${GRANT_BY:+, $GRANT_BY}" >>"$GRANTS.log"
 }
 # Why an agent asks, as the panel shows it over Approve and Deny: one short line, the --why
 # it gave or, without one, how its message opens (its first line, up to its first sentence's
@@ -1906,19 +1924,24 @@ intros_between() {
 }
 # One of those, answered with the one you picked: logged the way a lapsed one is.
 intro_log() { # intro_log allowed|declined A B (I_ as intro_ok set them)
-	printf '%s %s %s and %s: introduction %s from %s to %s, %s held\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" \
-		"$(basename "$I_DIR")" "$I_FROM" "$I_TO" "$(find "$I_DIR/held" -type f 2>/dev/null | wc -l | tr -d ' ')" >>"$GRANTS.log"
+	printf '%s %s %s and %s: introduction %s from %s to %s, %s held%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" \
+		"$(basename "$I_DIR")" "$I_FROM" "$I_TO" "$(find "$I_DIR/held" -type f 2>/dev/null | wc -l | tr -d ' ')" "${GRANT_BY:+, $GRANT_BY}" >>"$GRANTS.log"
 }
 # Is this the panel's popup, with the code it showed you and you typed back? approve and
 # grant_refresh are only ever run there, sourced, never as a command (_intro allow and _grant
-# refresh refuse); the popup sets AGENT_SAY_APPROVE_CODE and passes the code. That keeps out
+# refresh refuse); the popup sets AGENT_SAY_APPROVE_CODE and passes the code. So is
+# remote_approve, for one waiting on a linked computer: answered there over the link's key
+# (_link answer), which trusts what that key brings as it trusts the link itself. That keeps out
 # keys typed into the panel (send-keys), agents on other computers, and casual misuse here.
 # Both values come from the caller, so an agent running as you that sources agent-say on
 # purpose could still get round it. typed_code CODE
 typed_code() { [[ -n "${1:-}" && "${AGENT_SAY_APPROVE_CODE:-}" == "$1" ]]; }
 approve() { # approve ID CODE: allow the pair, then deliver what waited, in order, both ways
-	local f first text a b fcur tcur scur rcur err id others sent=0 lost=0 gone="" say
 	typed_code "${2:-}" || die "only you can allow that, in the panel (press G there)"
+	approve_now "$1"
+}
+approve_now() { # approve_now ID: approve's work, once it's known you asked for it
+	local f first text a b fcur tcur scur rcur err id others sent=0 lost=0 gone="" say
 	intro_read "$1"
 	a=$I_FROM b=$I_TO
 	# Allowed for the agent sessions in those two panes now, which may not be the ones there
@@ -1988,6 +2011,45 @@ decline() { # decline ID: refuse the pair from now on, both ways, drop what wait
 	done
 	echo "declined: $a and $b can't talk"
 }
+# An introduction answered in the panel of a computer linked here, over its link (_link
+# answer; remote_approve there checked the code you typed back), as if answered in a
+# panel here, logged as given from that link. Only one still waiting: a lapsed one stays so.
+link_answer() { # link_answer LABEL ID allow|deny
+	local c="" now
+	intro_read "$2"
+	{ read -r c <"$I_DIR/created"; } 2>/dev/null || true
+	printf -v now '%(%s)T' -1
+	[[ $c =~ ^[0-9]{1,12}$ ]] && ((c > now - SESSION_TTL)) || die "introduction $2 has expired"
+	GRANT_BY="from $1's link"
+	if [[ $3 == allow ]]; then approve_now "$2"; else decline "$2"; fi
+}
+# An introduction waiting on a linked computer (links/HOST/intros), answered here: allowed only
+# in the panel's popup, by remote_approve once you've typed back its code, as approve is;
+# declined by agent-say _remote-answer HOST ID deny. Sent once, over the link's key (_link
+# answer there), never tried again; agent-say there answers it as its own panel would.
+remote_approve() { # remote_approve HOST ID CODE
+	typed_code "${3:-}" || die "only you can allow that, in the panel (press G there)"
+	remote_answer "${1:-}" "${2:-}" allow
+}
+remote_answer() { # remote_answer HOST ID allow|deny
+	local host=$1 id=$2 d out err rc=0
+	valid_host "$host" && [[ $id =~ ^[0-9a-f]{32}$ && $3 =~ ^(allow|deny)$ ]] || die "usage: agent-say _remote-answer <host> <id> deny"
+	d="$STATE/links/$host"
+	[[ -f "$d/on" ]] || die "$host isn't linked"
+	link_keyed "$host" || die "can't answer this from here, use the panel on $host"
+	out="$(ssh_to "$host" "_link answer $LABEL $id $3" </dev/null 2>"$d/answer.err")" || rc=$?
+	# Why not, as agent-say there (or here, for a link stopped) said it, else ssh's first words.
+	err="$(grep -m 1 '^agent-say: ' "$d/answer.err" 2>/dev/null || grep -m 1 . "$d/answer.err" 2>/dev/null || true)"
+	err=${err#agent-say: }
+	rm -f "$d/answer.err"
+	if ((rc)); then [[ -n $err ]] && die "$host: $err"; die "$host didn't answer"; fi
+	# Answered: off the list now, not only at the next check-in.
+	if [[ -f "$d/intros" ]]; then
+		grep -v "^$id"$'\t' "$d/intros" >"$d/intros.$$" || true
+		if [[ -s "$d/intros.$$" ]]; then mv "$d/intros.$$" "$d/intros"; else rm -f "$d/intros.$$" "$d/intros"; fi
+	fi
+	printf '%s\n' "$out" | tail -n 1
+}
 revoke() { # revoke A B: forget what was said for the pair (sessions or name@host), either way
 	local t="$GRANTS.$$" n
 	[[ -f "$GRANTS" ]] || die "no permissions given (see: agent-say intros)"
@@ -2020,8 +2082,33 @@ grant_refresh() { # grant_refresh A B CODE: an allow for the pair (sessions, eit
 	echo "refreshed: $1 and $2 are allowed for $(ttl_text "$SESSION_TTL") from now"
 }
 
+# Is HOST's poller still running the file it was started as? One started before an update runs
+# on in the file it opened, which is gone: Linux shows it, as bash's own hold on its script
+# (/proc/PID/fd/255), no longer the file at the path it was run by. (Not this run's own path:
+# root's install and yours may both be on a PATH.) Where that can't be read, it is current.
+poller_current() {
+	local pid f a p=""
+	local -a args=()
+	pid="$(cat "$STATE/links/$1/pid" 2>/dev/null)" || return 0
+	[[ $pid =~ ^[0-9]+$ ]] || return 0
+	f="$(readlink "/proc/$pid/fd/255" 2>/dev/null)" || return 0
+	[[ $f == */agent-say || $f == *"/agent-say (deleted)" ]] || return 0
+	mapfile -d '' -t args <"/proc/$pid/cmdline" 2>/dev/null || return 0
+	for a in "${!args[@]}"; do [[ ${args[a]} == _poll ]] && ((a > 0)) && p=${args[a - 1]} && break; done
+	[[ -n $p && ${args[*]: -1} == "$1" ]] || return 0
+	[[ $p == /* ]] || p="/proc/$pid/cwd/$p"
+	[[ /proc/$pid/fd/255 -ef $p ]]
+}
 start_poller() {
-	link_running "$1" && return 0
+	local pid i
+	if link_running "$1"; then
+		poller_current "$1" && return 0
+		# One from before an update: stopped, and this one started in its place.
+		pid="$(cat "$STATE/links/$1/pid" 2>/dev/null)"
+		kill "$pid" 2>/dev/null || true
+		for ((i = 0; i < 50; i++)); do link_running "$1" || break; sleep 0.1; done
+		link_running "$1" && return 0
+	fi
 	if command -v setsid >/dev/null; then
 		setsid -f "$0" _poll "$1" </dev/null >/dev/null 2>&1
 	else
@@ -2469,7 +2556,16 @@ if [[ ${1:-} == _link ]]; then
 			exec "$revive" update </dev/null 2>&1 ;;
 		name) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ ]] && valid_name "${w[3]}" || die "usage: _link name %<pane> <name>"
 			AGENT_SAY_PANE=${w[2]} exec "${BASH_SOURCE[0]}" name "${w[3]}" </dev/null 2>&1 ;;
-		*) die "_link only takes a link's requests (sync, send, rows, peek, keys, keys-peek, serve, paste, update, name); not run" ;;
+		# The panel there answers an introduction waiting here (remote_approve, which
+		# took the code you typed back there): _link answer LABEL ID allow|deny, LABEL a computer
+		# checking in here now. Only an introduction waiting here, by its id; nothing else.
+		answer) ((${#w[@]} == 5)) && valid_host "${w[2]}" && [[ ${w[3]} =~ ^[0-9a-f]{32}$ && ${w[4]} =~ ^(allow|deny)$ ]] ||
+				die "usage: _link answer <label> <id> allow|deny"
+			peer_alive "${w[2]}" || die "${w[2]} isn't linked to this computer"
+			LINK_CALL=1
+			link_answer "${w[2]}" "${w[3]}" "${w[4]}" </dev/null
+			exit 0 ;;
+		*) die "_link only takes a link's requests (sync, send, rows, peek, keys, keys-peek, serve, paste, update, name, answer); not run" ;;
 	esac
 	LINK_CALL=1
 fi
@@ -2746,6 +2842,7 @@ case "$cmd" in
 			sed -n 's/^I //p' "$d/check.out" | while read -r n s _; do valid_name "$n" && valid_session "${s:-}" && echo "$n $s"; done >"$d/sessions.$$" || true
 			mv "$d/sessions.$$" "$d/sessions"
 			link_waiting "$d" <"$d/check.out"
+			link_intros "$d" <"$d/check.out"
 			rm -f "$d/check.out"
 			return "$rc"
 		}
@@ -2988,6 +3085,9 @@ case "$cmd" in
 		fi
 		unset AGENT_SAY_POLL_LOCKED
 		echo $$ >"$d/pid"
+		# This agent-say as it was opened, to tell when an update puts another in its place.
+		self_fd=""
+		{ exec {self_fd}<"$0"; } 2>/dev/null || self_fd=""
 		touch "$d/acks"
 		# Every check-in is bound to the host key confirmed at link time (ssh_to, link_pin): a
 		# different key on the connection means a different computer answers to that name, so
@@ -3028,6 +3128,7 @@ case "$cmd" in
 				sed -n 's/^I //p' <<<"$out" | while read -r n s _; do valid_name "$n" && valid_session "${s:-}" && echo "$n $s"; done >"$d/sessions.new" || true
 				mv "$d/sessions.new" "$d/sessions"
 				link_waiting "$d" <<<"$out"
+				link_intros "$d" <<<"$out"
 				declare -A msid=()
 				while read -r tag id s _; do
 					[[ "$tag" == S && "$id" =~ ^[A-Za-z0-9-]+$ ]] && valid_session "${s:-}" && msid[$id]=$s
@@ -3137,6 +3238,12 @@ case "$cmd" in
 					echo "$id" >>"$d/acks"
 				done <<<"$out"
 				sleep "$LINK_INTERVAL"
+				# Another agent-say put in place since this started (tmux-revive updated): the poller
+				# goes on as that one, the same process holding the same lock. Not one that doesn't read.
+				if [[ -n $self_fd ]] && ! [[ "$0" -ef /dev/fd/$self_fd ]] && bash -n "$0" 2>/dev/null; then
+					exec {self_fd}<&-
+					AGENT_SAY_POLL_LOCKED=1 exec "$0" _poll "$host"
+				fi
 			else
 				rc=$?
 				# Turned away for its host key: it isn't the computer you confirmed. The link stops.
@@ -3255,14 +3362,25 @@ case "$cmd" in
 		# How many introductions wait here for the user (G n), so the computer linked here shows
 		# it by the link: one between two panes here is answered only in a panel here. Not a
 		# lapsed one, which the next cull clears.
+		# And each one (GI id from to held created), so the panel there can show it and answer it
+		# over its link (remote_approve or _remote-answer deny there, _link answer here).
 		printf -v gnow '%(%s)T' -1
-		gn=0
+		gn=0 gi=""
 		for gf in "$INTROS"/*/created; do
 			gc=""
 			{ read -r gc <"$gf"; } 2>/dev/null || true
-			if [[ $gc =~ ^[0-9]{1,12}$ && -f ${gf%created}from ]] && ((gc > gnow - SESSION_TTL)); then gn=$((gn + 1)); fi
+			if [[ $gc =~ ^[0-9]{1,12}$ && -f ${gf%created}from ]] && ((gc > gnow - SESSION_TTL)); then
+				gn=$((gn + 1))
+				gd=${gf%/created} gfrom="" gto=""
+				{ read -r gfrom <"$gd/from"; } 2>/dev/null || true
+				{ read -r gto <"$gd/to"; } 2>/dev/null || true
+				if [[ ${gd##*/} =~ ^[0-9a-f]{32}$ && $gfrom == *@* && $gto == *@* ]] && valid_sender "$gfrom" && valid_sender "$gto"; then
+					gi+="GI ${gd##*/} $gfrom $gto $( { find "$gd/held" -type f 2>/dev/null || true; } | wc -l | tr -d ' ') $gc"$'\n'
+				fi
+			fi
 		done
 		echo "G $gn"
+		printf '%s' "$gi"
 		for f in "$d"/outbox/*; do
 			[[ -f "$f" ]] || continue
 			{ read -r mto; read -r mfrom; } <"$f"
@@ -3387,9 +3505,17 @@ case "$cmd" in
 		# Refreshing is done only in the panel's popup, by grant_refresh once you've typed back
 		# its code, as allowing is: no command does it.
 		die "only you can refresh that, in the panel (press G there)" ;;
+	_remote-answer)
+		# Declining one waiting on a linked computer: _remote-answer HOST ID deny. There is no
+		# command that allows it: that is done only in the panel's popup, by remote_approve.
+		case "${4:-}" in
+			deny) remote_answer "${2:-}" "${3:-}" deny ;;
+			allow) die "only you can allow that, in the panel (press G there)" ;;
+			*) die "usage: agent-say _remote-answer <host> <id> deny" ;;
+		esac ;;
 	_intro)
-		# Declining (it only takes access away). There is no command that allows: that is done
-		# only in the panel's popup, by approve itself, once you've typed back its code.
+		# Declining (it only takes access away). There is no command that allows here: that is
+		# done only in the panel's popup, by approve itself, once you've typed back its code.
 		case "${2:-}" in
 			deny) decline "${3:-}" ;;
 			allow) die "only you can allow that, in the panel (press G there)" ;;

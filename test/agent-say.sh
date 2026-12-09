@@ -60,6 +60,7 @@ panes() {
 }
 
 check "a check-in with no G (an older agent-say there), or one not a number, leaves no waiting file: read as 0" "bash -c 'source \"\$1\" && d=\$(mktemp -d) && printf \"N x\\nG 3\\n\" | link_waiting \$d && [[ \$(cat \$d/waiting) == 3 ]] && echo N x | link_waiting \$d && [[ ! -e \$d/waiting ]] && echo 2 >\$d/waiting && echo G -1 | link_waiting \$d && [[ ! -e \$d/waiting ]] && rmdir \$d' _ $ROOT/bin/agent-say"
+check "a check-in's GI lines are kept tab-separated in intros, a bad one dropped; none (an older agent-say there): no file" "bash -c 'source \"\$1\" && d=\$(mktemp -d) && i=0123456789abcdef0123456789abcdef && printf \"G 2\\nGI \$i a@h b@h 2 1700000000\\nGI \$i a@h b;x@h 1 1700000000\\nGI xyz a@h b@h 1 1700000000\\n\" | link_intros \$d && [[ \$(cat \$d/intros) == \$i\$(printf \"\\t\")a@h\$(printf \"\\t\")b@h\$(printf \"\\t\")2\$(printf \"\\t\")1700000000 ]] && echo G 0 | link_intros \$d && [[ ! -e \$d/intros ]] && rmdir \$d' _ $ROOT/bin/agent-say"
 check "an environment it can't read (pid 1's, a login's sshd-session) says nothing on stderr" "[[ -r /proc/1/environ ]] || [[ -z \$(bash -c 'source \"\$1\" && { ssh_from_elsewhere 1 || true; }' _ $ROOT/bin/agent-say 2>&1) ]]"
 # Stand-in agents: a copy of bash named after an agent (only a pane with an agent in it is
 # typed into), running `cat`, which shows whatever is typed into it the way a prompt would.
@@ -774,11 +775,53 @@ gw=$(there "$ROOT/bin/agent-say intros" | grep -c '^waiting')
 gs=$(there "printf '' | $ROOT/bin/agent-say _sync laptop" 2>/dev/null | sed -n 's/^G //p')
 wfile=$(dirname "$AGENT_SAY_MAILBOX")/links/devbox/waiting
 waiting_is() { for _ in $(seq 40); do [[ $(cat "$wfile" 2>/dev/null) == "$1" ]] && return 0; sleep 0.25; done; return 1; }
+mkdir -p "$T/rstate/agent-say/intros/00000000000000000000000000000000" && printf 'x@devbox-1\n' >"$T/rstate/agent-say/intros/00000000000000000000000000000000/from" && printf 'y@devbox-1\n' >"$T/rstate/agent-say/intros/00000000000000000000000000000000/to" && date +%s >"$T/rstate/agent-say/intros/00000000000000000000000000000000/created"
+gd_out=$(there "printf '' | $ROOT/bin/agent-say _sync laptop" 2>&1)
+rm -rf "$T/rstate/agent-say/intros/00000000000000000000000000000000"
+check "an introduction there with nothing held (damaged) still leaves the check-in whole" "grep -q '^G ' <<<\"\$gd_out\" && grep -q '^I ' <<<\"\$gd_out\""
 check "a check-in there says how many introductions wait (G $gs, intros lists $gw)" "(( gw >= 1 )) && [[ '$gs' == '$gw' ]]"
 check "and the poller here keeps that count in links/devbox/waiting, one integer" "waiting_is $gw && [[ \$(wc -l <$wfile) == 1 ]]"
+check "and each one waiting there in links/devbox/intros: id, from, to, held, created ($iid)" "for _ in \$(seq 40); do grep -q \"^$iid\$(printf '\t')live-root@devbox-1\$(printf '\t')cx@devbox-1\$(printf '\t')1\$(printf '\t')[0-9]*\$\" \$(dirname $wfile)/intros 2>/dev/null && break; sleep 0.25; done; grep -q \"^$iid\$(printf '\t')live-root@devbox-1\$(printf '\t')cx@devbox-1\$(printf '\t')1\$(printf '\t')[0-9]*\$\" \$(dirname $wfile)/intros"
+out=$(say _remote-answer devbox "$iid" deny 2>&1)
+check "a link not on its link key can't answer it from here, and says so ($out)" "[[ \$out == *\"can't answer this from here, use the panel on devbox\"* ]] && [[ -n \$(there '$ROOT/bin/agent-say intros' | grep '$iid') ]]"
 there "AGENT_SAY_APPROVE_CODE=4321 bash -c 'source $ROOT/bin/agent-say && approve $iid 4321'" >/dev/null 2>&1
 check "allowed there, it is typed in" "wait_seen1 $CX '(introduction, allowed by the user on devbox-1) root here, next door'"
 check "answered there, the count here drops by one" "waiting_is $((gw - 1))"
+# An update while a link runs: tmux-revive update puts a new app in place of the old one
+# (app.old, then gone), and bash goes on in the file it opened. A poller from before
+# links/HOST/waiting (as 1.2.68's, in the user's case) must start keeping it once the new one
+# is there: on its own, and when the link is started again (agent-say _resume-links).
+upd=$T/upd/app/bin/agent-say
+oldpoller() { # oldpoller [noexec]: devbox's poller run from $upd, an agent-say without link_waiting
+	pkill -f " $ROOT/bin/agent-say _poll devbox\$"; pkill -f " $upd _poll devbox\$"; sleep 0.5
+	rm -rf "$T/upd" && mkdir -p "$T/upd/app/bin"
+	local -a ex=()
+	[[ -n ${1:-} ]] && ex=(-e 's/^\(\t*\)if \[\[ -n \$self_fd \]\] && /\1if false \&\& /')
+	sed -e 's/^link_waiting() {$/link_waiting() { return 0; }; link_waiting_new() {/' -e 's/^link_intros() {$/link_intros() { return 0; }; link_intros_new() {/' \
+		"${ex[@]}" "$ROOT/bin/agent-say" >"$upd"
+	chmod +x "$upd"
+	[[ -z ${1:-} ]] || grep -q 'if false && ! \[\[ "\$0" -ef' "$upd" || echo "    (couldn't make the poller that can't go on as the new one)"
+	rm -f "$wfile"
+	"$upd" link devbox </dev/null >/dev/null 2>&1
+	sleep 1.5
+}
+update() { mv "$T/upd/app" "$T/upd/app.old" && mkdir -p "$T/upd/app/bin" && cp "$ROOT/bin/agent-say" "$upd" && rm -rf "$T/upd/app.old"; }
+oldpoller
+p1=$(cat "$(dirname "$wfile")/pid")
+check "a poller from before keeps no count (the user's 1.2.68 one)" "[[ ! -e $wfile ]] && pgrep -f ' $upd _poll devbox\$' >/dev/null"
+update
+check "updated under it, the running poller goes on as the new one, the same process, and keeps the count" "waiting_is $((gw - 1)) && [[ \$(cat \$(dirname $wfile)/pid) == '$p1' ]] && kill -0 $p1"
+oldpoller noexec
+p1=$(cat "$(dirname "$wfile")/pid")
+update
+sleep 1
+check "one that can't go on as the new one (1.2.68's) is replaced when the link is started again" "[[ ! -e $wfile ]] && $upd _resume-links && waiting_is $((gw - 1)) && [[ \$(cat \$(dirname $wfile)/pid) != '$p1' ]] && ! kill -0 $p1 2>/dev/null"
+pkill -f " $upd _poll devbox\$"; sleep 0.5
+# As an install runs it, in a pane of another user's tmux (admin's, standing in): this user's
+# own links, started again, never the tmux owner's.
+rc=0; out=$(AGENT_SAY_TEST_OWNER=admin:$T/rhome PATH=$T/nosudobin:$PATH say _resume-links 2>&1) || rc=$?
+check "_resume-links starts the caller's own links, even in a pane of another user's tmux ($out)" "((rc == 0)) && [[ -z \$out ]] && for _ in \$(seq 20); do pgrep -f ' $ROOT/bin/agent-say _poll devbox\$' >/dev/null && break; sleep 0.25; done; pgrep -f ' $ROOT/bin/agent-say _poll devbox\$' >/dev/null"
+pgrep -f " $ROOT/bin/agent-say _poll devbox\$" >/dev/null || say link devbox </dev/null >/dev/null 2>&1
 id=$(sed -n 's/^## \[live-root -> cx .*\] #\([0-9-]*\)$/\1/p' "$T/rstate/agent-say/mailbox.md" | tail -n 1)
 out=$(run 1$LR "$ASROOT $ROOT/bin/agent-say show $id" 2>&1)
 check "show reads the owner's mailbox ($id)" "[[ -n '$id' && '$out' == *'root here, next door'* ]]"
@@ -1806,7 +1849,9 @@ for r in "echo hi; touch $T/pwn" "_link send km@laptop kp \$(touch $T/pwn)" '_li
 	'_link send --from x kp' '_link sync ../x' '_link sync laptop extra' "PATH=/tmp agent-say _sync laptop" '_link name %1 read' \
 	'_link send km@laptop kp > /tmp/x' '_link peek %1 5;id' '_link  sync laptop' '_link update now' \
 	'_link keys-peek %1 5' '_link keys-peek %1 x Up' '_link keys-peek 1 5 Up' '_link keys-peek %1 5 Up;id' \
-	'_link serve %1' '_link serve %1 5 Up' '_link serve x 5' '_link serve %1 500'; do
+	'_link serve %1' '_link serve %1 5 Up' '_link serve x 5' '_link serve %1 500' '_link answer laptop x allow' \
+	'_link answer laptop 0123456789abcdef0123456789abcdef maybe' '_link answer ../x 0123456789abcdef0123456789abcdef allow' \
+	'_link answer laptop 0123456789abcdef0123456789abcdef allow extra' '_link answer laptop 0123456789ABCDEF0123456789abcdef deny'; do
 	o=$(withkey "$r") && bad=$((bad + 1))
 	[[ $o == *"_link only takes"* || $o == *"usage: _link"* ]] || { bad=$((bad + 1)); echo "    ($r: $o)"; }
 done
@@ -1827,6 +1872,45 @@ out=$(detached "1$KX" "$E1 SSH_ORIGINAL_COMMAND='_link send kx kp' $T/rsay/agent
 check "nor by an agent's detached child, with no ssh login above it ($out)" "[[ \$out == *\"it doesn't run here\"* ]] && sleep 0.5 && ! seenr $KP 'from a detached child'"
 out=$(in1 $KX "LINK_CALL=1 $ROOT/bin/agent-say --from kx kp 'LINK_CALL from outside'")
 check "LINK_CALL in the environment counts for nothing: an agent's message waits for you ($out)" "[[ \$out == *'introduction sent to kp'* ]] && sleep 0.5 && ! seenr $KP 'LINK_CALL from outside'"
+# Answered from here, over the link (the panel's G for a linked computer): two panes in one tmux
+# there, their introduction waiting only there. kx→kp waits (just above); ky is a pane where the
+# agent runs as root (sudo -i in the owner's tmux), named as root.
+mkfifo "$T/run.ky"
+KY=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t rk: "$T/bin/runner $T/run.ky")
+panes KY
+FIFO[1$KY]=$T/run.ky
+sleep 0.3
+run 1$KY "$ASROOT $ROOT/bin/agent-say name ky" >/dev/null 2>&1
+in1 $KX "$ROOT/bin/agent-say kp 'kx again, for kp'" >/dev/null
+in1 $KX "$ROOT/bin/agent-say ky 'kx for ky, the root pane'" >/dev/null
+run 1$KY "$ASROOT $ROOT/bin/agent-say kp 'ky for kp'" >/dev/null 2>&1
+rid() { there "$ROOT/bin/agent-say intros" | awk -v p="$1" '$1 == "waiting" && index($0, p) {print $2; exit}'; }
+pid_=$(rid 'kx@devbox-1 wants to talk with kp@devbox-1') yid=$(rid 'kx@devbox-1 wants to talk with ky@devbox-1') lid=$(rid 'ky@devbox-1 wants to talk with kp@devbox-1')
+rgr=$T/rstate/agent-say/grants
+inline() { awk -F'\t' -v i="$1" -v f="$2" -v t="$3" -v h="$4" '$1 == i && $2 == f && $3 == t && $4 == h && $5 ~ /^[0-9]+$/ && NF == 5 {x = 1} END {exit !x}' "$lk/intros" 2>/dev/null; }
+check "the introductions waiting there are kept here, a line each: id, from, to, held, created ($pid_ $yid $lid)" "[[ -n '$pid_' && -n '$yid' && -n '$lid' ]] && for _ in \$(seq 40); do inline '$pid_' kx@devbox-1 kp@devbox-1 2 && inline '$yid' kx@devbox-1 ky@devbox-1 1 && inline '$lid' ky@devbox-1 kp@devbox-1 1 && break; sleep 0.25; done; inline '$pid_' kx@devbox-1 kp@devbox-1 2 && inline '$yid' kx@devbox-1 ky@devbox-1 1 && inline '$lid' ky@devbox-1 kp@devbox-1 1"
+# Allowed only the way the panel's popup allows one here: agent-say sourced, remote_approve
+# called with the code you typed back. No command allows it, code or not.
+rallow() { AGENT_SAY_APPROVE_CODE=4321 bash -c 'source "$1" && remote_approve devbox "$2" 4321' _ "$ROOT/bin/agent-say" "$1"; }
+out=$(say _remote-answer devbox "$yid" allow 2>&1; say _remote-answer devbox "$yid" allow 4321 2>&1; AGENT_SAY_APPROVE_CODE=4321 say _remote-answer devbox "$yid" allow 4321 2>&1
+	bash -c 'source "$1" && remote_approve devbox "$2"' _ "$ROOT/bin/agent-say" "$yid" 2>&1; AGENT_SAY_APPROVE_CODE=1234 bash -c 'source "$1" && remote_approve devbox "$2" 4321' _ "$ROOT/bin/agent-say" "$yid" 2>&1)
+check "allowing it from here by a command, or without the code you typed back, is refused, and nothing goes there ($out)" "[[ \$(grep -c 'only you can allow that, in the panel' <<<\"\$out\") == 5 ]] && ! grep -q '<- _link answer laptop $yid ' $T/forced.log && [[ -n \$(rid 'kx@devbox-1 wants to talk with ky@devbox-1') ]] && ! grep -qs 'ky@devbox-1' $rgr"
+out=$(rallow "$yid" 2>&1)
+check "with it, it is allowed there, over the link key, and says so ($out)" "[[ \$out == 'kx@devbox-1 and ky@devbox-1 can talk now; 1 held message delivered' ]] && grep -q '^devbox .* <- _link answer laptop $yid allow\$' $T/forced.log && grep -q '^allow .* kx@devbox-1 ky@devbox-1 ' $rgr"
+check "what it held is typed into the root (sudo -i) pane there" "wait_seenr $KY 'kx for ky, the root pane' && seenr $KY '(introduction, allowed by the user on devbox-1)'"
+check "the grants log there says it was given from this computer's link" "grep -q \"allow kx@devbox-1 ky@devbox-1 .*, from laptop's link\$\" $T/rstate/agent-say/grants.log"
+check "and it is off the list here at once, the others still on it" "! inline '$yid' kx@devbox-1 ky@devbox-1 1 && inline '$pid_' kx@devbox-1 kp@devbox-1 2 && inline '$lid' ky@devbox-1 kp@devbox-1 1"
+out=$(say _remote-answer devbox "$pid_" deny 2>&1)
+check "deny declines it there, with no code, as Deny does ($out)" "[[ \$out == \"declined: kx@devbox-1 and kp@devbox-1 can't talk\" ]] && grep -q '^deny .* kx@devbox-1 kp@devbox-1 ' $rgr && [[ -z \$(rid 'kx@devbox-1 wants to talk with kp@devbox-1') ]] && ! seenr $KP 'kx again, for kp'"
+rc=0; out=$(rallow 0123456789abcdef0123456789abcdef 2>&1) || rc=$?
+check "an id waiting nowhere there fails, with its reason ($out)" "((rc)) && [[ \$out == *'devbox: no introduction 0123456789abcdef0123456789abcdef waiting'* ]]"
+awk -v n="$(($(date +%s) - 90000))" 'NR == 1 {print n; next} 1' "$T/rstate/agent-say/intros/$lid/created" >"$T/lapse" && mv "$T/lapse" "$T/rstate/agent-say/intros/$lid/created"
+rc=0; out=$(rallow "$lid" 2>&1) || rc=$?
+check "one that lapsed fails, and isn't allowed ($out)" "((rc)) && [[ \$out == *'devbox: introduction $lid has expired'* || \$out == *'devbox: no introduction $lid waiting'* ]] && ! grep -q 'ky@devbox-1 kp@devbox-1' $rgr && sleep 0.5 && ! seenr $KP 'ky for kp'"
+out=$(withkey "_link answer elsewhere $lid allow")
+check "over the key, only for a computer checking in there ($out)" "[[ \$out == *\"elsewhere isn't linked to this computer\"* ]]"
+out=$(in1 $KX "SSH_ORIGINAL_COMMAND='_link answer laptop $lid allow' $ROOT/bin/agent-say _link")
+check "nor from a pane there ($out)" "[[ \$out == *\"it doesn't run here\"* ]]"
 mkfifo "$T/run.kj"
 KJ=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$T/bin/runner $T/run.kj")
 panes KJ
@@ -1836,6 +1920,8 @@ $E0 AGENT_SAY_TEST_ASKER="$T/jhome" "$ROOT/bin/agent-say" _serve "$(id -u)" >"$T
 sleep 0.5
 out=$(inj $KJ "SSH_ORIGINAL_COMMAND='_link send kj km' $ROOT/bin/agent-say _link <<<'through root'")
 check "nor for another user's pane in root's tmux, through root's agent-say ($out)" "[[ \$out == *\"doesn't run\"* ]] && sleep 0.5 && ! seen $KM 'through root'"
+out=$(inj $KJ "$ROOT/bin/agent-say _remote-answer devbox $lid deny")
+check "a user's pane in root's tmux can't answer one on a linked computer either: only root, whose panel it is ($out)" "[[ \$out == *\"agent-say _remote-answer doesn't run for another user's pane\"* ]]"
 out=$(detached "0$KJ" "$JU SSH_ORIGINAL_COMMAND='_link send kj km' $ROOT/bin/agent-say _link <<<'detached as the user'")
 check "and that user's agent leaving its pane gets only its own state, nothing here ($out)" "[[ -n \$out && \$out != *'sent to'* && \$out != *queued* && \$out != *introduction* ]] && sleep 0.5 && ! seen $KM 'detached as the user'"
 pkill -f -- "$ROOT/bin/agent-say _serve" 2>/dev/null
