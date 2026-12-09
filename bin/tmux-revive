@@ -32,17 +32,37 @@ source "$ROOT/scripts/common.sh"
 
 # start_server: after a reboot, start tmux and wait for the restore, so that
 # a plain `tmux attach` finds every session (see scripts/shell.sh). Nothing
-# saved: nothing to start.
+# saved: nothing to start. The restore says when it is done (@revive-done) and
+# while it works (@revive-restoring): wait 15 s for it to begin, and while it
+# works, up to 3 minutes (a dozen agents can take a minute). A server already
+# up waits only for a restore under way.
 start_server() {
-	server_alive && return 0
-	local state
-	state=$(revive_dir)/last/state.json
-	[[ -f $state && $(jq '.sessions | length' "$state") != 0 ]] || return 0
-	tm new-session -d || return 1 # loads the config, which restores
-	for _ in $(seq 150); do
-		[[ $(opt @revive-done '') == 1 ]] && break
+	local state v i=150 said=0
+	if ! server_alive; then
+		state=$(revive_dir)/last/state.json
+		[[ -f $state && $(jq '.sessions | length' "$state") != 0 ]] || return 0
+		tm new-session -d || return 1 # loads the config, which restores
+		i=0
+	fi
+	for (( ; i < 1800; i++)); do
+		v=$(tm display-message -p '#{@revive-done}:#{@revive-restoring}' 2>/dev/null) || break
+		[[ $v == 1:* ]] && break
+		if [[ $v == *:1 ]]; then
+			if ((i >= 20 && !said)); then said=1; echo "tmux-revive: bringing your sessions back, one moment..." >&2; fi
+		elif ((i >= 150)); then
+			break
+		fi
 		sleep 0.1
 	done
+}
+
+# attach ID: attach that session. One gone since the list was read (a restore closes
+# the empty session tmux starts with) gives way to the most recently used one now.
+attach() {
+	tm has-session -t "$1" 2>/dev/null && tmx attach-session -t "$1"
+	sessions
+	((${#S_ID[@]})) || tmx new-session -A -s 0
+	tmx attach-session -t "${S_ID[0]}"
 }
 
 # tmx ARGS: become tmux, under the user's own umask: a server started here
@@ -77,6 +97,7 @@ done
 # S_ID ($N) is the only safe target: tmux splits even an =exact name at : and . so
 # "victim:0" would aim at "victim". S_SHOW is the name made safe to print.
 # Agents come from each pane's process tree, so closing one can say what it ends.
+# The empty session a restore replaces (restore.sh renames it) is never listed.
 sessions() {
 	S_ID=() S_NAME=() S_SHOW=() S_WIN=() S_WHEN=() S_HOW=() S_ATT=() S_AGENTS=()
 	local -A kids args found
@@ -94,6 +115,7 @@ sessions() {
 	done < <(tm list-panes -a -F $'#{session_id}\t#{pane_pid}' 2>/dev/null)
 	# A tab is whitespace to read, so empty fields would merge: awk fills them first.
 	while IFS=$'\t' read -r when how win att sid name; do
+		[[ $name == _revive_placeholder_* ]] && continue
 		show=${name//[[:cntrl:]]/} show=${show//[$NOSHOW]/}
 		S_ID+=("$sid") S_NAME+=("$name") S_SHOW+=("$show") S_WIN+=("$win") S_ATT+=("$att") S_AGENTS+=("${found[$sid]:-}")
 		S_WHEN+=("$when") S_HOW+=("$how")
@@ -218,7 +240,7 @@ pick() {
 		'')
 			((n)) || { leave; tmx new-session; }
 			leave
-			tmx attach-session -t "${S_ID[$sel]}"
+			attach "${S_ID[$sel]}"
 			;;
 		' ')
 			((n)) || continue
@@ -381,7 +403,7 @@ wake | open)
 		((${#S_NAME[@]})) || tmx new-session -A -s 0
 		# One session, or no terminal to ask in: the most recently used one.
 		if ((${#S_NAME[@]} == 1)) || [[ ! -t 0 || ! -t 1 ]]; then
-			tmx attach-session -t "${S_ID[0]}"
+			attach "${S_ID[0]}"
 		fi
 		pick
 		exit 0

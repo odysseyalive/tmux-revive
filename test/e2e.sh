@@ -563,6 +563,74 @@ check "the confirmation shows the whole name, cleaned" "on_screen 'close bidievi
 answer n
 check "n there: still there" "has \"\$bidi\""
 keys q
+# After a reboot a restore can take longer than 15 s (a dozen agents: most of a minute). The
+# first `tmux` waits while it works, says so, and lands in what it restored, never in the
+# empty session tmux starts with, which the restore closes when done ("can't find session: $0").
+# slow PATTERN: the restore's jq call holding PATTERN takes 25 s (on a PATH only wake's server has).
+echo "a restore slower than 15 s"
+mkdir -p "$T/slow"
+slow() { printf '#!/bin/sh\ncase "$*" in *%s*) sleep 25 ;; esac\nexec %q "$@"\n' "$1" "$(command -v jq)" >"$T/slow/jq" && chmod +x "$T/slow/jq"; }
+PICKSLOW="env -u TMUX PATH=$(printf %q "$T/slow:$PATH") bash --norc --noprofile -c '. $ROOT/scripts/shell.sh; tmux 2>>$T/wake.err; echo picker-exit-\$?; exec sleep 600'"
+up_to() { for _ in $(seq $(($1 * 10))); do eval "$2" && return 0; sleep 0.1; done; return 1; }
+sid_of() { tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null | awk -v n="$1" '$2 == n { print $1 }'; }
+only() { # only NAME...: close every other session, then save
+	local s n
+	while read -r s n; do [[ " $* " == *" $n "* ]] || tmux kill-session -t "$s"; done < <(tmux list-sessions -F '#{session_id} #{session_name}')
+	bash "$ROOT/scripts/save.sh" manual --quiet
+}
+done_restoring() { [[ $("$REAL_TMUX" -S "$T/sock2" -f /dev/null show-options -gqv @revive-done 2>/dev/null) == 1 ]]; }
+said_so() { grep -qF 'tmux-revive: bringing your sessions back, one moment...' "$T/wake.err"; }
+# Francis's case at his scale: one session of 18 windows and 18 panes, one with a 285 KB scrollback.
+# At 15 s the old wake showed a pick list of the restored session and tmux's own, which the
+# restore renames and closes at its end; made in the same second, tmux's own sorted first, and
+# Enter after the restore had finished printed "can't find session: $0".
+tmux new-session -d -s main -x 200 -y 50 -c "$T/proj"
+for _ in $(seq 17); do tmux new-window -d -t main: -c "$T/proj"; done
+awk 'BEGIN { for (i = 1; i <= 2100; i++) printf "%05d %0154d\n", i, 0 }' >"$T/big.txt"
+tmux send-keys -t main:1 "cat $T/big.txt" Enter
+up_to 20 "tmux capture-pane -p -t main:1 | grep -q '^02100 '"
+only main
+wait_snap '[.sessions[].name] == ["main"]'
+echo "    saved: $(jq -c '[(.sessions | length), ([.sessions[].windows[]] | length), ([.sessions[].windows[].panes[]] | length)]' "$REVIVE_DIR/last/state.json") sessions/windows/panes, $(cat "$REVIVE_DIR"/last/scroll-*.txt 2>/dev/null | wc -c) bytes of scrollback"
+check "saved his shape: 1 session, 18 windows, 18 panes, 285 KB+ of scrollback" "wait_snap '[.sessions[].name] == [\"main\"] and ([.sessions[].windows[]] | length) == 18 and ([.sessions[].windows[].panes[]] | length) == 18' && [[ \$(cat $REVIVE_DIR/last/scroll-*.txt | wc -c) -ge 285000 ]]"
+gone "$T/sock2"
+: >"$calls"; : >"$T/wake.err"
+slow "'.[0].name'" # after it restored the session, before it closes tmux's own
+sleep "$(awk -v n="$(date +%N)" 'BEGIN { printf "%.3f", 1.02 - n / 1e9 }')" # just after a second starts
+o respawn-pane -k -t outer "$PICKSLOW"
+up_to 30 '[[ -n $(sid_of main) ]]'
+made=$("$REAL_TMUX" -S "$T/sock2" -f /dev/null list-sessions -F '#{session_created}' 2>/dev/null)
+check "tmux's own session and the restored one were made in the same second ($(echo $made))" "[[ \$(wc -l <<<\"\$made\") == 2 && \$(sort -u <<<\"\$made\" | wc -l) == 1 ]]"
+up_to 60 done_restoring
+sleep 1
+on_screen 'enter attach' && keys Enter # what he did, on the row it chose for him
+up_to 5 '[[ $(tmux list-clients -F x 2>/dev/null) ]] || on_screen picker-exit'
+sed 's/^/    wake printed: /' "$T/wake.err"
+check "his case: the first tmux lands in the restored session, no \"can't find session\"" "client_on main && ! grep -q \"can't find session\" $T/wake.err"
+check "while it waits it says so" "said_so"
+# Two restored sessions: the pick list after it lists them, never tmux's own.
+tmux new-session -d -s side -c "$T/proj"
+only main side
+check "saved: two sessions" "wait_snap '[.sessions[].name] | sort == [\"main\", \"side\"]'"
+gone "$T/sock2"
+: >"$calls"; : >"$T/wake.err"
+o respawn-pane -k -t outer "$PICKSLOW"
+up_to 60 "on_screen 'enter attach'"
+check "a slow restore's pick list lists what it restored, not tmux's own session" "on_screen ' main ' && on_screen ' side ' && ! on_screen _revive_placeholder && done_restoring && said_so"
+r=$(row side)
+tmux kill-session -t =side # after the list was drawn
+keys "$r" Enter
+check "enter on a session closed since: attaches the one left, no \"can't find session\"" "client_on main && ! grep -q \"can't find session\" $T/wake.err"
+# One a restore cut short left behind is not listed either.
+tmux new-session -d -s _revive_placeholder_0 -c "$T/proj"
+tmux new-session -d -s third -c "$T/proj"
+picker
+check "a leftover empty session of a restore is never listed" "on_screen ' third ' && ! on_screen _revive_placeholder"
+keys q
+# Inside tmux (su keeps TMUX: root's tmux with a user, a user's with root) it only shows what's saved.
+: >"$calls"
+out=$(TMUX=$T/sock2,0,0 "$ROOT/bin/tmux-revive" 2>&1)
+check "inside tmux, tmux shows what's saved and attaches nothing" "[[ \$out == snapshot* ]] && ! grep -q '^attach-session' $calls"
 gone "$T/sock3"
 gone "$T/sock2"
 
