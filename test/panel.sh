@@ -64,6 +64,7 @@ cleanup() {
 	tmux -L "revive-panel-ten-$$" -f /dev/null kill-server 2>/dev/null
 	tmux -L "revive-panel-detach-$$" -f /dev/null kill-server 2>/dev/null
 	tmux -L "revive-panel-grant-$$" -f /dev/null kill-server 2>/dev/null
+	tmux -L "revive-panel-old-$$" -f /dev/null kill-server 2>/dev/null
 	[[ -n ${dpid:-} ]] && kill "$dpid" 2>/dev/null
 	((${#POLLERS[@]})) && kill "${POLLERS[@]}" 2>/dev/null
 	rm -rf "$T"
@@ -360,7 +361,11 @@ tm send-keys -t work:panel k
 check "k moves it up" "wait_screen '[1.0] ▶' && seen '] ▶'"
 # Held arrows: quick to follow, nothing echoed, nothing scrolled.
 tm send-keys -t work:panel Up Up
-quick() { local s=$EPOCHREALTIME; tm send-keys -t work:panel Down; for _ in $(seq 1 40); do screen | grep -cF "[$1] ▶" >/dev/null && break; sleep 0.05; done; awk -v a=$s -v b=$EPOCHREALTIME 'BEGIN{exit !(b - a < 1.0)}'; }
+# rnow, usnow: the time in seconds with a fraction, and in µs (EPOCHREALTIME is bash 5's; date's %N
+# stands in before it, as on a server's bash 4.2).
+rnow() { echo "${EPOCHREALTIME:-$(date +%s.%6N)}"; }
+usnow() { local t; t=$(rnow); echo "${t/./}"; }
+quick() { local s; s=$(rnow); tm send-keys -t work:panel Down; for _ in $(seq 1 40); do screen | grep -cF "[$1] ▶" >/dev/null && break; sleep 0.05; done; awk -v a=$s -v b="$(rnow)" 'BEGIN{exit !(b - a < 1.0)}'; }
 wait_screen '[0.0] ▶' >/dev/null
 check "an arrow key moves the selection within a second" "quick 0.1"
 for _ in 1 2 3 4 5 6; do tm send-keys -t work:panel Down Up; done; sleep 1.5
@@ -1311,6 +1316,9 @@ band() { [[ $1 == *'48;5;31m'* ]]; }
 # A stand-in agent (a copy of bash named codex) asking a question the way Claude Code draws
 # one. Every key it reads is logged to OUT.keys; the answer it got goes to OUT.
 mkdir -p "$T/bin" && cp "$(command -v bash)" "$T/bin/codex"
+# sq TEXT: TEXT quoted as the stand-in logs it, by its own bash: printf %q differs between
+# versions (4.2 writes é as \303\251), and the stand-in is the PATH's bash, not always this one.
+sq() { "$T/bin/codex" -c 'printf %q "$1"' _ "$1"; }
 cat >"$T/ask.sh" <<'ASK'
 # A stand-in agent asking a question, as Claude Code draws one: history above, a rule, the
 # question and its choices. Every key it reads goes to OUT.keys; the answer to OUT. With
@@ -1514,7 +1522,7 @@ tm send-keys -t work:qpanel -l 'j'; tm send-keys -t work:qpanel Enter
 check "Enter on the empty free-text choice opens the box to write in, and sends no Enter (it would decline)" "wait_q 'Enter done · Alt-Enter new line · Esc closes' 15 && qhas 'ANSWER · asker' && ! grep -qxF \"''\" $T/ans2.keys && [[ ! -e $T/ans2 ]]"
 tm send-keys -t work:qpanel -l 'never sent'; sleep 0.3
 tm send-keys -t work:qpanel Escape
-esc=$(printf '%q' $'\e') # as the stand-in logs it
+esc=$(sq $'\e') # as the stand-in logs it
 check "Esc closes the box and sends nothing: still answering, the choice still empty" "wait_q 'closed; nothing was sent' 15 && ! qhas 'Esc closes' && qhas 'ANSWERING asker' && qhas '❯ 5. Type something.' && ! grep -qxF -- \"\$esc\" $T/ans2.keys && ! grep -q 'paste:' $T/ans2.keys && [[ ! -e $T/ans2 ]]"
 # Enter straight after a Down that lands on the empty free-text choice, before the view has
 # caught up: looked at afresh, it opens the box, and no Enter goes (it would decline).
@@ -1538,7 +1546,7 @@ tm send-keys -t work:qpanel PPage; tm send-keys -t work:qpanel -l '>'
 want=$'>my custom answér\nLine two\nthree'
 check "the box takes lines, and the cursor moves to edit them, nothing sent yet" "wait_q '║ >my custom answér' 15 && qhas '║ Line two' && qhas '║ three' && ! grep -q 'paste:' $T/ans2.keys"
 tm send-keys -t work:qpanel Enter
-check "Enter puts it in the free-text choice as one paste, line breaks and all, and doesn't submit it" "wait_q '❯ 5. >my custom answér' 15 && ! qhas 'Esc closes' && qhas 'ANSWERING asker' && grep -qxF -- \"paste:\$(printf %q \"\$want\")\" $T/ans2.keys && ! grep -qxF \"''\" $T/ans2.keys && [[ ! -e $T/ans2 ]]"
+check "Enter puts it in the free-text choice as one paste, line breaks and all, and doesn't submit it" "wait_q '❯ 5. >my custom answér' 15 && ! qhas 'Esc closes' && qhas 'ANSWERING asker' && grep -qxF -- \"paste:\$(sq \"\$want\")\" $T/ans2.keys && ! grep -qxF \"''\" $T/ans2.keys && [[ ! -e $T/ans2 ]]"
 # E again: what the panel put there is in the box to change. On Enter the choice is emptied
 # first (Ctrl-U), then the new answer pasted.
 tm send-keys -t work:qpanel E
@@ -1547,7 +1555,7 @@ tm send-keys -t work:qpanel -l ' more /review @a.md'
 check "the answer's box is framed in magenta, the asking colour, its /skill coloured" "wait_q 'more /review' 15 && [[ \$(qcap | cells 'ANSWER · asker' '╔═░') == \$'95 0 0 0\\n5;90 0 0 0' && \$(qcap | cells 'ANSWER · asker' 'ANSWER') == '97 5;90 1 0' && \$(qcap | cells 'more /review' '/review') == '5;208 0 1 0' ]]"
 tm send-keys -t work:qpanel Enter
 want+=' more /review @a.md'
-check "the changed answer replaces it" "wait_q '         three more' 15 && grep -qxF -- \"paste:\$(printf %q \"\$want\")\" $T/ans2.keys && [[ ! -e $T/ans2 ]]"
+check "the changed answer replaces it" "wait_q '         three more' 15 && grep -qxF -- \"paste:\$(sq \"\$want\")\" $T/ans2.keys && [[ ! -e $T/ans2 ]]"
 tm send-keys -t work:qpanel Enter
 check "your own Enter then picks it: the answer arrives exactly, line breaks included" "for _ in \$(seq 1 25); do [[ -s $T/ans2 ]] && break; sleep 0.2; done; [[ \$(cat $T/ans2 2>/dev/null) == \"custom:\$want\" ]]"
 check "and nothing the box coloured carries a colour code" "! grep -q \$'\\e' $T/ans2 && ! grep -q '\\[[0-9;]*m' $T/ans2 && grep -q '^paste:' $T/ans2.keys && ! grep '^paste:' $T/ans2.keys | grep -cE '\\\\E|\\[[0-9;]*m' >/dev/null"
@@ -1566,7 +1574,7 @@ check "and E opens the box with what its row says, to change it" "wait_q 'Esc cl
 # Enter on the box puts it back: the row shows it, not "Type something" from the look taken
 # while it was emptied, though the row looks just as it did before E.
 tm send-keys -t work:qpanel Enter
-check "Enter on the box unchanged: the row still shows the answer, not Type something, and [E]dit" "wait_q 'written in; not sent yet' 15 && qhas '❯ 5. written before' && ! qhas 'Type something' && qhas '[Enter] select  [E]dit' && grep -qxF -- \"paste:\$(printf %q 'written before')\" $T/ans9.keys"
+check "Enter on the box unchanged: the row still shows the answer, not Type something, and [E]dit" "wait_q 'written in; not sent yet' 15 && qhas '❯ 5. written before' && ! qhas 'Type something' && qhas '[Enter] select  [E]dit' && grep -qxF -- \"paste:\$(sq 'written before')\" $T/ans9.keys"
 check "and it stays so" "sleep 1 && qhas '❯ 5. written before' && ! qhas 'Type something' && qhas '[Enter] select  [E]dit'"
 tm send-keys -t work:qpanel E; wait_q 'Esc closes' 15 >/dev/null
 tm send-keys -t work:qpanel -l ' and more'; tm send-keys -t work:qpanel Enter
@@ -1593,7 +1601,7 @@ wait_q '❯ 5. first tab answer' 15 >/dev/null
 tm send-keys -t work:qpanel E
 check "back on the first tab, E opens the box with its own answer, not the last written" "wait_q 'Esc closes' 15 && qhas '║ first tab answer' && ! qhas '║ second tab answer'"
 tm send-keys -t work:qpanel -l ' changed'; tm send-keys -t work:qpanel Enter
-check "and Enter on the box replaces it with the change" "wait_q '❯ 5. first tab answer changed' 15 && grep -qxF -- \"paste:\$(printf %q 'first tab answer changed')\" $T/ans7.keys && [[ ! -e $T/ans7 ]]"
+check "and Enter on the box replaces it with the change" "wait_q '❯ 5. first tab answer changed' 15 && grep -qxF -- \"paste:\$(sq 'first tab answer changed')\" $T/ans7.keys && [[ ! -e $T/ans7 ]]"
 tm send-keys -t work:qpanel C-]; wait_q 'left the question' >/dev/null
 # A dialog with no free-text choice: letters go to it as they always have.
 tm respawn-pane -k -t work:asker "$T/bin/codex $T/ask.sh $T/ans8 nofree"
@@ -2973,7 +2981,7 @@ wait_fq '❯ 5. Type something.' >/dev/null
 tm send-keys -t work:farq E; wait_fq 'Esc closes' >/dev/null
 tm send-keys -t work:farq -l 'from far'; tm send-keys -t work:farq C-j; tm send-keys -t work:farq -l 'away'
 tm send-keys -t work:farq Enter
-check "a written answer reaches a linked computer's question as one paste, not submitted" "wait_fq '❯ 5. from far' 100 && grep -qxF -- \"paste:\$(printf %q \$'from far\\naway')\" $T/ans9.keys && [[ ! -e $T/ans9 ]]"
+check "a written answer reaches a linked computer's question as one paste, not submitted" "wait_fq '❯ 5. from far' 100 && grep -qxF -- \"paste:\$(sq \$'from far\\naway')\" $T/ans9.keys && [[ ! -e $T/ans9 ]]"
 tm send-keys -t work:farq Enter
 check "and Enter picks it there" "for _ in \$(seq 1 40); do [[ -s $T/ans9 ]] && break; sleep 0.2; done; [[ \$(cat $T/ans9 2>/dev/null) == \$'custom:from far\\naway' ]]"
 wait_fq 'PEEK · far-ask' 100 >/dev/null # done answering, so q goes to the panel
@@ -3189,7 +3197,7 @@ n=$(wc -l <"$T/slowpeeks")
 for _ in $(seq 1 100); do (($(wc -l <"$T/slowpeeks") > n)) && break; sleep 0.05; done
 tm send-keys -t work:farq Down
 # Within 7 s of the key: one screen asked for after it (4 s and the asking), not two (8 s).
-band_within() { local end=$((${EPOCHREALTIME/./} + $1 * 1000000)); while ((${EPOCHREALTIME/./} < end)); do band "$(fqcolor "$2")" && return 0; sleep 0.1; done; return 1; }
+band_within() { local end=$(($(usnow) + $1 * 1000000)); while (($(usnow) < end)); do band "$(fqcolor "$2")" && return 0; sleep 0.1; done; return 1; }
 check "on a slow link, the band follows a key without waiting out the screen already coming" "band_within 7 '❯ 2. No'"
 tm send-keys -t work:farq C-]; sleep 0.3; tm send-keys -t work:farq q; sleep 5
 check "the screen it didn't wait for is thrown away, not left behind" "! ls $st/panel/ | grep -cE 'peek-[0-9]+\\.' >/dev/null"
@@ -3602,6 +3610,65 @@ check "the tip moves on to the next one: [U]pdate" "sed 's/\x1b\[[0-9;]*m//g' $T
 check "its key in the key bar's colours" "grep -F 'Revive on all open sessions' $T/tip.cap | grep -cF \$'\\e[93mU' >/dev/null"
 tn kill-server
 
+
+echo "older bash"
+# A server's bash can be as old as 4.2 (CentOS 7; tmux-revive needs 4). 4.2 has no namerefs
+# (local -n), and before 4.4 set -u calls an empty array unset, so "${a[@]}" or "${a[*]}" of
+# one stops the panel. panel.sh and help.sh (the ? page, sourced by it) pass names by ${!name},
+# printf -v and eval, and guard every array expansion: ${a[@]+"${a[@]}"}, ${a[*]-}. unguarded:
+# the lines (not comments) that don't.
+unguarded() {
+	grep -HnE '\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]' "$ROOT/scripts/panel.sh" "$ROOT/scripts/help.sh" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' |
+		sed -E 's/\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\+"\$\{\1\[@\]/OK/g; s/\$\{[A-Za-z_][A-Za-z0-9_]*\[\*\]-\}?/OK/g' |
+		grep -E '\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]'
+}
+namerefs() { grep -nE '^[^#]*\b(local|declare|typeset)( +-[a-zA-Z]+)* +-[a-zA-Z]*n' "$ROOT/scripts/panel.sh" "$ROOT/scripts/help.sh"; }
+check "panel.sh and help.sh have no local -n (bash 4.2 has none)" '[[ -z $(namerefs) ]]'
+check "they guard every array expansion (an empty one is unset under set -u before bash 4.4)" '[[ -z $(unguarded) ]]'
+# Nor a negative subscript (a[-1]): bash 4.2 can't unset or set one.
+negsub() { grep -nE '^[^#]*\[-[0-9]+\]' "$ROOT/scripts/panel.sh" "$ROOT/scripts/help.sh"; }
+check "nor a negative subscript (bash 4.2 has none to unset or set)" '[[ -z $(negsub) ]]'
+# Nor an array declared with no value (local -a L): bash 4.3 calls even ${#L[@]} of it unset.
+bare_arrays() {
+	grep -HnE '^[[:space:]]*(local|declare)( +-[a-zA-Z]+)* +-[a-zA-Z]*[aA]' "$ROOT/scripts/panel.sh" "$ROOT/scripts/help.sh" |
+		sed -E 's/"[^"]*"//g; s/=\([^)]*\)/=/g; s/#.*//' |
+		awk '{ for (i = 3; i <= NF; i++) if ($i ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { print; next } }'
+}
+check "nor an array declared with no value (bash 4.3 calls it unset)" '[[ -z $(bare_arrays) ]]'
+# Nor bash 5's clock read bare: EPOCHREALTIME and EPOCHSECONDS are unset before it (${X:-...}).
+bare_epoch() { grep -HnE '^[^#]*EPOCH(REALTIME|SECONDS)' "$ROOT/scripts/panel.sh" "$ROOT/scripts/help.sh" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' | sed -E 's/\$\{EPOCH(REALTIME|SECONDS):-//g; s/\[\[ -n \$\{EPOCHREALTIME:-\} \]\]//g' | grep -E 'EPOCH(REALTIME|SECONDS)'; }
+check "nor bash 5's clock read bare (EPOCHREALTIME is unset before 5)" '[[ -z $(bare_epoch) ]]'
+# REVIVE_TEST_OLD_BASH="BASH...": each of these bashes (a 4.2, a 4.3) draws a frame and gives a
+# linked computer its rows, with nothing on stderr. Without it this is skipped (said, not passed).
+if [[ -z ${REVIVE_TEST_OLD_BASH:-} ]]; then
+	echo "  SKIPPED a frame under bash 4.2 and 4.3: set REVIVE_TEST_OLD_BASH to their paths"
+else
+	tob() { tmux -L "revive-panel-old-$$" -f /dev/null "$@"; }
+	tob new-session -d -s old -x 130 -y 40 "sleep 300"
+	tob split-window -d -t old "sleep 300"
+	for ob in $REVIVE_TEST_OLD_BASH; do
+		ov=$("$ob" -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')
+		for om in --once --rows; do
+			tob run-shell "COLUMNS=130 LINES=40 REVIVE_PANEL_PEEK=0 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $ob $ROOT/scripts/panel.sh $om >$T/old.out 2>$T/old.err; echo \$? >$T/old.rc"
+			check "bash $ov: panel.sh $om runs, nothing on stderr" "[[ \$(cat $T/old.rc) == 0 && -s $T/old.out && ! -s $T/old.err ]]"
+			[[ $om == --once ]] && check "bash $ov: the frame shows both panes, edge to edge" "[[ \$(plain <$T/old.out | grep -c 'sleep *▸ running') == 2 ]] && plain <$T/old.out | tail -1 | grep -c '^╚═.*╝\$' >/dev/null && [[ \$(plain <$T/old.out | wc -l) == 40 ]]"
+		done
+	done
+	# Right and Left end their sequence, so J after them moves the focus to a question. Before
+	# bash 5 [@-~] went by the locale's collation, missed the C and D, and the J was read into
+	# the sequence and lost (panel.sh sets globasciiranges, or LC_COLLATE=C on 4.2).
+	for ob in $REVIVE_TEST_OLD_BASH; do
+		ov=$("$ob" -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')
+		tob new-window -d -t old -n ask "$T/bin/codex $T/ask.sh $T/oldans"
+		tob set-option -p -t old:ask @agent asker
+		tob new-window -d -t old -n op "env -u LC_ALL -u LC_COLLATE LANG=en_US.UTF-8 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX REVIVE_PANEL_REFRESH=1 $ob $ROOT/scripts/panel.sh"
+		for _ in $(seq 1 20); do tob capture-pane -p -t old:op | grep -c '▶ asker' >/dev/null && break; tob send-keys -t old:op Down; sleep 0.4; done
+		tob send-keys -t old:op Tab Right Left; sleep 0.7; tob send-keys -t old:op J
+		check "bash $ov: J after Right and Left moves the focus to the question" "wait_ok 'tob capture-pane -p -t old:op | grep -c \"▸ QUESTION · asker\" >/dev/null'"
+		tob kill-window -t old:op; tob kill-window -t old:ask
+	done
+	tob kill-server
+fi
 
 echo "$pass passed, $fail failed"
 ((fail == 0))

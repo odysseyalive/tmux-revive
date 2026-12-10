@@ -7,6 +7,13 @@
 # Sourced by panel.sh, which gives it the colours, row/sect/tab, draw and notice. Run on its
 # own, `help.sh --install workforce|codex|e2e` is what an install button starts in a new tmux window.
 
+# Pattern ranges by character code, not the locale's collation, when run on its own (panel.sh,
+# which sources this, says why).
+if ! shopt -s globasciiranges 2>/dev/null; then
+	[[ -n ${LC_ALL:-} ]] && { export LC_CTYPE=$LC_ALL LANG=${LANG:-$LC_ALL}; unset LC_ALL; }
+	LC_COLLATE=C
+	export -n LC_COLLATE
+fi
 HELP_FILE="$(dirname "${BASH_SOURCE[0]}")/help.txt"
 HELP=0 HELP_TOP=0 HELP_VIEW=1 HELP_W=-1 HROWS=() HSPLIT=0
 # The fewest rows of words worth scrolling above the pinned ads; with less room than that,
@@ -70,10 +77,10 @@ what() {
 # mark commands and take no room; a word longer than a line is cut across lines.
 help_wrap() {
 	local w=$2 cur="" cl=0 word t wl
-	local -a words
+	local -a words=()
 	WRAP=()
 	read -ra words <<<"$1"
-	for word in "${words[@]}"; do
+	for word in ${words[@]+"${words[@]}"}; do
 		t=${word//\`/} wl=${#t}
 		while ((wl > w)); do
 			((cl)) && WRAP+=("$cur")
@@ -167,18 +174,18 @@ hbox_close() {
 	printf -v blank '%*s' $((HBW - 3)) ''
 	blank="$HBC║$R$blank$HBC║$R$GRY░$R"
 	HBOX=0 HBLANK=0
-	if ((!HSIDE)); then HROWS+=("${HB[@]}" "$bot" "$sh"); return; fi
-	if ((!${#HPEND[@]})); then HPEND=("${HB[@]}") HPEND_END=("$blank" "$bot" "$sh"); return; fi
+	if ((!HSIDE)); then HROWS+=(${HB[@]+"${HB[@]}"} "$bot" "$sh"); return; fi
+	if ((!${#HPEND[@]})); then HPEND=(${HB[@]+"${HB[@]}"}) HPEND_END=("$blank" "$bot" "$sh"); return; fi
 	# Two boxes side by side end on the same row.
 	while ((${#HPEND[@]} < ${#HB[@]})); do HPEND+=("${HPEND_END[0]}"); done
 	while ((${#HB[@]} < ${#HPEND[@]})); do HB+=("$blank"); done
-	HPEND+=("${HPEND_END[@]:1}") HB+=("$bot" "$sh")
+	HPEND+=(${HPEND_END[@]+"${HPEND_END[@]:1}"}) HB+=("$bot" "$sh")
 	for i in "${!HB[@]}"; do HROWS+=("${HPEND[i]}  ${HB[i]}"); done
 	HPEND=()
 }
 hflush() {
 	((${#HPEND[@]})) || return 0
-	HROWS+=("${HPEND[@]}" "${HPEND_END[@]:1}")
+	HROWS+=(${HPEND[@]+"${HPEND[@]}"} ${HPEND_END[@]+"${HPEND_END[@]:1}"})
 	HPEND=()
 }
 
@@ -224,7 +231,8 @@ HB1=$'\e[38;5;226m' HB2=$'\e[38;5;227m' HLIT=$'\e[38;5;196m'
 hart() {
 	[[ $1 =~ ^[a-z]+$ ]] && declare -p "HART_$1" "HART_$1_ink" >/dev/null 2>&1 || return 0
 	((HBOX)) && return 0
-	local -n g=HART_$1 p=HART_$1_ink
+	local _hg="HART_$1[@]" _hp="HART_$1_ink[@]" # by name, not local -n: bash 4.2 has none
+	local -a g=(${!_hg+"${!_hg}"}) p=(${!_hp+"${!_hp}"})
 	local -A pal=([b]=$BLU [B]=$BBLU [c]=$CYN [C]=$BCYN [m]=$MAG [M]=$BMAG [y]=$YEL [Y]=$BYEL
 		[g]=$GRN [G]=$BGRN [r]=$BRED [k]=$GRY [L]=$HLIT [1]=$HB1 [2]=$HB2)
 	local i j c last s w=${#g[0]}
@@ -239,11 +247,11 @@ hart() {
 		rows+=("$s$R")
 	done
 	if ((HW - w - 4 >= 44)); then # the text keeps 44 columns beside it
-		HART=("${rows[@]}") HARTW=$w HART_AT=${#HROWS[@]}
+		HART=(${rows[@]+"${rows[@]}"}) HARTW=$w HART_AT=${#HROWS[@]}
 		# Under the title, past the blank row below it: the title and its rule stay clear.
 		((HHEAD_AT == HART_AT - 1)) && HART_AT=$((HART_AT + 1))
 	elif ((w < HW)); then
-		for s in "${rows[@]}"; do HROWS+=(" $s"); done
+		for s in ${rows[@]+"${rows[@]}"}; do HROWS+=(" $s"); done
 		HROWS+=("") HBLANK=1
 	fi
 }
@@ -254,7 +262,7 @@ hart() {
 hart_close() {
 	((HARTW)) || return 0
 	local i n=${#HART[@]} tw=$((HW - HARTW - 2)) blank=$HBLANK
-	((blank)) && unset 'HROWS[-1]'
+	((blank)) && unset 'HROWS[${#HROWS[@]} - 1]' # not [-1]: bash 4.2 can't unset that
 	while ((${#HROWS[@]} < HART_AT + n)); do HROWS+=(""); done
 	for ((i = 0; i < n; i++)); do
 		padv "${HROWS[HART_AT + i]}" "$tw"
@@ -269,7 +277,7 @@ hart_close() {
 # help_frame pins at the bottom; with no .box, HSPLIT is past the last row.
 help_build() {
 	local ln k t i c tw pad
-	local -a tags=() big sun
+	local -a tags=() big=() sun=()
 	HW=$1 HROWS=() HBOX=0 HBLANK=1 HPARA="" HBC=$BMAG HB=() HPEND=() HPEND_END=() HBN=0 HBQ=() HBQW=0
 	HART=() HARTW=0 HHEAD_AT=-1 HSPLIT=-1
 	HSIDE=$((HW >= 110)) HBW=$HW
@@ -280,9 +288,9 @@ help_build() {
 	if [[ -r $HELP_FILE ]]; then
 		while IFS= read -r ln; do clean ln; [[ $ln == .tag\ * ]] && tags+=("${ln#.tag }"); done <"$HELP_FILE"
 	fi
-	local keep=("${BIG_ROWS[@]}")
+	local keep=(${BIG_ROWS[@]+"${BIG_ROWS[@]}"})
 	big_banner HELP "$B$BWHT" "$B$BYEL" "$YEL" "$BRED" "$BMAG"
-	big=("${BIG_ROWS[@]}") BIG_ROWS=("${keep[@]}")
+	big=(${BIG_ROWS[@]+"${BIG_ROWS[@]}"}) BIG_ROWS=(${keep[@]+"${keep[@]}"})
 	sun=("$GRY ·    $BYEL▄▄▄▄▄▄▄$GRY    + $R" "$BYEL   ▄███████████▄   $R" "$YEL  ███████████████  $R"
 		"$BRED  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  $R" "$BMAG   ▀▀▀▀▀▀▀▀▀▀▀▀▀   $R" "$MAG━┿━━━┿━━━┿━━━┿━━━┿━$R")
 	vlen "${big[0]}"
@@ -439,7 +447,7 @@ help_frame() {
 	rep ═ $((W - 4 - VLEN))
 	line "$FRAME╚$REP$R$sig$FRAME══╝$R"
 	if ((ONCE)); then
-		printf '%s\n' "${OUT[@]}"
+		printf '%s\n' ${OUT[@]+"${OUT[@]}"}
 		notice_up && { notice_box; printf '%s\n' "$NB"; } # as draw's --once
 		return
 	fi
@@ -450,7 +458,7 @@ help_frame() {
 		buf+="$e[$((i + 1));1H${OUT[i]}$e[K"
 	done
 	((${#OUT[@]} < ${#PREV[@]})) && buf+="$e[$((${#OUT[@]} + 1));1H$e[J"
-	PREV=("${OUT[@]}")
+	PREV=(${OUT[@]+"${OUT[@]}"})
 	notice_up && { notice_box; buf+=$NB; } # a notice over the page, as over the panel
 	[[ -n $buf ]] && printf '%s' "$e[?2026h$buf$e[?2026l"
 }
@@ -512,7 +520,7 @@ help_confirm() {
 	w=$((cols - 8 < 76 ? cols - 8 : 76))
 	help_wrap "$2" $((w - 8))
 	L=("" "This runs $WNAME's installer:" "")
-	for i in "${WRAP[@]}"; do L+=("  $BYEL$i"); done
+	for i in ${WRAP[@]+"${WRAP[@]}"}; do L+=("  $BYEL$i"); done
 	L+=("" "in a new tmux window, so you can watch it there." "")
 	top=$(((rows - ${#L[@]} - 4) / 2)) left=$(((cols - w) / 2))
 	((top < 1)) && top=1

@@ -67,7 +67,7 @@ mod tests {
             .expect("sed runs")
             .stdout;
         let cut = String::from_utf8(cut).unwrap();
-        assert!(cut.contains("PREV=(\"${OUT[@]}\")") && cut.contains("?2026"), "the writer wasn't found in panel.sh:\n{}", cut);
+        assert!(cut.contains("PREV=(${OUT[@]+\"${OUT[@]}\"})") && cut.contains("?2026"), "the writer wasn't found in panel.sh:\n{}", cut);
         let s = format!(
             "e=$'\\e'\nOUT=() PREV=()\nmode=out\nfor a in \"${{@:2}}\"; do [[ $a == --prev ]] && {{ mode=prev; continue; }}; if [[ $mode == out ]]; then OUT+=(\"$a\"); else PREV+=(\"$a\"); fi; done\nNB=$1\nnotice_up() {{ [[ -n $NB ]]; }}\nnotice_box() {{ :; }}\nw() {{\n{}\n}}\nw\nprintf '\\n--\\n'\nprintf '%s\\n' \"${{PREV[@]}}\"\n",
             cut

@@ -19,6 +19,16 @@
 # REVIVE_PANEL_POPUP=1 (set by @revive-panel-key) closes the panel after O opens a pane, since a
 # popup would otherwise sit on top of the pane it opened.
 set -uo pipefail
+# Pattern ranges ([a-z], [@-~]) go by character code, as bash 5 has them, never by the locale's
+# collation: before 5 they followed it, and under en_US.UTF-8 [@-~] missed the C of a Right
+# key, so the key after it was read into the sequence and lost. 4.3 has globasciiranges; 4.2
+# needs LC_COLLATE=C, kept to this shell (LC_ALL, which would override it, becomes LC_CTYPE, so
+# widths and drawing stay as they are).
+if ! shopt -s globasciiranges 2>/dev/null; then
+	[[ -n ${LC_ALL:-} ]] && { export LC_CTYPE=$LC_ALL LANG=${LANG:-$LC_ALL}; unset LC_ALL; }
+	LC_COLLATE=C
+	export -n LC_COLLATE
+fi
 # shellcheck source=common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -65,15 +75,23 @@ fi
 C1="" ZW=""
 for i in {128..159}; do printf -v c '\\xc2\\x%x' "$i"; printf -v c "$c"; C1+=$c; done # UTF-8 bytes
 for c in 80{8b,8c,8d,8e,8f,aa,ab,ac,ad,ae} 81{a6,a7,a8,a9}; do printf -v c '\\xe2\\x%s\\x%s' "${c:0:2}" "${c:2}"; printf -v c "$c"; ZW+=$c; done
+# Arrays and variables passed by name go by ${!name}, printf -v and eval (the name only, never
+# a value, in eval's text), not local -n: bash 4.2 has no namerefs. Every "${a[@]}" that can be
+# empty is ${a[@]+"${a[@]}"}, and "${a[*]}" is ${a[*]-}: bash before 4.4 calls an empty array
+# unset under set -u (CentOS 7 has 4.2). test/panel.sh checks both.
 clean() { # clean VAR...
-	local -n _v
-	for _v; do _v=${_v//[[:cntrl:]]/} _v=${_v//[$C1]/} _v=${_v//[$ZW]/}; done
+	local _cl_n _cl_s
+	for _cl_n; do
+		_cl_s=${!_cl_n-} _cl_s=${_cl_s//[[:cntrl:]]/} _cl_s=${_cl_s//[$C1]/} _cl_s=${_cl_s//[$ZW]/}
+		printf -v "$_cl_n" %s "$_cl_s"
+	done
 }
 blank_tail() { # blank_tail ARRAY: more than 3 blank rows at its end cut to 1
-	local -n bt=$1
-	local k=${#bt[@]}
-	while ((k)) && [[ -z ${bt[k - 1]//[[:space:]]/} ]]; do ((k--)); done
-	((${#bt[@]} - k > 3)) && bt=("${bt[@]:0:k+1}")
+	local _bt_n _bt_k _bt_l
+	eval "_bt_n=\${#$1[@]}"
+	_bt_k=$_bt_n
+	while ((_bt_k)) && eval "_bt_l=\${$1[_bt_k - 1]}" && [[ -z ${_bt_l//[[:space:]]/} ]]; do ((_bt_k--)); done
+	((_bt_n - _bt_k > 3)) && eval "$1=(\"\${$1[@]:0:_bt_k+1}\")"
 	return 0
 }
 # Keys for a question, as they travel: tmux key names from a short list, or literal text as
@@ -137,7 +155,7 @@ pane_here() { grep -qxF -- "$1" <<<"$(tm list-panes -a -F '#{pane_id}' 2>/dev/nu
 # peek_lines %ID N -> PL: the pane's bottom N rows exactly, blank ones included (a $( ) would
 # drop those), cleaned; many blank rows under its last text cut to one (see peek_rows).
 peek_lines() {
-	local -a L
+	local -a L=()
 	local i start l
 	PL=()
 	mapfile -t L < <(tm capture-pane -p -t "$1" 2>/dev/null)
@@ -157,7 +175,7 @@ peek_settled() {
 	for ((i = 0; i < 10; i++)); do
 		sleep 0.03
 		peek_lines "$1" "$2"
-		printf -v now '%s\n' "${PL[@]}"
+		printf -v now '%s\n' ${PL[@]+"${PL[@]}"}
 		[[ $now == "$last" ]] && break
 		last=$now
 	done
@@ -178,12 +196,12 @@ serve_reply() { # serve_reply %ID N WORD [now|settled]
 	[[ ${4:-} == settled ]] && peek_settled "$1" "$2"
 	for i in "${!PL[@]}"; do PL[i]=${PL[i]:0:1000}; done
 	printf '%s %d\n' "$3" "${#PL[@]}"
-	((${#PL[@]})) && printf '%s\n' "${PL[@]}"
+	((${#PL[@]})) && printf '%s\n' ${PL[@]+"${PL[@]}"}
 	return 0
 }
 serve() {
 	local id=$1 n=$2 req k
-	local -a a
+	local -a a=()
 	if pane_here "$id"; then serve_reply "$id" "$n" screen now; else serve_reply "$id" "$n" gone; fi
 	while IFS= read -r -n 90001 -t 1800 req; do
 		((${#req} <= 90000)) || { serve_reply "$id" "$n" bad; break; }
@@ -194,9 +212,9 @@ serve() {
 			if pane_here "$id"; then serve_reply "$id" "$n" screen now; else serve_reply "$id" "$n" gone; fi ;;
 		keys)
 			((${#a[@]} >= 2 && ${#a[@]} <= 17)) || { serve_reply "$id" "$n" bad; continue; }
-			for k in "${a[@]:1}"; do key_ok "$k" || { serve_reply "$id" "$n" bad; continue 2; }; done
+			for k in ${a[@]+"${a[@]:1}"}; do key_ok "$k" || { serve_reply "$id" "$n" bad; continue 2; }; done
 			pane_here "$id" || { serve_reply "$id" "$n" gone; continue; }
-			if keys_send "$id" "${a[@]:1}"; then serve_reply "$id" "$n" sent settled; else serve_reply "$id" "$n" fail; fi ;;
+			if keys_send "$id" ${a[@]+"${a[@]:1}"}; then serve_reply "$id" "$n" sent settled; else serve_reply "$id" "$n" fail; fi ;;
 		paste)
 			((${#a[@]} == 2)) && paste_ok "${a[1]}" || { serve_reply "$id" "$n" bad; continue; }
 			pane_here "$id" || { serve_reply "$id" "$n" gone; continue; }
@@ -209,7 +227,7 @@ serve() {
 if ((PEEKMODE == 1)); then
 	pane_here "$PEEK_ID" || exit 1 # no such pane
 	peek_lines "$PEEK_ID" "$PEEK_N"
-	((${#PL[@]})) && printf '%s\n' "${PL[@]}"
+	((${#PL[@]})) && printf '%s\n' ${PL[@]+"${PL[@]}"}
 	exit 0
 fi
 if ((PEEKMODE == 2)); then
@@ -239,7 +257,7 @@ if ((KEYSMODE == 2)); then
 	keys_send "$1" "${@:3}" || exit 1
 	echo sent
 	peek_settled "$1" "$2"
-	((${#PL[@]})) && printf '%s\n' "${PL[@]}"
+	((${#PL[@]})) && printf '%s\n' ${PL[@]+"${PL[@]}"}
 	exit 0
 fi
 if ((PASTEMODE)); then
@@ -282,7 +300,7 @@ VER_RE='^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$'
 VERSION=$(head -n 1 "${REVIVE_VERSION_FILE:-$REVIVE_ROOT/VERSION}" 2>/dev/null | head -c 32)
 [[ $VERSION =~ $VER_RE ]] || VERSION=""
 ver_lt() { # ver_lt A B: is version A older than B?
-	local -a a b
+	local -a a=() b=()
 	local i
 	IFS=. read -ra a <<<"$1"
 	IFS=. read -ra b <<<"$2"
@@ -489,11 +507,11 @@ spark() { # spark WIDTH -> SPARK: CPU history as a ▁▂▃▅▇ graph, newest
 	local w=$1 i v max=10 lvl out="" bars=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
 	# All of it while it's no wider than the graph: ${A[@]: -w} gives nothing at all until the
 	# history holds w, so the graph sat flat for minutes after the panel opened.
-	local -a h=("${CPU_HIST[@]}")
-	((${#h[@]} > w)) && h=("${CPU_HIST[@]: -$w}")
-	for v in "${h[@]}"; do ((v > max)) && max=$v; done
+	local -a h=(${CPU_HIST[@]+"${CPU_HIST[@]}"})
+	((${#h[@]} > w)) && h=(${CPU_HIST[@]+"${CPU_HIST[@]: -$w}"})
+	for v in ${h[@]+"${h[@]}"}; do ((v > max)) && max=$v; done
 	for ((i = ${#h[@]}; i < w; i++)); do out+="$GRY▁"; done
-	for v in "${h[@]}"; do
+	for v in ${h[@]+"${h[@]}"}; do
 		lvl=$((v * 7 / max))
 		if ((lvl <= 1)); then out+="$BLU"; elif ((lvl <= 3)); then out+="$BBLU"; elif ((lvl <= 5)); then out+="$BCYN"; else out+="$BYEL"; fi
 		out+=${bars[lvl]}
@@ -834,7 +852,7 @@ human() { # KB -> HUMAN: 412M / 1.2G
 }
 
 # ------------------------------------------------------------------ gathering
-declare -A PCHILD PARGS PRSS PCPU PPAR PUID INPANE TICKS_PREV GIT GIT_T
+declare -A PCHILD=() PARGS=() PRSS=() PCPU=() PPAR=() PUID=() INPANE=() TICKS_PREV=() GIT=() GIT_T=()
 X_SSH=() X_WHERE=()
 T_PREV=""
 SHELLS=" sh bash zsh fish dash ksh tcsh csh nu "
@@ -857,7 +875,7 @@ shell_job() {
 	read -ra a <<<"${PARGS[$fg]}"
 	w=${a[0]##*/}
 	[[ $SHELLS == *" ${w#-} "* ]] || return 0
-	for w in "${a[@]:1}"; do
+	for w in ${a[@]+"${a[@]:1}"}; do
 		[[ $w == -c ]] && { SJOB=${a[0]##*/}; SJOB="${SJOB#-} -c"; return 0; }
 		[[ $w == -* ]] && continue
 		SJOB=${w##*/}
@@ -901,13 +919,13 @@ claude_record() { # claude_record PID -> RECORD: Claude Code's session record fo
 		CL_EREC_T[$1]=$SECONDS
 		while IFS= read -r -d '' e; do
 			case $e in
-			CLAUDE_CONFIG_DIR=/*) d=("${e#*=}" "${d[@]}") ;;
+			CLAUDE_CONFIG_DIR=/*) d=("${e#*=}" ${d[@]+"${d[@]}"}) ;;
 			HOME=/*) d+=("${e#*=}/.claude") ;;
 			esac
 		# 2> before <: the other way round, a file gone or unreadable (the process ended since)
 		# is reported to the screen before stderr is put away.
 		done 2>/dev/null <"/proc/$1/environ"
-		for f in "${d[@]}"; do
+		for f in ${d[@]+"${d[@]}"}; do
 			own_plain "$f/sessions/$1.json" "$(stat -c %u "/proc/$1" 2>/dev/null)" && { CL_EREC[$1]=$f/sessions/$1.json; break; }
 		done
 	fi
@@ -1033,7 +1051,7 @@ snapshot_cmd() { # snapshot_cmd PID: a command Claude Code started still runs un
 	# shellcheck disable=SC2206
 	q=(${PCHILD[$1]:-})
 	while ((${#q[@]})); do
-		p=${q[0]} q=("${q[@]:1}")
+		p=${q[0]} q=(${q[@]+"${q[@]:1}"})
 		[[ ${PARGS[$p]:-} == *" source "*/shell-snapshots/snapshot-* ]] && return 0
 		# shellcheck disable=SC2206
 		[[ -n ${PCHILD[$p]:-} ]] && q+=(${PCHILD[$p]})
@@ -1065,17 +1083,17 @@ bg_serving() {
 	# shellcheck disable=SC2206
 	q=(${PCHILD[$1]:-})
 	while ((${#q[@]})); do
-		p=${q[0]} q=("${q[@]:1}")
+		p=${q[0]} q=(${q[@]+"${q[@]:1}"})
 		if [[ ${PARGS[$p]:-} == *" source "*/shell-snapshots/snapshot-* ]]; then roots+=("$p"); continue; fi
 		# shellcheck disable=SC2206
 		[[ -n ${PCHILD[$p]:-} ]] && q+=(${PCHILD[$p]})
 	done
 	((${#roots[@]})) || return 1
 	listen_load
-	for r in "${roots[@]}"; do
+	for r in ${roots[@]+"${roots[@]}"}; do
 		t=("$r") n=0
 		while ((${#t[@]})); do
-			p=${t[0]} t=("${t[@]:1}")
+			p=${t[0]} t=(${t[@]+"${t[@]:1}"})
 			[[ -n ${LISTENS[$p]:-} ]] && { n=1; break; }
 			# shellcheck disable=SC2206
 			[[ -n ${PCHILD[$p]:-} ]] && t+=(${PCHILD[$p]})
@@ -1110,9 +1128,9 @@ claude_look() { # claude_look PID -> CST: its record's status (busy/idle/waiting
 	[[ $sid =~ ^[A-Za-z0-9-]+$ ]] || return 0
 	# Where its temp folder is: CLAUDE_CODE_TMPDIR, else the system's (TMPDIR, else /tmp).
 	for d in ${CLAUDE_CODE_TMPDIR:+"${CLAUDE_CODE_TMPDIR%/}"} ${TMPDIR:+"${TMPDIR%/}"} /tmp; do
-		[[ " ${roots[*]} " == *" $d "* ]] || roots+=("$d")
+		[[ " ${roots[*]-} " == *" $d "* ]] || roots+=("$d")
 	done
-	for d in "${roots[@]}"; do
+	for d in ${roots[@]+"${roots[@]}"}; do
 		# Serving, a server's output (a file, not an agent's link) grows with its requests.
 		for t in "$d"/claude-"$UID"/*/"$sid"/tasks/*.output; do [[ -e $t ]] && { ((!CSRV)) || [[ -L $t ]]; } && f+=("$t"); done
 	done
@@ -1120,7 +1138,7 @@ claude_look() { # claude_look PID -> CST: its record's status (busy/idle/waiting
 	# One stat for them all, through the links.
 	while read -r t; do
 		[[ $t =~ ^[0-9]+$ ]] && ((t > m)) && m=$t
-	done < <(stat -L -c %Y "${f[@]}" 2>/dev/null || stat -L -f %m "${f[@]}" 2>/dev/null)
+	done < <(stat -L -c %Y ${f[@]+"${f[@]}"} 2>/dev/null || stat -L -f %m ${f[@]+"${f[@]}"} 2>/dev/null)
 	now_s
 	((m && NOW - m <= BG_SECS)) && CBG=1 CSRV=0
 	return 0
@@ -1373,7 +1391,7 @@ claude_transcript() { # claude_transcript PID -> TRANSCRIPT, or nothing
 	[[ -d /proc/$pid ]] || return 0 # Linux: macOS keeps no such files to read
 	while IFS= read -r -d '' e; do
 		case $e in
-		CLAUDE_CONFIG_DIR=/*) dirs=("${e#*=}" "${dirs[@]}") ;;
+		CLAUDE_CONFIG_DIR=/*) dirs=("${e#*=}" ${dirs[@]+"${dirs[@]}"}) ;;
 		HOME=/*) dirs+=("${e#*=}/.claude") ;;
 		esac
 	done 2>/dev/null <"/proc/$pid/environ"
@@ -1382,7 +1400,7 @@ claude_transcript() { # claude_transcript PID -> TRANSCRIPT, or nothing
 		[[ $f =~ $UUID_RE ]] && { sid=${BASH_REMATCH[1]}; break; }
 	done < <(find "/proc/$pid/fd" -maxdepth 1 -lname '*/claude-*' -printf '%l\n' 2>/dev/null)
 	if [[ -n $sid ]]; then
-		for d in "${dirs[@]}"; do
+		for d in ${dirs[@]+"${dirs[@]}"}; do
 			for f in "$d"/projects/*/"$sid".jsonl; do
 				[[ -f $f ]] && { CL_TR[$pid]=$f TRANSCRIPT=$f; return 0; }
 			done
@@ -1400,7 +1418,7 @@ claude_transcript() { # claude_transcript PID -> TRANSCRIPT, or nothing
 	done
 	slug=${cwd//[^A-Za-z0-9]/-}
 	f=""
-	for d in "${dirs[@]}"; do
+	for d in ${dirs[@]+"${dirs[@]}"}; do
 		for p in "$d/projects/$slug"/*.jsonl; do
 			[[ -f $p && $p -nt /proc/$pid ]] || continue
 			[[ -z $f || $p -nt $f ]] && f=$p
@@ -1446,7 +1464,7 @@ codex_meta() { # codex_meta FILE...: CX_META[FILE]=its session's folder TAB its 
 	for f in "$@"; do [[ -n ${CX_META[$f]+set} ]] || l+=("$f"); done
 	((${#l[@]})) || return 0
 	# One line in and one out per file, a bad or empty first line too, so they stay paired.
-	mapfile -t m < <(for f in "${l[@]}"; do printf '%s\n' "$(head -n 1 -- "$f" 2>/dev/null)"; done |
+	mapfile -t m < <(for f in ${l[@]+"${l[@]}"}; do printf '%s\n' "$(head -n 1 -- "$f" 2>/dev/null)"; done |
 		jq -Rr '(fromjson? // {}) | (.payload // {}) | [(if .thread_source == "subagent" or (.source | type == "object" and has("subagent")) then "-" else .cwd // "" | tostring end),
 			((.timestamp // "") | tostring | sub("\\.[0-9]+"; "") | (fromdateiso8601? // ""))] | @tsv' 2>/dev/null)
 	# Kept only once read whole: a first line still being written is read again next time.
@@ -1491,8 +1509,8 @@ codex_rollout() { # codex_rollout PID -> ROLLOUT, or nothing
 	now_s
 	now=$NOW
 	mapfile -t files < <(find "$d/sessions" -type f -name 'rollout-*.jsonl' -mmin -$(((now - st) / 60 + 2)) 2>/dev/null)
-	((${#files[@]})) && codex_meta "${files[@]}"
-	for f in "${files[@]}"; do
+	((${#files[@]})) && codex_meta ${files[@]+"${files[@]}"}
+	for f in ${files[@]+"${files[@]}"}; do
 		IFS=$'\t' read -r c t <<<"${CX_META[$f]}"
 		[[ $c == "$cwd" && $t =~ ^[0-9]+$ ]] || continue
 		mt=$(stat -c %Y -- "$f" 2>/dev/null || stat -f %m -- "$f" 2>/dev/null)
@@ -1504,7 +1522,7 @@ codex_rollout() { # codex_rollout PID -> ROLLOUT, or nothing
 		if ((t >= st - 2)); then
 			# Started after it: its own, unless another here started later, still before it.
 			os=$st
-			for p in "${peers[@]}"; do
+			for p in ${peers[@]+"${peers[@]}"}; do
 				((pst[$p] > os && pst[$p] <= t + 2)) && os=${pst[$p]}
 			done
 			((os == st)) || continue
@@ -1624,7 +1642,7 @@ lim_reset() { # lim_reset AT TEXT -> LRESET: when the limit TEXT (written at AT)
 	LRESET=""
 	if [[ $2 =~ \|([0-9]{10})([^0-9]|$) ]]; then LRESET=${BASH_REMATCH[1]}; return 0; fi
 	shopt -s nocasematch
-	[[ $2 =~ $LIM_RE ]] && m=("${BASH_REMATCH[@]}")
+	[[ $2 =~ $LIM_RE ]] && m=(${BASH_REMATCH[@]+"${BASH_REMATCH[@]}"})
 	shopt -u nocasematch
 	((${#m[@]})) || return 0
 	h=$((10#${m[9]})) mi=$((10#${m[11]:-0}))
@@ -1791,21 +1809,22 @@ lim_left() {
 }
 
 screen_state() { # screen_state PANE -> LSTATE: asking / working / waiting, read off the bottom of the screen
-	local -a SL
+	local -a SL=()
 	mapfile -t SL < <(tm capture-pane -p -t "$1" 2>/dev/null)
 	lines_state SL
 }
 lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already read (a linked computer's peek)
-	local -n L=$1
+	local _ls_r="$1[@]"
+	local -a _LS_L=(${!_ls_r+"${!_ls_r}"})
 	local n=0 i tail="" prompt=0
-	for ((i = ${#L[@]} - 1; i >= 0 && n < 12; i--)); do
-		[[ ${L[i]} =~ ^[[:space:]]*$ ]] && continue
+	for ((i = ${#_LS_L[@]} - 1; i >= 0 && n < 12; i--)); do
+		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] && continue
 		((n++))
-		tail+="${L[i]}"$'\n'
+		tail+="${_LS_L[i]}"$'\n'
 		# The agent's own input prompt near the bottom: it is waiting for you, not asking.
 		# A menu's cursor isn't it: on a numbered choice, or set apart by a gap, as on a
 		# multi-select's "❯    Submit" (read as the prompt, Enter there left the question).
-		if ((n <= 6)) && [[ ${L[i]//$'\xc2\xa0'/ } =~ ^(❯|›|\>)\ ? ]] && ! [[ ${L[i]} =~ ^(❯|›|\>)[[:space:]]+[0-9]+\. || ${L[i]} =~ ^(❯|›|\>)[[:space:]]{2,}[^[:space:]] ]]; then prompt=1; fi
+		if ((n <= 6)) && [[ ${_LS_L[i]//$'\xc2\xa0'/ } =~ ^(❯|›|\>)\ ? ]] && ! [[ ${_LS_L[i]} =~ ^(❯|›|\>)[[:space:]]+[0-9]+\. || ${_LS_L[i]} =~ ^(❯|›|\>)[[:space:]]{2,}[^[:space:]] ]]; then prompt=1; fi
 	done
 	shopt -s nocasematch
 	if ((!prompt)) && [[ $tail =~ $Q_RE ]]; then LSTATE=asking
@@ -1909,7 +1928,7 @@ P_GROUPS=0
 # ssh_dest ARGS -> SSHD: the host an `ssh ...` command line connects to, as agent-say link takes
 # it (no user@, no port), or nothing. Options that take a value are skipped with their value.
 ssh_dest() {
-	local -a a
+	local -a a=()
 	local i d
 	SSHD=""
 	[[ $1 == *ssh* ]] || return 0 # most command lines: no need to split them
@@ -1936,17 +1955,17 @@ linked() { [[ -f $ASTATE/links/$1/on ]]; }
 declare -A JQ_ST=() JQ_SID=() JQ_SU=() JQ_SA=()
 agents_look() {
 	local i j n=0 kind apid st mark f s sid su
-	local -a cmd=() out=() recs=() ast=() SL
+	local -a cmd=() out=() recs=() ast=() SL=()
 	JQ_ST=() JQ_SID=() JQ_SU=() JQ_SA=()
 	((${#A_AT[@]})) || return 0
 	mark="@@revive-$RANDOM$RANDOM$RANDOM@@"
-	for i in "${A_AT[@]}"; do cmd+=(capture-pane -p -t "${P_ID[i]}" \; display-message -p "$mark" \;); done
-	mapfile -t out < <(tm "${cmd[@]:0:${#cmd[@]}-1}" 2>/dev/null)
+	for i in ${A_AT[@]+"${A_AT[@]}"}; do cmd+=(capture-pane -p -t "${P_ID[i]}" \; display-message -p "$mark" \;); done
+	mapfile -t out < <(tm ${cmd[@]+"${cmd[@]:0:${#cmd[@]}-1}"} 2>/dev/null)
 	j=0
 	for i in "${!out[@]}"; do
 		((j < ${#A_AT[@]})) || break
 		[[ ${out[i]} == "$mark" ]] || continue
-		SL=("${out[@]:n:i-n}")
+		SL=(${out[@]+"${out[@]:n:i-n}"})
 		lines_state SL
 		ast[j]=$LSTATE n=$((i + 1)) j=$((j + 1))
 	done
@@ -1960,7 +1979,7 @@ agents_look() {
 	if ((${#recs[@]})); then
 		while IFS=$'\t' read -r f s sid su sa; do
 			[[ -n $f && -z ${JQ_ST[$f]+set} ]] && JQ_ST[$f]=$s JQ_SID[$f]=$sid JQ_SU[$f]=$su JQ_SA[$f]=$sa
-		done < <(jq -r '[input_filename, .status // "", .sessionId // "", (.statusUpdatedAt // "" | tostring), (.startedAt // "" | tostring)] | @tsv' "${recs[@]}" 2>/dev/null)
+		done < <(jq -r '[input_filename, .status // "", .sessionId // "", (.statusUpdatedAt // "" | tostring), (.startedAt // "" | tostring)] | @tsv' ${recs[@]+"${recs[@]}"} 2>/dev/null)
 	fi
 	for j in "${!A_AT[@]}"; do
 		i=${A_AT[j]} kind=${A_KIND[j]} apid=${A_PID[j]} st=${ast[j]}
@@ -2012,7 +2031,8 @@ gather() {
 		[[ -n $pid ]] || continue
 		PCHILD[$ppid]+="$pid " PARGS[$pid]=$args PRSS[$pid]=$rss PCPU[$pid]=$pcpu PPAR[$pid]=$ppid PUID[$pid]=$uid PSTAT[$pid]=$stat
 	done <<<"$all"
-	now=${EPOCHREALTIME:-$SECONDS}
+	rt_now
+	now=${RT:-$SECONDS}
 	((++GATHER_N)) # a look of its own: what was read for the last one is read again
 	P_SRV=() P_LIM=() P_LWHY=()
 	P_ID=() P_LOC=() P_NAME=() P_APP=() P_STATE=() P_DIR=() P_GIT=() P_CPU=() P_MEM=() P_CTX=() P_AGENT=() P_SSH=() P_HOST=() P_RID=() P_WP=() P_USER=() P_INST=() P_ACCT=()
@@ -2027,7 +2047,7 @@ gather() {
 		# only stopped ones, the first of them.
 		tree=() q=("$ppid0") kind="" apid="" skind="" spid=""
 		while ((${#q[@]})); do
-			p=${q[0]} q=("${q[@]:1}")
+			p=${q[0]} q=(${q[@]+"${q[@]:1}"})
 			tree+=("$p") INPANE[$p]=1
 			if [[ -z $kind ]]; then
 				agent_kind "${PARGS[$p]:-}"
@@ -2042,10 +2062,10 @@ gather() {
 		done
 		[[ -z $kind && -n $skind ]] && kind=$skind apid=$spid
 		mem=0
-		for p in "${tree[@]}"; do mem=$((mem + ${PRSS[$p]:-0})); done
+		for p in ${tree[@]+"${tree[@]}"}; do mem=$((mem + ${PRSS[$p]:-0})); done
 		# CPU now, not the lifetime average ps reports: ticks used since the last frame.
 		if [[ -r /proc/$ppid0/stat ]]; then
-			tree_ticks "${tree[@]}"
+			tree_ticks ${tree[@]+"${tree[@]}"}
 			t=$TICKS
 			cpu=0
 			# Kept by pane and its process: a pane id tmux gives out again is another pane.
@@ -2063,7 +2083,7 @@ gather() {
 		else
 			# ps's own figure (macOS): a percent with decimals, summed and rounded at each step.
 			cpu=0
-			for p in "${tree[@]}"; do
+			for p in ${tree[@]+"${tree[@]}"}; do
 				[[ ${PCPU[$p]:-0} =~ ^([0-9]*)(\.([0-9]*))? ]]
 				dt=${BASH_REMATCH[3]}000
 				cpu=$((((cpu + 10#0${BASH_REMATCH[1]}) * 1000 + 10#${dt:0:3} + 500) / 1000))
@@ -2076,7 +2096,7 @@ gather() {
 			# Its state and context left are looked at once every pane is listed (agents_look):
 			# then one tmux reads all the agents' screens, and one jq Claude Code's records.
 			st=agent
-			A_AT+=("${#P_ID[@]}") A_KIND+=("$kind") A_PID+=("$apid") A_TREE+=("${tree[*]}")
+			A_AT+=("${#P_ID[@]}") A_KIND+=("$kind") A_PID+=("$apid") A_TREE+=("${tree[*]-}")
 			P_APP+=("$kind") P_AGENT+=(1)
 		elif [[ $SHELLS == *" ${cmd#-} "* ]] && { shell_job "$ppid0"; [[ -z $SJOB ]]; }; then
 			st=shell P_APP+=("${cmd#-}") P_AGENT+=(0)
@@ -2088,7 +2108,7 @@ gather() {
 		# An ssh connection in a pane without an agent: a host its agents could be linked to.
 		ssh=""
 		if [[ $st == program ]]; then
-			for p in "${tree[@]}"; do
+			for p in ${tree[@]+"${tree[@]}"}; do
 				ssh_dest "${PARGS[$p]:-}"
 				ssh=$SSHD
 				[[ -n $ssh ]] && break
@@ -2120,8 +2140,18 @@ gather() {
 
 # The CPU counts --rows keeps between asks: the time of its look, then a "%pane:pid ticks" line
 # for each pane. Used only when that time is from 1 to 60 s ago by this computer's clock.
+# rt_now -> RT: the time to the microsecond: EPOCHREALTIME's (bash 5), else date's (%6N), so a
+# server's bash 4 measures CPU as 5 does; none where date has no %N.
+rt_now() {
+	RT=${EPOCHREALTIME:-}
+	[[ -n $RT ]] && return 0
+	RT=$(date +%s.%6N 2>/dev/null)
+	[[ $RT =~ ^[0-9]+[.][0-9]{6}$ ]] || RT=""
+}
 rows_ticks_load() { # rows_ticks_load FILE -> T_PREV, TICKS_PREV
-	local now=${EPOCHREALTIME:-} t="" k v age
+	local now t="" k v age
+	rt_now
+	now=$RT
 	T_PREV="" TICKS_PREV=()
 	[[ -n $now && -f $1 ]] || return 0
 	{
@@ -2136,7 +2166,8 @@ rows_ticks_load() { # rows_ticks_load FILE -> T_PREV, TICKS_PREV
 }
 rows_ticks_save() { # rows_ticks_save FILE: through a temporary file, as two asks may overlap
 	local t k
-	[[ -n ${EPOCHREALTIME:-} ]] || return 0
+	rt_now
+	[[ -n $RT ]] || return 0
 	cache_dir
 	t=$(mktemp "$1.XXXXXX" 2>/dev/null) || return 0
 	{
@@ -2198,7 +2229,7 @@ remote_run() {
 	# connection or the password login's: either logged in another way, so _link wouldn't run.
 	if [[ $RHOW == key ]]; then
 		# shellcheck disable=SC2086
-		timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o ConnectTimeout=5 "${ka[@]}" "${RPINS[@]}" "$h" "_link $*" <"$in" 2>/dev/null
+		timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o ConnectTimeout=5 ${ka[@]+"${ka[@]}"} ${RPINS[@]+"${RPINS[@]}"} "$h" "_link $*" <"$in" 2>/dev/null
 		st=$?
 	else
 		# Any other link: the command line for it, as a shell there runs it.
@@ -2215,11 +2246,11 @@ remote_run() {
 		esac
 		if [[ $RHOW == ride ]]; then
 			# shellcheck disable=SC2086
-			timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} "${ka[@]}" "${RPINS[@]}" "$h" "$c" <"$in" 2>/dev/null
+			timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} ${ka[@]+"${ka[@]}"} ${RPINS[@]+"${RPINS[@]}"} "$h" "$c" <"$in" 2>/dev/null
 		else
 			# shellcheck disable=SC2086 # AGENT_SAY_SSH may carry its own arguments, as in agent-say
 			timeout "${RTIMEOUT:-8}" ${AGENT_SAY_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=5 -o ControlMaster=auto \
-				-o "ControlPath=$ASTATE/ssh-%C" -o ControlPersist=120 "${ka[@]}" "${RPINS[@]}" "$h" "$c" <"$in" 2>/dev/null
+				-o "ControlPath=$ASTATE/ssh-%C" -o ControlPersist=120 ${ka[@]+"${ka[@]}"} ${RPINS[@]+"${RPINS[@]}"} "$h" "$c" <"$in" 2>/dev/null
 		fi
 		st=$?
 	fi
@@ -2245,7 +2276,7 @@ remote_how() {
 	fi
 	if ((${ANSWERING:-0})) && [[ -n ${RHOWS[$h]:-} ]]; then
 		IFS=$'\x1f' read -ra RPINS <<<"${RHOWS[$h]}"
-		RHOW=${RPINS[0]} RPINS=("${RPINS[@]:1}")
+		RHOW=${RPINS[0]} RPINS=(${RPINS[@]+"${RPINS[@]:1}"})
 		return 0
 	fi
 	if [[ -f $l/linkkey ]]; then
@@ -2268,7 +2299,7 @@ remote_how() {
 	else
 		RHOW=plain RPINS=()
 	fi
-	((${ANSWERING:-0})) && printf -v "RHOWS[$h]" '%s\x1f' "$RHOW" "${RPINS[@]}"
+	((${ANSWERING:-0})) && printf -v "RHOWS[$h]" '%s\x1f' "$RHOW" ${RPINS[@]+"${RPINS[@]}"}
 	return 0
 }
 fetch_rows() { remote_run "$1" rows; }
@@ -2349,7 +2380,7 @@ remote_peek() { # remote_peek LINES -> L: the selected linked pane's screen, or 
 	if [[ $RPEEK_AT == new ]]; then
 		# Untrusted like the rows: control characters out, and only so many lines, so wide.
 		L=()
-		for l in "${RPEEK[@]}"; do
+		for l in ${RPEEK[@]+"${RPEEK[@]}"}; do
 			clean l
 			L+=("${l:0:500}")
 		done
@@ -2376,7 +2407,7 @@ peek_look() {
 }
 remote_panes() {
 	local d h f id loc name app st folder git cpu mem agent got v wp lg ft pid S=$'\x1f'
-	local -A rctx rbg rsrv ruser rinst rwait rreply racct rlim
+	local -A rctx=() rbg=() rsrv=() ruser=() rinst=() rwait=() rreply=() racct=() rlim=()
 	P_GROUPS=0
 	# Other computers' screens are kept no longer than they're shown: a minute at most. So are
 	# the temporary files of an ask cut off by the panel closing.
@@ -2567,7 +2598,7 @@ xssh_sort() { # X_SSH and X_WHERE, as pairs, in order of host and then where
 		s[j]=$k
 	done
 	X_SSH=() X_WHERE=()
-	for k in "${s[@]}"; do X_SSH+=("${k%%$'\x1f'*}") X_WHERE+=("${k#*$'\x1f'}"); done
+	for k in ${s[@]+"${s[@]}"}; do X_SSH+=("${k%%$'\x1f'*}") X_WHERE+=("${k#*$'\x1f'}"); done
 }
 
 # ------------------------------------------------------------------ sections
@@ -2749,7 +2780,7 @@ intros_look() { # -> INTROS: who waits for access (G), each introduction's sende
 	# row there, when just one of that computer's panes has that name (the computer's name for
 	# itself in it isn't the link's).
 	remote_intros
-	for ri in "${RINTROS[@]}"; do
+	for ri in ${RINTROS[@]+"${RINTROS[@]}"}; do
 		read -r h _ f _ <<<"$ri"
 		f=${f%@*} k=0
 		for i in "${!P_ID[@]}"; do [[ ${P_HOST[i]:-} == "$h" && ${P_NAME[i]:-} == "$f" ]] && k=$((k + 1)); done
@@ -2762,7 +2793,7 @@ draw_panes() {
 	# Who waits for access (G): each introduction's sender, as NAME@HOST.
 	local gw=" " st f
 	[[ -n $SNAP ]] || intros_look
-	for f in "${INTROS[@]}"; do gw+="$f "; done
+	for f in ${INTROS[@]+"${INTROS[@]}"}; do gw+="$f "; done
 	local -a lab=() nm=() ver=() stc=() need=()
 	local -A ses=() many=() cnt=() needc=()
 	# An unnamed pane's NAME is a dim ---: the # column already says where it is. Unless its
@@ -2864,7 +2895,7 @@ draw_panes() {
 	# The list's rows (NAV's order), and which need you, before the window's share is cut out.
 	local -a lr=() ln=()
 	local en c group sl
-	for en in "${NAV[@]}"; do
+	for en in ${NAV[@]+"${NAV[@]}"}; do
 		# One heading per computer, once panes from a linked one are listed: a linked one's says
 		# how many panes it has and how many of them need you, which shows when it's folded.
 		if [[ $en == h:* ]]; then
@@ -3022,9 +3053,9 @@ tip_line() { # -> TIPL: this moment's tip, centered in the panel's width and col
 SCREEN_ID="" SCREEN=() SCREEN_E=()
 pane_screen() {
 	if [[ -z $SNAP ]]; then mapfile -t "$1" < <(tm capture-pane ${3:+"$3"} -p -t "$2" 2>/dev/null); return 0; fi
-	local -n _o=$1 _s=SCREEN${3:+_E}
-	_o=()
-	[[ $SCREEN_ID == "$2" ]] && _o=("${_s[@]}")
+	local _ps_s=SCREEN${3:+_E}
+	eval "$1=()"
+	[[ $SCREEN_ID == "$2" ]] && eval "$1=(\${$_ps_s[@]+\"\${$_ps_s[@]}\"})"
 	return 0
 }
 draw_peek() { # draw_peek LINES: the bottom of the selected pane's screen, or the question it's asking
@@ -3104,7 +3135,7 @@ peek_wrap() {
 }
 peek_rows() {
 	local h=$1 c=$2 n start i w=$((IW - 2)) vw=$IW st a b
-	local -a PWL PWS PWH
+	local -a PWL=() PWS=() PWH=()
 	# Many blank rows under the last text go but one: an agent just resumed, or a screen just
 	# cleared, has its text at the top and the rest blank, and the bottom alone showed nothing.
 	# A row or two (under a question's footer) stay, so the bottoms still line up.
@@ -3140,7 +3171,7 @@ peek_rows() {
 # go to the pane until Ctrl-]); a chat with the agent is O, in the pane itself.
 draw_question() { # draw_question LINES
 	local id=${P_ID[SEL]:-} i keys ek name=${P_NAME[SEL]:-${P_LOC[SEL]:-}} ft=""
-	local -a fits
+	local -a fits=()
 	# Focused, or answering, its title says so; its band stays magenta, the asking colour.
 	((WF == 1)) && ft="▸ "
 	if ((ANSWERING)); then
@@ -3159,7 +3190,7 @@ draw_question() { # draw_question LINES
 		vlen "$TAB"; i=$VLEN
 		fits=("$B${BMAG}keys go to $name$R  $ek  $KC" "$ek  $KC" "$ek")
 		[[ -n $QSPIN ]] && fits=("$B$BMAG⟳ sending to $QSPIN…$R  $ek  $KC" "$B$BMAG⟳ sending to $QSPIN…$R  $ek" "$B$BMAG⟳$R  $ek" "$ek")
-		for keys in "${fits[@]}"; do
+		for keys in ${fits[@]+"${fits[@]}"}; do
 			vlen "$keys"; ((VLEN <= W - 8 - i)) && break
 		done
 	else
@@ -3168,7 +3199,7 @@ draw_question() { # draw_question LINES
 	fi
 	sectk "${ft}QUESTION · $name" "$keys" 5 "${WB[1]}" "${WK[1]}"
 	if ((ANSWERING)); then
-		L=("${QL[@]}") # answer() has just read it
+		L=(${QL[@]+"${QL[@]}"}) # answer() has just read it
 	elif [[ -n ${P_HOST[SEL]:-} ]]; then
 		remote_peek 60
 	elif [[ -n $id ]]; then
@@ -3190,7 +3221,7 @@ draw_question() { # draw_question LINES
 # characters of the plain line, which is the same text. Drawn on the QBAND (peek_rows).
 qhi() {
 	local i=0 s p c pos st en on # i=0: no lines at all (a pane gone while answered), and set -u holds
-	local -a E P
+	local -a E=() P=()
 	QHI=()
 	for i in "${!L[@]}"; do [[ ${L[i]} =~ ^[[:space:]]*←.*→[[:space:]]*$ ]] && break; done
 	[[ ${L[i]:-} =~ ^[[:space:]]*←.*→[[:space:]]*$ ]] || return 0
@@ -3341,10 +3372,10 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 		done
 		# The last four show under the waiting ones; older ones sit above them (OLDM), to scroll
 		# back to.
-		if ((${#MSG[@]} > 4)); then OLDM=("${MSG[@]:0:${#MSG[@]}-4}") MSG=("${MSG[@]: -4}"); fi
+		if ((${#MSG[@]} > 4)); then OLDM=(${MSG[@]+"${MSG[@]:0:${#MSG[@]}-4}"}) MSG=(${MSG[@]+"${MSG[@]: -4}"}); fi
 	fi
 	# One waiting whose held rows are older than the ones read: from its introduction instead.
-	for d in "${ASKS[@]}"; do
+	for d in ${ASKS[@]+"${ASKS[@]}"}; do
 		c=$(head -n 1 "$d/created" 2>/dev/null)
 		[[ -n $c && -n ${shown[$c]:-} ]] && continue
 		f=$(head -n 1 "$d/from") t=$(head -n 1 "$d/to") b=$(head -c 200 "$d/intro" 2>/dev/null)
@@ -3355,10 +3386,10 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 	# Waiting ones first, so other messages never push them off: a few, then a count.
 	if ((${#WAIT[@]} > 3)); then
 		more=$((${#WAIT[@]} - 2))
-		WAIT=("${WAIT[@]:0:2}" "$B$BYEL$BLINK⚑$R $B$BMAG$more more waiting for [G]rant access$R")
+		WAIT=(${WAIT[@]+"${WAIT[@]:0:2}"} "$B$BYEL$BLINK⚑$R $B$BMAG$more more waiting for [G]rant access$R")
 	fi
 	((${#WAIT[@]} + ${#MSG[@]})) || MSG+=("$GRY no messages yet · ask an agent to use agent-say$R")
-	MSG=("${OLDM[@]}" "${WAIT[@]}" "${MSG[@]}")
+	MSG=(${OLDM[@]+"${OLDM[@]}"} ${WAIT[@]+"${WAIT[@]}"} ${MSG[@]+"${MSG[@]}"})
 	MOLD=${#OLDM[@]}                     # how many older ones sit above
 	MWAIT=$((${#WAIT[@]} ? MOLD : -1)) # where the waiting ones start, if any
 	# Approved: allow lines within their day (agent-say culls the rest when G is pressed).
@@ -3500,7 +3531,7 @@ draw_top() {
 	# CPU across every pane, as a running graph.
 	for i in "${!P_CPU[@]}"; do [[ -z ${P_HOST[i]} ]] && total=$((total + P_CPU[i])); done
 	CPU_HIST+=("$total")
-	((${#CPU_HIST[@]} > 200)) && CPU_HIST=("${CPU_HIST[@]: -200}")
+	((${#CPU_HIST[@]} > 200)) && CPU_HIST=(${CPU_HIST[@]+"${CPU_HIST[@]: -200}"})
 	vlen "$counts"
 	spark $((IW - 8 - VLEN))
 	row "$GRY cpu $R$SPARK  $counts"
@@ -3542,10 +3573,10 @@ draw() {
 	if ((ANSWERING && ${#ATOP[@]})); then
 		# Answering: nothing above the question can change (no panes are gathered meanwhile),
 		# so those rows are kept from the first frame, and only the question and the bar drawn.
-		OUT=("${ATOP[@]}") BH=$ATOP_BH
+		OUT=(${ATOP[@]+"${ATOP[@]}"}) BH=$ATOP_BH
 	else
 		draw_top || return
-		((ANSWERING)) && ATOP=("${OUT[@]}") ATOP_BH=$BH
+		((ANSWERING)) && ATOP=(${OUT[@]+"${OUT[@]}"}) ATOP_BH=$BH
 	fi
 
 	# Nor are the messages looked at meanwhile. Moving the selection can't change them, so
@@ -3610,7 +3641,7 @@ draw() {
 	if ((avail >= 3)); then
 		sect "ART · ${TITLES[SCENE]}"
 		art "$IW" $((avail - 1))
-		for l in "${ART[@]}"; do row "$l" "$IW"; done
+		for l in ${ART[@]+"${ART[@]}"}; do row "$l" "$IW"; done
 		avail=0
 	fi
 	for ((; avail > 0; avail--)); do row ""; done
@@ -3627,7 +3658,7 @@ draw() {
 		# waiting on you. Rows waiting on you (access, or a message not delivered) out of view
 		# light that end's arrow.
 		local mn=${#MSG[@]} up=0 dn=0 lw=$LW rw=$RW
-		local -a msb ssb
+		local -a msb=() ssb=()
 		((MMAN)) || { MO=$((mn - bottom)); ((MWAIT >= 0 && MWAIT < MO)) && MO=$MWAIT; }
 		((MO > mn - bottom)) && MO=$((mn - bottom))
 		((MO < 0)) && MO=0
@@ -3639,9 +3670,9 @@ draw() {
 			((i >= MO + bottom)) && dn=1
 		done
 		sbar "$bottom" "$mn" "$MO" "$up" "$dn" "${WB[2]}"
-		msb=("${SB[@]}")
+		msb=(${SB[@]+"${SB[@]}"})
 		sbar "$bottom" "${#SIDE[@]}" "$SO" 0 0 "${WB[3]}"
-		ssb=("${SB[@]}")
+		ssb=(${SB[@]+"${SB[@]}"})
 		ROWL=${WB[2]} ROWR=${WB[3]}
 		((${#msb[@]})) && lw=$((LW - 1))
 		((${#ssb[@]})) && rw=$((RW - 1))
@@ -3685,7 +3716,7 @@ draw() {
 	fi
 	((${INTRO_ON:-0})) && cs+=("G:rant access")
 	cs+=("A:rt" "S:ave" "D:etach" "Q:uit" "?: help")
-	for c in "${cs[@]}"; do
+	for c in ${cs[@]+"${cs[@]}"}; do
 		if [[ $off == *" ${c%%:*} "* ]]; then
 			k+="$GRY[${c%%:*}]${c#*:}$R  "
 		else
@@ -3716,7 +3747,7 @@ draw() {
 	line "$FRAME╚$REP$R$sig$FRAME══╝$R"
 
 	if ((ONCE)); then
-		printf '%s\n' "${OUT[@]}"
+		printf '%s\n' ${OUT[@]+"${OUT[@]}"}
 		# A notice's box, as the live panel paints it over these rows, on a line of its own.
 		notice_up && { notice_box; printf '%s\n' "$NB"; }
 	else
@@ -3731,7 +3762,7 @@ draw() {
 			buf+="$e[$((i + 1));1H${OUT[i]}$e[K"
 		done
 		((${#OUT[@]} < ${#PREV[@]})) && buf+="$e[$((${#OUT[@]} + 1));1H$e[J"
-		PREV=("${OUT[@]}")
+		PREV=(${OUT[@]+"${OUT[@]}"})
 		# A notice over it all, painted again with every frame: the rows under it may have changed.
 		notice_up && { notice_box; buf+=$NB; }
 		[[ -n $buf ]] && printf '%s' "$e[?2026h$buf$e[H$e[?2026l"
@@ -3896,7 +3927,7 @@ box_out() {
 	if ((BOX_ON && !BOX_DONE && j >= 0)); then
 		r=${BOX_LOG[j]#*"$BOX_RS"}
 		if [[ ${r%%"$BOX_RS"*} == 0 ]]; then
-			BOX_PLAY=("${BOX_LOG[@]:0:j}") BOX_AT=$j BOX_SEL=${r#*"$BOX_RS"} BOX_BACK=1
+			BOX_PLAY=(${BOX_LOG[@]+"${BOX_LOG[@]:0:j}"}) BOX_AT=$j BOX_SEL=${r#*"$BOX_RS"} BOX_BACK=1
 		fi
 	fi
 	return "$1"
@@ -3957,10 +3988,11 @@ ask() { # ask PROMPT -> REPLY on the bottom line. Enter accepts; Esc, Ctrl-C or 
 # (CR LF and CR become one), and no control characters but LF and tab; no C1 controls, bidi
 # overrides or zero-width characters either (as clean).
 text_clean() {
-	local -n _t
-	for _t; do
-		_t=${_t//$'\r\n'/$'\n'} _t=${_t//$'\r'/$'\n'}
-		_t=${_t//[$'\x01'-$'\x08\x0b'-$'\x1f\x7f']/} _t=${_t//[$C1]/} _t=${_t//[$ZW]/}
+	local _tc_n _tc_s
+	for _tc_n; do
+		_tc_s=${!_tc_n-} _tc_s=${_tc_s//$'\r\n'/$'\n'} _tc_s=${_tc_s//$'\r'/$'\n'}
+		_tc_s=${_tc_s//[$'\x01'-$'\x08\x0b'-$'\x1f\x7f']/} _tc_s=${_tc_s//[$C1]/} _tc_s=${_tc_s//[$ZW]/}
+		printf -v "$_tc_n" %s "$_tc_s"
 	done
 }
 # edit_box TITLE HINT [TEXT] -> REPLY: a box over the panel to write in, as much as you like:
@@ -3975,7 +4007,7 @@ edit_box() {
 	box_answered edit "$1" "$2" && { REPLY=$BOX_ANS; return "$BOX_RC"; }
 	local title=$1 hint=$2 txt=${3:-} cur k rest seq p c n ok=0 otty dirty=1 vtop=0 more fd cpid
 	local w h th tw top left
-	local -a VS VN PS PE PC
+	local -a VS=() VN=() PS=() PE=() PC=()
 	[[ -n $BOX_RE ]] && txt=$BOX_RE
 	text_clean txt
 	txt=${txt:0:EB_MAX} cur=${#txt}
@@ -4058,10 +4090,10 @@ eb_ins() { # eb_ins TEXT: at the cursor, as much as EB_MAX leaves room for
 }
 eb_wrap() { # -> VS, VN: where each line on screen starts in txt, and its length, wrapped at tw
 	local l s=0 len cut q
-	local -a LN
+	local -a LN=()
 	VS=() VN=()
 	mapfile -t LN <<<"$txt"
-	for l in "${LN[@]}"; do
+	for l in ${LN[@]+"${LN[@]}"}; do
 		len=${#l}
 		# At the last space that fits (it stays at the line's end), or where it must.
 		while ((len > tw)); do
@@ -4273,7 +4305,7 @@ pick_box() {
 	[[ -n ${PSEL:-} && -n ${num[PSEL]:-} ]] && sel=$PSEL
 	rows=$(tput lines 2>/dev/null || echo 40) cols=$(tput cols 2>/dev/null || echo 80)
 	w=$((${#hint} + 6))
-	for i in "${items[@]}"; do ((${#i} + 10 > w)) && w=$((${#i} + 10)); done
+	for i in ${items[@]+"${items[@]}"}; do ((${#i} + 10 > w)) && w=$((${#i} + 10)); done
 	((${#title} + 12 > w)) && w=$((${#title} + 12))
 	((w > cols - 4)) && w=$((cols - 4))
 	h=$((${#items[@]} + 5))
@@ -4332,7 +4364,7 @@ pick_box() {
 			[[ -n ${PTICK:-} ]] && "$PTICK" && { k=TICK; break; }
 		done
 		case $k in
-		TICK) items=("${PITEMS[@]}") ;;
+		TICK) items=(${PITEMS[@]+"${PITEMS[@]}"}) ;;
 		CLOSE | q | Q) trap 'exit 0' INT; return 1 ;;
 		$'\e')
 			rest=""
@@ -4425,7 +4457,7 @@ chan_keep() { # chan_keep HOST %ID: the screen that came (CHL) in its peek file,
 	PEEK_FILES[$f]=1
 	if [[ $CHW == gone ]]; then rm -f "$f"; : >"$f.fail"; return 0; fi
 	[[ $CHW == bad ]] && return 0
-	if ((${#CHL[@]})); then printf '%s\n' "${CHL[@]}" >"$f"; else : >"$f"; fi
+	if ((${#CHL[@]})); then printf '%s\n' ${CHL[@]+"${CHL[@]}"} >"$f"; else : >"$f"; fi
 	rm -f "$f.fail"
 }
 chan_send() { # chan_send REQUEST...: one request on the connection
@@ -4504,8 +4536,8 @@ q_predict() {
 	[[ -n $QPSHOT ]] || QPBASE=$QSHOT
 	QL[c]="${QL[c]:0:col} ${QL[c]:col+1}"
 	QL[t]="${QL[t]:0:col}❯${QL[t]:col+1}"
-	QPL=("${QL[@]}")
-	printf -v QPSHOT '%s\n' "${QL[@]}"
+	QPL=(${QL[@]+"${QL[@]}"})
+	printf -v QPSHOT '%s\n' ${QL[@]+"${QL[@]}"}
 	return 0
 }
 paste_answer() { # paste_answer TEXT: into the selected pane's question, here or over the link
@@ -4536,7 +4568,7 @@ paste_answer() { # paste_answer TEXT: into the selected pane's question, here or
 }
 send_answer() { # send_answer TOKEN...: to the selected pane, here or over the link
 	local h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} out st k f t
-	local -a A
+	local -a A=()
 	if [[ -z $h ]]; then keys_send "${P_ID[SEL]}" "$@" && return; flash "the keys didn't reach that pane"; return 1; fi
 	[[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $id =~ ^%[0-9]+$ ]] || return 1
 	for k; do key_ok "$k" || return 1; done
@@ -4565,13 +4597,13 @@ send_answer() { # send_answer TOKEN...: to the selected pane, here or over the l
 		QSPIN=""
 		if ((st == 0 || st == 141)) && [[ ${A[0]:-} == sent ]]; then
 			PEEK_FILES[$f]=1
-			if ((${#A[@]} > 1)); then printf '%s\n' "${A[@]:1}" >"$t"; else : >"$t"; fi
+			if ((${#A[@]} > 1)); then printf '%s\n' ${A[@]+"${A[@]:1}"} >"$t"; else : >"$t"; fi
 			mv -f "$t" "$f"; rm -f "$f.fail"
 			QKP=1
 			return 0
 		fi
 		rm -f "$t"
-		out=${A[*]}
+		out=${A[*]-}
 	else
 		out=$(remote_run "$h" keys "$id" "$@")
 		st=$?
@@ -4590,7 +4622,7 @@ send_answer() { # send_answer TOKEN...: to the selected pane, here or over the l
 # is still the one from before the keys; the screen after them always wins.
 question_look() {
 	local i h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} busy=0
-	local -a L
+	local -a L=()
 	if [[ -n $h ]]; then
 		[[ -z $ACH ]] && chan_open "$h" "$id"
 		if [[ $ACH == on ]]; then
@@ -4610,19 +4642,19 @@ question_look() {
 		QKP=0
 		remote_peek 60
 		((QSPIN_ST == 1)) && QSPIN_ST=2 # the ask this look began is the one after the keys
-		QL=("${L[@]}")
-		printf -v QSHOT '%s\n' "${QL[@]}"
+		QL=(${L[@]+"${L[@]}"})
+		printf -v QSHOT '%s\n' ${QL[@]+"${QL[@]}"}
 		if [[ -n $QPSHOT ]]; then
-			if [[ -n $QSPIN && $QSHOT == "$QPBASE" ]]; then QL=("${QPL[@]}") QSHOT=$QPSHOT
+			if [[ -n $QSPIN && $QSHOT == "$QPBASE" ]]; then QL=(${QPL[@]+"${QPL[@]}"}) QSHOT=$QPSHOT
 			else QPSHOT="" QPBASE="" QPL=(); fi
 		fi
 		return
 	else
 		mapfile -t QRAW < <(tm capture-pane -p -t "${P_ID[SEL]}" 2>/dev/null)
-		QL=("${QRAW[@]}")
+		QL=(${QRAW[@]+"${QRAW[@]}"})
 		for i in "${!QL[@]}"; do clean "QL[$i]"; done # capture-pane passes C1 characters through
 	fi
-	printf -v QSHOT '%s\n' "${QL[@]}"
+	printf -v QSHOT '%s\n' ${QL[@]+"${QL[@]}"}
 }
 # question_free -> QFREE, QFREEN, QON, QEMPTY, QHAS: Claude Code's last choice is often a
 # free-text box ("5. Type something.", "3. [ ] Type something"), where any letter is typed, j
@@ -4671,7 +4703,7 @@ question_free() {
 # taken back. A linked computer's screen is asked for there and then.
 q_fresh() {
 	local i n=0 last="" h=${P_HOST[SEL]:-} id=${P_RID[SEL]:-} f
-	local -a AL
+	local -a AL=()
 	if [[ -n $h ]]; then
 		f="$RDIR/$h.peek-${id#%}"
 		[[ -z $ACH ]] && chan_open "$h" "$id"
@@ -4763,7 +4795,7 @@ free_answer() {
 answer() {
 	local h=${P_HOST[SEL]:-} id=${P_ID[SEL]:-} k rest seq txt st got gone=0 why=left pend="" INTR=0 f
 	local shot="" spun="" sent=0 skips=0 idle=0 poll=0 tl=0 w to
-	local -a TOKS AL
+	local -a TOKS=() AL=()
 	[[ ${P_STATE[SEL]:-} == asking ]] || return 0
 	[[ -n $h ]] && id=${P_RID[SEL]:-}
 	[[ $id =~ ^%[0-9]+$ ]] || return 0
@@ -4781,7 +4813,7 @@ answer() {
 			((skips++))
 		else
 			skips=0
-			tl=${EPOCHREALTIME//[.,]/} # in µs: when this look began
+			tl=${EPOCHREALTIME:-} tl=${tl//[.,]/} # in µs: when this look began (bash 5; before it, none)
 			question_look
 			# Its connection failed: the flash says so, and nothing more is sent (no retries).
 			[[ $ACH == dead ]] && { why=failed; break; }
@@ -4809,7 +4841,7 @@ answer() {
 			if ((poll)); then
 				# 40 ms from the start of the last look, not from its end: a slow look (a busy
 				# computer) doesn't stretch the time between them.
-				w=$((40000 - (${EPOCHREALTIME//[.,]/} - tl)))
+				w=${EPOCHREALTIME:-} w=${w//[.,]/} w=$((40000 - (${w:-0} - ${tl:-0}))) # no clock (bash 4): 40 ms from its end
 				((w < 1000)) && w=1000
 				printf -v to '0.%06d' "$w"
 				IFS= read -rsn1 -t "$to" k || { st=$? got=0; }
@@ -4889,7 +4921,7 @@ answer() {
 			lit_tokens "$txt" ;;
 		esac; fi
 		((${#TOKS[@]})) || continue
-		send_answer "${TOKS[@]}" || { why=failed; break; }
+		send_answer ${TOKS[@]+"${TOKS[@]}"} || { why=failed; break; }
 		[[ -n $h ]] && peek_drop "$h" "$id"
 		sent=1 poll=12
 	done
@@ -4989,7 +5021,7 @@ upd_job() { # upd_job N COMMAND...: in the background, its output to UPD_DIR/N.o
 }
 upd_running() {
 	local p
-	for p in "${UPD_PID[@]}"; do kill -0 "$p" 2>/dev/null && return 0; done
+	for p in ${UPD_PID[@]+"${UPD_PID[@]}"}; do kill -0 "$p" 2>/dev/null && return 0; done
 	return 1
 }
 # upd_last FILE -> LAST: its last line, as text: the installer's colour codes (and any other
@@ -5096,7 +5128,7 @@ upd_lines() {
 		PITEMS+=("$l")
 	done
 	UPD_BAR="$fin $tot"
-	[[ ${PITEMS[*]} != "$was" ]]
+	[[ ${PITEMS[*]-} != "$was" ]]
 }
 upd_tick() { upd_poll; upd_lines; }
 # U: a new round, or, while the last one still runs, that one shown again (never a second try
@@ -5106,7 +5138,7 @@ upd_show() {
 	((UPD_N)) && upd_running || upd_start
 	while :; do
 		upd_poll; upd_lines
-		PTICK=upd_tick PBAR=UPD_BAR PKEYS=i PSEL=$sel PHINT="↑↓ choose · I: command · Esc closes" pick "UPDATE" "${PITEMS[@]}" || break
+		PTICK=upd_tick PBAR=UPD_BAR PKEYS=i PSEL=$sel PHINT="↑↓ choose · I: command · Esc closes" pick "UPDATE" ${PITEMS[@]+"${PITEMS[@]}"} || break
 		sel=$PICKED
 		[[ $PKROWS == *" $sel "* ]] || break
 		[[ ${UPD_KIND[sel]} == note ]] && a=${UPD_ARG[sel]} || a=${UPD_TEXT[sel]}
@@ -5138,7 +5170,7 @@ note_box() {
 	else rows=$(tput lines 2>/dev/null || echo 40) cols=$(tput cols 2>/dev/null || echo 80); fi
 	NB=""
 	w=$((${#hint} + 6))
-	for l in "${ls[@]}"; do ((${#l} + 6 > w)) && w=$((${#l} + 6)); done
+	for l in ${ls[@]+"${ls[@]}"}; do ((${#l} + 6 > w)) && w=$((${#l} + 6)); done
 	((${#title} + 12 > w)) && w=$((${#title} + 12))
 	((w > cols - 4)) && w=$((cols - 4))
 	top=$(((rows - ${#ls[@]} - 5) / 2)) left=$(((cols - w) / 2))
@@ -5177,14 +5209,14 @@ notice_up() { ((${#NOTICES[@]} && !LBOX && !ANSWERING)); }
 # the terminal's size changes.
 notice_box() {
 	local key="${TCOLS:-80} ${TLINES:-40} ${NOTICES[0]}" ww
-	local -a WRAP
+	local -a WRAP=()
 	[[ $key == "${NB_KEY:-}" ]] && return
 	ww=$((${TCOLS:-80} - 10))
 	((ww > 70)) && ww=70
 	((ww < 20)) && ww=20
 	help_wrap "${NOTICES[0]//\`/"'"}" "$ww" # help_wrap gives a backtick no room; here it takes one
-	WRAP=("${WRAP[@]:0:${TLINES:-40} - 6}")
-	NB_ONLY=1 note_box "" "Esc closes" "${WRAP[@]}"
+	WRAP=(${WRAP[@]+"${WRAP[@]:0:${TLINES:-40} - 6}"})
+	NB_ONLY=1 note_box "" "Esc closes" ${WRAP[@]+"${WRAP[@]}"}
 	NB_KEY=$key
 }
 # notice_key KEY: a key while a notice shows. Only a lone Esc closes it (the next one, if any,
@@ -5194,7 +5226,7 @@ notice_key() {
 	local rest=""
 	[[ $1 == "$e" ]] || return 0
 	IFS= read -rsn1 -t 0.05 rest || true
-	if [[ -z $rest ]]; then NOTICES=("${NOTICES[@]:1}") PREV=() # the panel under it, whole again
+	if [[ -z $rest ]]; then NOTICES=(${NOTICES[@]+"${NOTICES[@]:1}"}) PREV=() # the panel under it, whole again
 	else IFS= read -rsn4 -t 0.02 _ || true; fi # the rest of the sequence
 }
 act() {
@@ -5304,13 +5336,13 @@ act() {
 		((${#all[@]} > 1)) && hosts+=("*") labels+=("Unlink all") # "*": no host is named that
 		hosts+=("") labels+=("other host… (type its name)")
 		[[ $kr != " " ]] && hint="↑↓ choose · Enter picks · U unlinks · Esc closes"
-		PKEYS=u PKROWS=$kr PHINT=$hint pick "ATTACH SERVERS" "${labels[@]}" || return
+		PKEYS=u PKROWS=$kr PHINT=$hint pick "ATTACH SERVERS" ${labels[@]+"${labels[@]}"} || return
 		h=${hosts[PICKED]}
 		[[ $PKEY == u ]] && { unlink_host "$h"; return; }
 		if [[ $h == "*" ]]; then
 			pick "UNLINK ALL ${#all[@]} COMPUTERS?" "${NOTE}Each computer is unlinked in turn." \
 				"${NOTE}Any that can't be reached are listed." "No, keep them" "Yes, unlink all ${#all[@]}" && ((PICKED == 3)) || return
-			unlink_all "${all[@]}"
+			unlink_all ${all[@]+"${all[@]}"}
 			return
 		fi
 		if [[ -z $h ]]; then
@@ -5333,13 +5365,13 @@ act() {
 		# A link not on the link key yet can move to it: linked again as it is, with no unlink,
 		# which puts the key's line there over the login it links with (agent-say's key_setup).
 		local again="" was="" usekey="" kl kline
-		local -a lopts
+		local -a lopts=()
 		if linked "$h" && [[ -f $ASTATE/links/$h/paused ]]; then
 			flash "trying $h again…"; draw
 		elif linked "$h"; then
 			lopts=("No, leave it as is" "Yes, link $h again" "Unlink $h")
 			[[ -f $ASTATE/links/$h/linkkey ]] || lopts+=("Use the link key for $h")
-			pick "LINK $h AGAIN?" "${NOTE}It unlinks, then links again with the key ssh uses now." "${lopts[@]}" &&
+			pick "LINK $h AGAIN?" "${NOTE}It unlinks, then links again with the key ssh uses now." ${lopts[@]+"${lopts[@]}"} &&
 				((PICKED > 1)) || return
 			((PICKED == 3)) && { unlink_host "$h"; return; }
 			if ((PICKED == 4)); then usekey=1; flash "moving $h to the link key…"; draw
@@ -5353,10 +5385,10 @@ act() {
 		# What link is told: the keys shown here (--fingerprint), so it is bound to exactly those,
 		# never to what it might scan a moment later; or, linking with no key found, that none is
 		# to be taken (--no-key). A relink gives none: it keeps the one recorded, and refuses another.
-		local -a keys largs=() yn notes
+		local -a keys=() largs=() yn=() notes=()
 		local k linked_msg="" note title first
 		read_host_keys "$h" ${again:+--fresh}
-		keys=("${KEYS[@]}")
+		keys=(${KEYS[@]+"${KEYS[@]}"})
 		PREV=()
 		if [[ $KEY_STATE == recorded ]]; then
 			linked_msg="relinked $h with the key you confirmed"
@@ -5373,17 +5405,17 @@ act() {
 			esac
 			# Linked before, and none of the keys you confirmed then is among these: say so, whatever
 			# vouches for them now (your known_hosts too may have changed).
-			if [[ -n $was ]] && ((${#keys[@]})) && ! grep -qxF -f <(printf '%s\n' "${keys[@]}") <<<"$was"; then
+			if [[ -n $was ]] && ((${#keys[@]})) && ! grep -qxF -f <(printf '%s\n' ${keys[@]+"${keys[@]}"}) <<<"$was"; then
 				title="WARNING: $h's HOST KEY CHANGED since you linked it" yn=("No, don't link $h" "Yes, link $h")
 			fi
 			if ((${#keys[@]})); then note+=": ${keys[0]}"; else note="no key found (not in known_hosts, no answer to ssh-keyscan)" first=""; fi
 			notes=("$NOTE$note")
 			[[ -n $first ]] && notes+=("${NOTE}First time we see this key, so check it matches your server.")
-			pick "$title" "${notes[@]}" "${yn[@]}" || { FLASH=""; return; }
+			pick "$title" ${notes[@]+"${notes[@]}"} ${yn[@]+"${yn[@]}"} || { FLASH=""; return; }
 			PICKED=$((PICKED - ${#notes[@]} + 1))
 			[[ ${yn[PICKED - 1]} == Yes* ]] || { FLASH=""; return; }
 			if [[ $KEY_STATE == trusted ]]; then
-				for k in "${keys[@]}"; do largs+=(--fingerprint "$k"); done
+				for k in ${keys[@]+"${keys[@]}"}; do largs+=(--fingerprint "$k"); done
 				linked_msg="linked to $h with the key from your known_hosts: ${keys[0]}"
 			elif ((${#keys[@]})); then
 				keys=("${keys[0]}")
@@ -5404,19 +5436,19 @@ act() {
 			LOUT=$(timeout 30 "$ASAY" link "$h" "$@" </dev/null 2>&1)
 			out=$(grep -E '^(linked to|agent-say:)' <<<"$LOUT" | grep -v '^agent-say: WARNING' | head -n 1)
 		}
-		link_out "${largs[@]}"
+		link_out ${largs[@]+"${largs[@]}"}
 		# Relinked, and turned away for its key: another key answers to it now. You see that one,
 		# warned, and the link is bound to it only if you pick it here (by its fingerprint).
 		if [[ $LOUT == *"check it, then link again and confirm the new key"* ]]; then
 			read_host_keys "$h" --new
-			keys=("${KEYS[@]}")
+			keys=(${KEYS[@]+"${KEYS[@]}"})
 			((${#keys[@]})) || { flash "$h's host key isn't the one you confirmed, and ssh-keyscan shows no other, so it's not linked"; return; }
 			pick "WARNING: $h's HOST KEY CHANGED since you linked it" "${NOTE}its key now: ${keys[0]}" "No, don't link $h" "Yes, link $h" &&
 				((PICKED == 2)) || { FLASH=""; return; }
 			keys=("${keys[0]}") KEY_STATE=changed linked_msg=""
 			largs=(--yes --fingerprint "${keys[0]}")
 			flash "linking $h…"; draw
-			link_out "${largs[@]}"
+			link_out ${largs[@]+"${largs[@]}"}
 		fi
 		# A host that wants a password: you log in once, in a popup, and the link is made over
 		# that login. The password can only go to a computer holding a key you just confirmed
@@ -5426,9 +5458,9 @@ act() {
 			((${#keys[@]})) || { flash "no host key of $h to confirm, so no password is sent to it; not linked"; return; }
 			[[ $KEY_STATE == recorded ]] && keys=()
 			flash "logging in to $h…"; draw
-			login_window "$h" "${keys[@]}" || { flash "not logged in to $h; not linked"; return; }
+			login_window "$h" ${keys[@]+"${keys[@]}"} || { flash "not logged in to $h; not linked"; return; }
 			flash "linking $h…"; draw
-			link_out "${largs[@]}"
+			link_out ${largs[@]+"${largs[@]}"}
 		fi
 		clean out
 		[[ -n $linked_msg && $out == "linked to "* ]] && out=$linked_msg
@@ -5442,7 +5474,7 @@ act() {
 		if [[ -n $kline ]]; then
 			local -a kn=("${NOTE}${kl#link key: }" "$NOTE")
 			while [[ -n $kline ]]; do kn+=("$NOTE${kline:0:70}"); kline=${kline:70}; done
-			pick "LINK KEY FOR $h" "${kn[@]}" "OK" || true
+			pick "LINK KEY FOR $h" ${kn[@]+"${kn[@]}"} "OK" || true
 		fi
 		# Linked, LINKS shows it; tried once and failed, LINKS shows why. Anything else (a link
 		# that never got made, what came of the link key) is said on the bar.
@@ -5469,7 +5501,7 @@ act() {
 		# Then those waiting on a linked computer whose link works, by its name.
 		local ri rh
 		remote_intros
-		for ri in "${RINTROS[@]}"; do
+		for ri in ${RINTROS[@]+"${RINTROS[@]}"}; do
 			read -r rh a f t <<<"$ri"
 			f=${f%@*} t=${t%@*}
 			((${#ids[@]})) || ids+=("") labels+=("${NOTE}WAITING")
@@ -5486,7 +5518,7 @@ act() {
 		local ng=$((${#ids[@]} - nw - 1)) # the approvals; two or more, a last line removes them all
 		((ng > 1)) && ids+=("all") labels+=("Remove all grants")
 		((${#ids[@]})) || return
-		pick "LINK AGENTS TOGETHER" "${labels[@]}" || return
+		pick "LINK AGENTS TOGETHER" ${labels[@]+"${labels[@]}"} || return
 		read -r g a b <<<"${ids[PICKED]}"
 		if [[ $g == all ]]; then
 			# No first, so a bare Enter takes nothing away. Each pair once: revoke takes it both ways.
@@ -5494,7 +5526,7 @@ act() {
 				"${NOTE}Pending ones stay pending." "No, keep them" "Yes, remove all $ng" && ((PICKED == 3)) || { PREV=(); return; }
 			local x bad=""
 			local -A gone=()
-			for x in "${ids[@]}"; do
+			for x in ${ids[@]+"${ids[@]}"}; do
 				read -r g a b <<<"$x"
 				[[ $g == g && -z ${gone["$a $b"]:-} && -z ${gone["$b $a"]:-} ]] || continue
 				gone["$a $b"]=1
@@ -5506,7 +5538,7 @@ act() {
 			# same code popup to approve; agent-say answers it there, over the link.
 			f="" t=""
 			remote_intros
-			for ri in "${RINTROS[@]}"; do [[ $ri == "$b $a "* ]] && read -r _ _ f t <<<"$ri"; done
+			for ri in ${RINTROS[@]+"${RINTROS[@]}"}; do [[ $ri == "$b $a "* ]] && read -r _ _ f t <<<"$ri"; done
 			[[ -n $f ]] || return
 			pick "${f:0:24} → ${t:0:24}" "${NOTE}on $b" "Approve" "Deny" || { PREV=(); return; }
 			if ((PICKED == 1)); then
@@ -5545,7 +5577,7 @@ act() {
 			if ((${#wl[@]} == 1)); then labels+=("${NOTE}why: ${wl[0]##*"$NOTE"}")
 			elif ((${#wl[@]} == 2)); then
 				((${wl[1]%%"$NOTE"*} < ${wl[0]%%"$NOTE"*})) && wl=("${wl[1]}" "${wl[0]}")
-				for wd in "${wl[@]}"; do wd=${wd#*"$NOTE"}; labels+=("${NOTE}why (${wd%%"$NOTE"*}): ${wd#*"$NOTE"}"); done
+				for wd in ${wl[@]+"${wl[@]}"}; do wd=${wd#*"$NOTE"}; labels+=("${NOTE}why (${wd%%"$NOTE"*}): ${wd#*"$NOTE"}"); done
 			fi
 			wc=${#labels[@]}
 			while [[ -n $txt ]] && ((${#labels[@]} < wc + 3)); do labels+=("$NOTE${txt:0:60}"); txt=${txt:60}; done
@@ -5558,7 +5590,7 @@ act() {
 				[[ "s:$cur@${f#*@}" == "$fs" ]] || labels+=("$NOTE${f%@*} has restarted since asking")
 			fi
 			local nt=${#labels[@]}
-			pick "${f:0:24} → ${t:0:24}" "${labels[@]}" "Approve" "Deny" || { PREV=(); return; } # PREV: all of it drawn again over the box
+			pick "${f:0:24} → ${t:0:24}" ${labels[@]+"${labels[@]}"} "Approve" "Deny" || { PREV=(); return; } # PREV: all of it drawn again over the box
 			if ((PICKED == nt)); then
 				code_popup "Allow $f to talk with $t?" allow approve "$a" || return
 				out=$CP_OUT
@@ -5602,7 +5634,7 @@ act() {
 	F)
 		local -A seen=()
 		local h all=1
-		for h in "${P_HOST[@]}"; do [[ -n $h ]] && seen[$h]=1; done
+		for h in ${P_HOST[@]+"${P_HOST[@]}"}; do [[ -n $h ]] && seen[$h]=1; done
 		((${#seen[@]})) || return
 		for h in "${!seen[@]}"; do [[ -n ${FOLD[$h]:-} ]] || all=0; done
 		for h in "${!seen[@]}"; do ((all)) || [[ -z ${FOLD[$h]:-} ]] && fold_toggle "$h"; done
@@ -5830,7 +5862,7 @@ SNAP_VARS=(
 	s:ANSWERING a:ATOP s:ATOP_BH a:QL s:QFREE s:QFREEN s:QON s:QEMPTY s:QHAS s:QSPIN
 )
 declare -A SNAP_T=()
-for v in "${SNAP_VARS[@]}"; do SNAP_T[${v#?:}]=${v%%:*}; done
+for v in ${SNAP_VARS[@]+"${SNAP_VARS[@]}"}; do SNAP_T[${v#?:}]=${v%%:*}; done
 snap_look() { # what draw would read from outside, read now (see above)
 	local id=${P_ID[SEL]:-} h=${P_HOST[SEL]:-} rid=${P_RID[SEL]:-}
 	SCREEN_ID="" SCREEN=() SCREEN_E=() RPEEK_FOR="" RPEEK_AT="" RPEEK=()
@@ -5853,7 +5885,7 @@ snap_look() { # what draw would read from outside, read now (see above)
 }
 snap_save() { # snap_save FILE: SNAP_VARS as they are now
 	local v n
-	for v in "${SNAP_VARS[@]}"; do
+	for v in ${SNAP_VARS[@]+"${SNAP_VARS[@]}"}; do
 		n=${v#?:}
 		case $v in
 		s:SECONDS) printf '%s\0\0%s\0' "$n" "$SNAP_SECS" ;;
@@ -5863,9 +5895,12 @@ snap_save() { # snap_save FILE: SNAP_VARS as they are now
 	done >"$1"
 }
 snap_put() { # snap_put ARRAY: a record for each element
-	local -n _a=$1
-	local k
-	for k in "${!_a[@]}"; do printf '%s\0%s\0%s\0' "$1" "$k" "${_a[$k]}"; done
+	local _sp_k _sp_v _sp_ks
+	eval "_sp_ks=(\"\${!$1[@]}\")"
+	for _sp_k in ${_sp_ks[@]+"${_sp_ks[@]}"}; do
+		eval "_sp_v=\${$1[\$_sp_k]}"
+		printf '%s\0%s\0%s\0' "$1" "$_sp_k" "$_sp_v"
+	done
 }
 snap_read() { # snap_read FILE -> SNAP_N, SNAP_K, SNAP_V: its records, for snap_apply
 	local n k v
@@ -5880,7 +5915,7 @@ snap_read() { # snap_read FILE -> SNAP_N, SNAP_K, SNAP_V: its records, for snap_
 # SNAP_VARS, or whose INDEX can't be that variable's, is passed over.
 snap_apply() {
 	local i n k t
-	for n in "${SNAP_VARS[@]}"; do [[ $n == s:* ]] || snap_set "${n#?:}"; done
+	for n in ${SNAP_VARS[@]+"${SNAP_VARS[@]}"}; do [[ $n == s:* ]] || snap_set "${n#?:}"; done
 	NB_KEY="" # the notice box is made again, from what's loaded
 	for i in "${!SNAP_N[@]}"; do
 		n=${SNAP_N[i]} k=${SNAP_K[i]}
@@ -5895,8 +5930,7 @@ snap_apply() {
 	done
 }
 snap_set() { # snap_set ARRAY: empty it. snap_set NAME KEY VALUE: one element (KEY "": the variable)
-	local -n _t=$1
-	if (($# == 1)); then _t=(); elif [[ -z $2 ]]; then _t=$3; else _t[$2]=$3; fi
+	if (($# == 1)); then eval "$1=()"; elif [[ -z $2 ]]; then printf -v "$1" %s "$3"; else eval "$1[\$2]=\$3"; fi
 }
 
 # ------------------------------------------------------------------ main
@@ -5914,7 +5948,7 @@ if ((ASKMODE)); then
 	while IFS=$'\t' read -r id loc ppid0 name; do
 		q=("$ppid0") kind=""
 		while ((${#q[@]})) && [[ -z $kind ]]; do
-			p=${q[0]} q=("${q[@]:1}")
+			p=${q[0]} q=(${q[@]+"${q[@]:1}"})
 			agent_kind "${PARGS[$p]:-}"
 			kind=$AKIND
 			# shellcheck disable=SC2206
@@ -5941,7 +5975,7 @@ if ((RUNMODE)); then
 		if [[ $SHELLS != *" ${cmd#-} "* ]]; then
 			st=program q=("$ppid0") kind=""
 			while ((${#q[@]})) && [[ -z $kind ]]; do
-				p=${q[0]} q=("${q[@]:1}")
+				p=${q[0]} q=(${q[@]+"${q[@]:1}"})
 				agent_kind "${PARGS[$p]:-}"
 				kind=$AKIND
 				# shellcheck disable=SC2206
@@ -6009,11 +6043,11 @@ if ((ONCE)); then
 	if [[ $SNAP == load:* ]]; then
 		snap_read "${SNAP#load:}" || { echo "panel.sh: no snapshot to read at ${SNAP#load:}" >&2; exit 1; }
 		read -ra sizes <<<"${REVIVE_PANEL_SIZES:-}"
-		for s in "${sizes[@]}"; do
+		for s in ${sizes[@]+"${sizes[@]}"}; do
 			[[ $s =~ ^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$ ]] || { echo "panel.sh: REVIVE_PANEL_SIZES: $s isn't COLSxLINES" >&2; exit 2; }
 		done
 		((${#sizes[@]})) || sizes=("")
-		for s in "${sizes[@]}"; do
+		for s in ${sizes[@]+"${sizes[@]}"}; do
 			[[ -n $s ]] && { COLUMNS=${s%x*} LINES=${s#*x}; printf -- '--- %s\n' "$s"; }
 			snap_apply
 			TCOLS=${COLUMNS:-100} TLINES=${LINES:-40} # never tput: no look at the terminal either
