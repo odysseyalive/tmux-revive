@@ -36,6 +36,14 @@
 # Over ssh the remote machine needs agent-say in ~/.local/bin or on its PATH (or set AGENT_SAY_REMOTE_CMD).
 set -euo pipefail
 umask 077 # the mailbox holds whatever agents say to each other: yours only
+# Ranges in patterns and regexes ([a-z], [A-Za-z0-9._-] in the valid_* checks) go by character
+# code, as bash 5 has them, never by the locale's collation, which bash before 5 and an older
+# glibc follow (CentOS 7). Kept to this shell: LC_ALL, which would override it, becomes
+# LC_CTYPE, so multibyte text is handled as before.
+shopt -s globasciiranges 2>/dev/null || true
+[[ -n ${LC_ALL:-} ]] && { export LC_CTYPE=$LC_ALL LANG=${LANG:-$LC_ALL}; unset LC_ALL; }
+LC_COLLATE=C
+export -n LC_COLLATE
 
 die() { echo "agent-say: $*" >&2; exit 1; }
 # Set only inside agent-say, never from outside: LINK_TRY and KEY_TRY (see ssh_to), LINK_CALL
@@ -196,7 +204,7 @@ server_socket() { # server_socket PID UID
 	done
 	[[ $ino != " " ]] && mapfile -t -O "${#cands[@]}" cands < <(awk -v i="$ino" 'NR > 1 && NF >= 8 && index(i, " " $7 " ") {print $8}' /proc/net/unix 2>/dev/null)
 	cands+=("${TMUX_TMPDIR:-/tmp}/tmux-$2"/* /tmp/tmux-"$2"/*)
-	for s in "${cands[@]}"; do
+	for s in ${cands[@]+"${cands[@]}"}; do
 		[[ -S $s && "$(stat -L -c %u -- "$s" 2>/dev/null)" == "$2" ]] || continue
 		[[ "$(tmux -S "$s" list-sessions -F '#{pid}' 2>/dev/null | head -n 1)" == "$1" ]] && { echo "$s"; return 0; }
 	done
@@ -307,14 +315,14 @@ follow_tmux_owner() {
 	# This agent-say, if the owner may run it (one under /root isn't); else the owner's own.
 	self="$0"
 	[[ $self == /* ]] || self="$PWD/$self"
-	"${drop[@]}" test -r "$self" -a -x "$self" 2>/dev/null || self="$home/.local/bin/agent-say"
-	"${drop[@]}" test -r "$self" -a -x "$self" 2>/dev/null ||
+	${drop[@]+"${drop[@]}"} test -r "$self" -a -x "$self" 2>/dev/null || self="$home/.local/bin/agent-say"
+	${drop[@]+"${drop[@]}"} test -r "$self" -a -x "$self" 2>/dev/null ||
 		die "this pane is in $name's tmux, but $name has no agent-say to run. Install tmux-revive as $name"
 	env=(HOME="$home" USER="$name" LOGNAME="$name" AGENT_SAY_FOLLOWED="$TS_PID" AGENT_SAY_CALLER="$(id -un)")
 	[[ -d /run/user/$TS_UID && "$(stat -c %u -- "/run/user/$TS_UID" 2>/dev/null)" == "$TS_UID" ]] &&
 		env+=(XDG_RUNTIME_DIR="/run/user/$TS_UID")
-	exec "${drop[@]}" env -u AGENT_SAY_MAILBOX -u XDG_STATE_HOME -u XDG_RUNTIME_DIR -u TMUX \
-		-u AGENT_SAY_TEST_OWNER -u AGENT_SAY_TEST_ROOT -u SSH_ORIGINAL_COMMAND "${env[@]}" "$self" "$@"
+	exec ${drop[@]+"${drop[@]}"} env -u AGENT_SAY_MAILBOX -u XDG_STATE_HOME -u XDG_RUNTIME_DIR -u TMUX \
+		-u AGENT_SAY_TEST_OWNER -u AGENT_SAY_TEST_ROOT -u SSH_ORIGINAL_COMMAND ${env[@]+"${env[@]}"} "$self" "$@"
 }
 # Not when sourced (the panel's popup, run as you): only a command run is followed.
 CALLER=""
@@ -404,12 +412,18 @@ proc_ppid() {
 	proc_stat "$1" 1 && return 0
 	REPLY="$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')"
 }
+# proc_argv PID -> PROC_ARGV: its arguments, as /proc has them. Fails where they can't be read.
+# (Read by read -d '', not mapfile -d '', which bash before 4.4 doesn't have.)
+proc_argv() {
+	local x
+	PROC_ARGV=()
+	{ while IFS= read -r -d '' x || [[ -n $x ]]; do PROC_ARGV+=("$x"); done <"/proc/$1/cmdline"; } 2>/dev/null
+}
 # proc_args PID -> REPLY: its command line, as ps -ww -o args= shows it.
 proc_args() {
-	local -a a=()
 	REPLY=""
-	if [[ -r /proc/$1/cmdline ]] && mapfile -d '' a <"/proc/$1/cmdline" 2>/dev/null && ((${#a[@]})); then
-		REPLY="${a[*]}"
+	if [[ -r /proc/$1/cmdline ]] && proc_argv "$1" && ((${#PROC_ARGV[@]})); then
+		REPLY="${PROC_ARGV[*]-}"
 	else
 		REPLY="$(ps -ww -o args= -p "$1" 2>/dev/null)"
 	fi
@@ -441,24 +455,24 @@ agent_cmd() {
 # pane_agent_pid PANE_PID [KIND] prints "kind pid".
 pane_agent_pid() {
 	local root=$1 want=${2:-} pid ppid args kind AK t
-	local -a queue below c
+	local -a queue=() below=() c=()
 	# Where the kernel lists each process's children, only the pane's own processes are read,
 	# as they are now: no process started, nor the whole table gone through.
 	if [[ $root =~ ^[0-9]+$ && -r /proc/$root/task/$root/children ]]; then
 		queue=("$root")
 		while ((${#queue[@]})); do
-			pid=${queue[0]}; queue=("${queue[@]:1}")
+			pid=${queue[0]}; queue=(${queue[@]+"${queue[@]:1}"})
 			proc_args "$pid"; agent_cmd "$REPLY"; kind=$AK
 			if [[ -n $kind && ( -z $want || $kind == "$want" ) ]]; then echo "$kind $pid"; return; fi
 			below=()
 			for t in /proc/"$pid"/task/*/children; do
 				c=()
 				read -ra c <"$t" 2>/dev/null || true # no newline at its end: read says 1 on success too
-				below+=("${c[@]}")
+				below+=(${c[@]+"${c[@]}"})
 			done
 			# In pid order, as ps lists them.
-			((${#below[@]} > 1)) && mapfile -t below < <(printf '%s\n' "${below[@]}" | sort -n)
-			queue+=("${below[@]}")
+			((${#below[@]} > 1)) && mapfile -t below < <(printf '%s\n' ${below[@]+"${below[@]}"} | sort -n)
+			queue+=(${below[@]+"${below[@]}"})
 		done
 		return 0
 	fi
@@ -469,7 +483,7 @@ pane_agent_pid() {
 	done < <(ps -ww -eo pid=,ppid=,args=)
 	queue=("$root")
 	while ((${#queue[@]})); do
-		pid=${queue[0]}; queue=("${queue[@]:1}")
+		pid=${queue[0]}; queue=(${queue[@]+"${queue[@]:1}"})
 		agent_cmd "${argv[$pid]:-}"; kind=$AK
 		if [[ -n $kind && ( -z $want || $kind == "$want" ) ]]; then echo "$kind $pid"; return; fi
 		# shellcheck disable=SC2206
@@ -489,13 +503,13 @@ claude_record() {
 	[[ $1 =~ ^[0-9]+$ && -r /proc/$1/environ ]] || return 0
 	while IFS= read -r -d '' e; do
 		case $e in
-			CLAUDE_CONFIG_DIR=/*) cfg=("${e#*=}" "${cfg[@]}") ;;
+			CLAUDE_CONFIG_DIR=/*) cfg=("${e#*=}" ${cfg[@]+"${cfg[@]}"}) ;;
 			HOME=/*) cfg+=("${e#*=}/.claude") ;;
 		esac
 	done <"/proc/$1/environ" 2>/dev/null
 	# Its user says where (its environment), so only a file of its user's own, reached by no
 	# symbolic link: nothing of anyone else's is read for it.
-	for f in "${cfg[@]}"; do
+	for f in ${cfg[@]+"${cfg[@]}"}; do
 		f=$f/sessions/$1.json
 		[[ -f $f && "$(realpath -e -- "$f" 2>/dev/null)" == "$f" && "$(stat -c %u -- "$f" 2>/dev/null)" == "$(stat -c %u "/proc/$1" 2>/dev/null)" ]] &&
 			{ echo "$f"; return; }
@@ -733,13 +747,13 @@ ssh_to() { # ssh_to HOST REMOTE-COMMAND (stdin passes through)
 		fi
 		pin_opts "$1" || return 255
 		key_opts "$1"
-		$SSH "${KEY_OPTS[@]}" "${PIN_OPTS[@]}" "$1" "$2"
+		$SSH ${KEY_OPTS[@]+"${KEY_OPTS[@]}"} ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} "$1" "$2"
 		return
 	fi
 	# An ssh connection of your own already open to it (your config's ControlPath): ride that,
 	# with no new connection, once it shows the key confirmed (see riding).
 	if riding "$1"; then
-		$SSH "${MUX_OPTS[@]}" "$1" "$2"
+		$SSH ${MUX_OPTS[@]+"${MUX_OPTS[@]}"} "$1" "$2"
 		return
 	fi
 	# A link waiting for you (a login, or stopped on a failure) gets nothing over ssh from a send
@@ -750,7 +764,7 @@ ssh_to() { # ssh_to HOST REMOTE-COMMAND (stdin passes through)
 		return 1
 	fi
 	pin_opts "$1" || return 255
-	$SSH "${SSH_OPTS[@]}" "${PIN_OPTS[@]}" "$1" "$2"
+	$SSH ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} "$1" "$2"
 }
 # Your own ssh's open connection to HOST (a ControlMaster your config names): its pid, or fails.
 user_master() { $SSH -O check "$1" 2>&1 </dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | grep . || return 1; }
@@ -761,7 +775,7 @@ MUX_OPTS=(-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false -o StrictHo
 # master_keys HOST: the host's key lines ("x type key"), read from its key files through that
 # open connection: the computer you are logged into, with no new connection made.
 master_keys() {
-	timeout 15 $SSH "${MUX_OPTS[@]}" "$1" "cat $HOSTKEY_FILES" 2>/dev/null </dev/null |
+	timeout 15 $SSH ${MUX_OPTS[@]+"${MUX_OPTS[@]}"} "$1" "cat $HOSTKEY_FILES" 2>/dev/null </dev/null |
 		awk '$1 ~ /^(ssh-|ecdsa-|sk-)/ && NF >= 2 {print "x", $1, $2}' | sort -u || true
 }
 # riding HOST: may a link's ssh go through your own open connection to it? A connection through
@@ -810,7 +824,7 @@ pin_keys() {
 			fp="$(ssh-keygen -lf - <<<"$PIN_ALIAS $t $k" 2>/dev/null | awk '{print $2, $NF}')"
 			[[ -n $fp ]] && grep -qxF -- "$fp" <<<"$2" && { echo "$t $k"; got=1; }
 		done < <(if [[ $src == kh ]]; then
-			for f in "${KH_FILES[@]}"; do [[ -r $f ]] && ssh-keygen -F "$KH_KEY" -f "$f" 2>/dev/null; done | grep -v '^[#@]'
+			for f in ${KH_FILES[@]+"${KH_FILES[@]}"}; do [[ -r $f ]] && ssh-keygen -F "$KH_KEY" -f "$f" 2>/dev/null; done | grep -v '^[#@]'
 		else
 			# The types of the keys confirmed, so a host whose first type is another still matches.
 			SCAN_TYPES="$(grep -oE '\((ED25519|ECDSA|RSA)\)$' <<<"$2" | tr -d '()' | tr 'A-Z' 'a-z' | sort -u | paste -sd' ')" kh_scan_lines
@@ -908,7 +922,7 @@ ssh_login() { # ssh_login HOST FINGERPRINTS (one per line: the keys you confirme
 	# it is typed into the box (askpass) rather than at ssh's bare prompt.
 	local ask=()
 	askpass_ok && ask=(env SSH_ASKPASS="$(readlink -f -- "${BASH_SOURCE[0]}")" SSH_ASKPASS_REQUIRE=force AGENT_SAY_ASKPASS=1 AGENT_SAY_LOGIN_HOST="$1")
-	"${ask[@]}" $SSH -o BatchMode=no -o NumberOfPasswordPrompts=1 -o ConnectTimeout=10 -o ControlMaster=yes -o "$CONTROL" -o ControlPersist=yes \
+	${ask[@]+"${ask[@]}"} $SSH -o BatchMode=no -o NumberOfPasswordPrompts=1 -o ConnectTimeout=10 -o ControlMaster=yes -o "$CONTROL" -o ControlPersist=yes \
 		-o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
 		-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null \
 		-o HostKeyAlias=$PIN_ALIAS -o CheckHostIP=no -o UpdateHostKeys=no -N -f "$1" || rc=$?
@@ -1055,9 +1069,9 @@ key_unset() {
 	[[ -f "$d/linkkey" ]] || return 0
 	if [[ ! -f "$d/paused" ]] && { [[ "$(cat "$d/linkkey" 2>/dev/null)" == key ]] || master_up "$h"; }; then
 		if riding "$h"; then
-			out="$(timeout 15 $SSH "${MUX_OPTS[@]}" "$h" "$REMOTE_CMD _keyline remove $(printf %q "$LABEL")" 2>&1 </dev/null)" || rc=$?
+			out="$(timeout 15 $SSH ${MUX_OPTS[@]+"${MUX_OPTS[@]}"} "$h" "$REMOTE_CMD _keyline remove $(printf %q "$LABEL")" 2>&1 </dev/null)" || rc=$?
 		elif pin_opts "$h" 2>/dev/null; then
-			out="$(timeout 15 $SSH -o ConnectTimeout=5 "${SSH_OPTS[@]}" "${PIN_OPTS[@]}" "$h" "$REMOTE_CMD _keyline remove $(printf %q "$LABEL")" 2>&1 </dev/null)" || rc=$?
+			out="$(timeout 15 $SSH -o ConnectTimeout=5 ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} "$h" "$REMOTE_CMD _keyline remove $(printf %q "$LABEL")" 2>&1 </dev/null)" || rc=$?
 		else rc=1; fi
 		((rc == 0)) && [[ $out == *"removed: "* ]] && return 0
 	fi
@@ -1189,7 +1203,7 @@ kh_find() { # kh_find HOST -> KH_KEY (as known_hosts names it), KH_FILES, KH_NAM
 }
 kh_keys() { # fingerprints for KH_KEY in KH_FILES
 	local f
-	for f in "${KH_FILES[@]}"; do
+	for f in ${KH_FILES[@]+"${KH_FILES[@]}"}; do
 		[[ -r $f ]] && ssh-keygen -F "$KH_KEY" -f "$f" 2>/dev/null
 	done | grep -v '^@revoked' | ssh-keygen -lf - 2>/dev/null | awk '{print $2, $NF}' | sort -u || true
 }
@@ -1215,9 +1229,9 @@ kh_scan_lines() {
 	fi
 	((${#types[@]})) || for a in ${KH_ALGS//,/ } ssh-ed25519 ecdsa-sha2-nistp256 rsa-sha2-512; do
 		case $a in ssh-ed25519*) t=ed25519 ;; ecdsa-sha2-*) t=ecdsa ;; rsa-sha2-* | ssh-rsa*) t=rsa ;; *) continue ;; esac
-		[[ " ${types[*]} " == *" $t "* ]] || types+=("$t")
+		[[ " ${types[*]-} " == *" $t "* ]] || types+=("$t")
 	done
-	for t in "${types[@]}"; do
+	for t in ${types[@]+"${types[@]}"}; do
 		out="$(${AGENT_SAY_KEYSCAN:-ssh-keyscan} -T 5 -t "$t" -p "$KH_PORT" -- "$KH_NAME" 2>/dev/null </dev/null | grep -v '^[#@]' || true)"
 		[[ -n $out ]] && break
 	done
@@ -1228,7 +1242,7 @@ kh_scan() { kh_scan_lines | ssh-keygen -lf - 2>/dev/null | awk '{print $2, $NF}'
 # Keys you revoked: every @revoked line in the known_hosts files ssh reads for the host (after
 # kh_find), whatever host it names. kh_revoked gives their fingerprints. A revoked key is never
 # bound to, shown as a host's key, or taken as unchanged.
-kh_revoked_lines() { local f; for f in "${KH_FILES[@]}"; do [[ -r $f ]] && grep -h '^@revoked[[:space:]]' "$f" 2>/dev/null; done || true; }
+kh_revoked_lines() { local f; for f in ${KH_FILES[@]+"${KH_FILES[@]}"}; do [[ -r $f ]] && grep -h '^@revoked[[:space:]]' "$f" 2>/dev/null; done || true; }
 kh_revoked() {
 	local l
 	l="$(kh_revoked_lines)"
@@ -1511,7 +1525,9 @@ deliver_here() {
 		from=$1 own_delivery=1 DELIVER=1 AGENT_SAY_LOCAL_ONLY=1 MODE_WAIT=0 TYPING_WAIT=0
 		AGENT_SAY_TO_SESSION=${4:-} AGENT_SAY_NOTICE=${5:+1}
 		valid_sender "$from" && valid_target "$2" || die "not a pane here: $2"
-		printf '%s' "$3" | send_message "$2" -
+		# Not in a pipeline: bash before 4.4 runs no EXIT trap where a pipeline's last part
+		# returns, so the pane's lock (take_pane_lock) would outlive it, held for the poller.
+		send_message "$2" - < <(printf '%s' "$3")
 	)
 }
 
@@ -1641,7 +1657,7 @@ relay_send() { # relay_send FROM NAME@HOST TEXT [RECIPIENT-KEY (see stamp)]
 	fi
 	[[ "${1#*@}" == "$LABEL" ]] || how+=("via=$LABEL")
 	[[ -n $s ]] && how+=("session=$s")
-	printf '%s' "$3" | ssh_to "${2#*@}" "$(send_req "${2#*@}" "$1" "${2%@*}" "${how[@]}")" >/dev/null
+	printf '%s' "$3" | ssh_to "${2#*@}" "$(send_req "${2#*@}" "$1" "${2%@*}" ${how[@]+"${how[@]}"})" >/dev/null
 }
 
 # A plain notice from agent-say itself to a pane on a linked machine: no reply address.
@@ -1790,7 +1806,7 @@ grant_set() { # grant_set allow|deny|none SENDER-SESSION RECIPIENT-SESSION [SEND
 WHY_MAX=80
 reason_line() {
 	local LC_ALL=C s="$1" p
-	local -a w
+	local -a w=()
 	# Colour and other escape sequences go whole, not only their ESC.
 	[[ $s == *$'\e'* ]] && s="$(printf '%s' "$s" | LC_ALL=C sed -E $'s#\e\\[[0-?]*[ -/]*[@-~]##g; s#\e\\][^\a\e]*(\a|\e\\\\)?##g')"
 	s="${s#"${s%%[![:space:]]*}"}"
@@ -1798,7 +1814,7 @@ reason_line() {
 	p="${s%%[.!?] *}"
 	[[ $p == "$s" ]] || s="$p${s:${#p}:1}"
 	read -ra w <<<"$(printable "$s")"
-	s="${w[*]}"
+	s="${w[*]-}"
 	((${#s} > WHY_MAX)) && s="$(printable "${s:0:WHY_MAX-3}")…" # what a cut character left is dropped
 	printf '%s' "$s"
 }
@@ -2093,9 +2109,10 @@ poller_current() {
 	[[ $pid =~ ^[0-9]+$ ]] || return 0
 	f="$(readlink "/proc/$pid/fd/255" 2>/dev/null)" || return 0
 	[[ $f == */agent-say || $f == *"/agent-say (deleted)" ]] || return 0
-	mapfile -d '' -t args <"/proc/$pid/cmdline" 2>/dev/null || return 0
+	proc_argv "$pid" || return 0
+	args=(${PROC_ARGV[@]+"${PROC_ARGV[@]}"})
 	for a in "${!args[@]}"; do [[ ${args[a]} == _poll ]] && ((a > 0)) && p=${args[a - 1]} && break; done
-	[[ -n $p && ${args[*]: -1} == "$1" ]] || return 0
+	[[ -n $p && ${args[${#args[@]} - 1]} == "$1" ]] || return 0
 	[[ $p == /* ]] || p="/proc/$pid/cwd/$p"
 	[[ /proc/$pid/fd/255 -ef $p ]]
 }
@@ -2198,7 +2215,7 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 			hubs="$(for d in "$STATE"/peers/*/; do peer_alive "$(basename "$d")" && basename "$d"; done | paste -sd, -)"
 			die "no pane named '$to' here or on any linked computer (agent-say list shows what's reachable)${hubs:+; names on computers linked to $hubs come through it at its next check-in, so try again in a few seconds}"
 		fi
-		((${#homes[@]} > 1)) && die "'$to' is on more than one linked machine (${homes[*]}); say which, e.g. ${homes[0]}"
+		((${#homes[@]} > 1)) && die "'$to' is on more than one linked machine (${homes[*]-}); say which, e.g. ${homes[0]}"
 		to="${homes[0]}"
 	fi
 
@@ -2543,11 +2560,11 @@ if [[ ${1:-} == _link ]]; then
 		peek) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9]{1,2}$ ]] || die "usage: _link peek %<pane> <lines>"
 			exec "$revive" panel --peek "${w[2]}" "${w[3]}" ;;
 		keys) ((${#w[@]} >= 4 && ${#w[@]} <= 19)) && [[ ${w[2]} =~ ^%[0-9]+$ ]] || die "usage: _link keys %<pane> <key>..."
-			exec "$revive" panel --keys "${w[@]:2}" ;;
+			exec "$revive" panel --keys ${w[@]+"${w[@]:2}"} ;;
 		paste) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9a-f]+$ ]] || die "usage: _link paste %<pane> <hex>"
 			exec "$revive" panel --paste "${w[2]}" "${w[3]}" ;;
 		keys-peek) ((${#w[@]} >= 5 && ${#w[@]} <= 20)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9]{1,2}$ ]] || die "usage: _link keys-peek %<pane> <lines> <key>..."
-			exec "$revive" panel --keys-peek "${w[@]:2}" ;;
+			exec "$revive" panel --keys-peek ${w[@]+"${w[@]:2}"} ;;
 		# One connection for a whole answer: its requests come on stdin, a line each, and the panel
 		# there checks each one as it checks keys and paste (panel.sh serve).
 		serve) ((${#w[@]} == 4)) && [[ ${w[2]} =~ ^%[0-9]+$ && ${w[3]} =~ ^[0-9]{1,2}$ ]] || die "usage: _link serve %<pane> <lines>"
@@ -2929,9 +2946,9 @@ case "$cmd" in
 		# Bound to its confirmed key, as every connection to it is (or through your own open one).
 		# Not for a link stopped on a failure: that would be one more failed try on its server.
 		# On the link key, with that key, as all its calls go.
-		{ [[ ! -f "$d/paused" ]] && if link_keyed "$2"; then pin_opts "$2" 2>/dev/null && key_opts "$2" && echo B | timeout 15 $SSH -o ConnectTimeout=5 "${KEY_OPTS[@]}" "${PIN_OPTS[@]}" "$2" "$(sync_req "$2")" >/dev/null 2>&1
-		elif riding "$2"; then echo B | timeout 15 $SSH "${MUX_OPTS[@]}" "$2" "$REMOTE_CMD _sync $(printf %q "$LABEL")" >/dev/null 2>&1
-		else pin_opts "$2" 2>/dev/null && echo B | timeout 15 $SSH -o ConnectTimeout=5 "${SSH_OPTS[@]}" "${PIN_OPTS[@]}" "$2" "$REMOTE_CMD _sync $(printf %q "$LABEL")" >/dev/null 2>&1; fi; } ||
+		{ [[ ! -f "$d/paused" ]] && if link_keyed "$2"; then pin_opts "$2" 2>/dev/null && key_opts "$2" && echo B | timeout 15 $SSH -o ConnectTimeout=5 ${KEY_OPTS[@]+"${KEY_OPTS[@]}"} ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} "$2" "$(sync_req "$2")" >/dev/null 2>&1
+		elif riding "$2"; then echo B | timeout 15 $SSH ${MUX_OPTS[@]+"${MUX_OPTS[@]}"} "$2" "$REMOTE_CMD _sync $(printf %q "$LABEL")" >/dev/null 2>&1
+		else pin_opts "$2" 2>/dev/null && echo B | timeout 15 $SSH -o ConnectTimeout=5 ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} "$2" "$REMOTE_CMD _sync $(printf %q "$LABEL")" >/dev/null 2>&1; fi; } ||
 			{ echo "agent-say: couldn't tell $2; messages it's holding for here wait until you link again" >&2; told=no; }
 		# The link key's line comes off it, over the login that put it there (see key_unset). Not
 		# right after a call to it just failed: that would be a second try at once.
@@ -2976,14 +2993,14 @@ case "$cmd" in
 		# to it (it shows the key confirmed for the link)? Then it uses the options printed.
 		valid_host "${2:-}" && [[ -s "$STATE/links/$2/fingerprint" ]] || exit 1
 		riding "$2" || exit 1
-		printf '%s\n' "${MUX_OPTS[@]}" ;;
+		printf '%s\n' ${MUX_OPTS[@]+"${MUX_OPTS[@]}"} ;;
 	_key-opts)
 		# For the panel: a link on the link key goes only with that key, on the link's own
 		# connection, bound to the host key confirmed (see key_opts). The options, one a line.
 		valid_host "${2:-}" && link_keyed "$2" || exit 1
 		pin_opts "$2" 2>/dev/null || exit 1
 		key_opts "$2"
-		printf '%s\n' "${KEY_OPTS[@]}" ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} ;;
+		printf '%s\n' ${KEY_OPTS[@]+"${KEY_OPTS[@]}"} ${PIN_OPTS[@]+"${PIN_OPTS[@]}"} ;;
 	_keyline)
 		# The server half of key_setup and key_unset, run over the login you link with (your own
 		# key, or the password), never over the link key itself. It adds or removes LABEL's line in
@@ -3496,7 +3513,7 @@ case "$cmd" in
 				sleep 2
 			done
 			list=""
-			for u in "${urls[@]}"; do [[ $u =~ ^https://claude\.ai/artifact/[A-Za-z0-9]+$ ]] && list+="${list:+ }$u"; done
+			for u in ${urls[@]+"${urls[@]}"}; do [[ $u =~ ^https://claude\.ai/artifact/[A-Za-z0-9]+$ ]] && list+="${list:+ }$u"; done
 			[[ -n $list ]] && text+="${text:+ }The restart didn't bring back your comment replies on these Artifacts: $list. Please publish each one again to turn them back on, and if its file is gone, read the Artifact back first and publish to its link."
 		fi
 		[[ -n $text ]] && revive_tell "$2" "$text"
@@ -3563,7 +3580,7 @@ case "$cmd" in
 		answer() { # answer PID RC OUT-FILE ERR-FILE: beside its request, written as the user
 			[[ -e /proc/$1 ]] || return 0 # it stopped waiting
 			{ printf '%s %s %s\n' "$2" "$(stat -c %s "$3")" "$(stat -c %s "$4")"; cat "$3" "$4"; } |
-				"${drop[@]}" sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "$dir/$1.res"
+				${drop[@]+"${drop[@]}"} sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "$dir/$1.res"
 		}
 		# asker_fd PID FILE -> /proc/PID/fd/N, when FILE is PID's own request: the user's, a
 		# plain file with no other name, written just now; and PID, running as the user, is an
@@ -3575,7 +3592,8 @@ case "$cmd" in
 			[[ $fu == "$u" && $ft == "regular file" && $fh == 1 && $fs =~ ^[0-9]+$ && $fy =~ ^[0-9]+$ ]] &&
 				((fs <= 1048576 && $(date +%s) - fy <= 60)) || return 1
 			[[ "$(stat -c %u "/proc/$pid" 2>/dev/null)" == "$u" ]] || return 1
-			mapfile -d '' -t argv <"/proc/$pid/cmdline" 2>/dev/null || return 1
+			proc_argv "$pid" || return 1
+			argv=(${PROC_ARGV[@]+"${PROC_ARGV[@]}"})
 			[[ ${argv[0]##*/} == agent-say || ${argv[1]:-} == */agent-say || ${argv[1]:-} == agent-say ]] || return 1
 			d="$(realpath -e -- "$dir" 2>/dev/null)" || return 1
 			while read -r a b; do
@@ -3599,7 +3617,7 @@ case "$cmd" in
 				while IFS= read -r -d '' a; do [[ $a == CODEX_THREAD_ID=* ]] && aenv+=("$a"); done 2>/dev/null <"/proc/$pid/environ"
 				cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || cwd=/
 				(cd "$cwd" 2>/dev/null || cd /; exec env -u AGENT_SAY_PANE -u TMUX_PANE -u CODEX_THREAD_ID -u AGENT_SAY_TO_SESSION \
-					-u AGENT_SAY_VIA -u AGENT_SAY_LOCAL_ONLY -u AGENT_SAY_NOTICE -u AGENT_SAY_APPROVE_CODE -u SSH_ORIGINAL_COMMAND "${aenv[@]}" "$0" "${args[@]}") \
+					-u AGENT_SAY_VIA -u AGENT_SAY_LOCAL_ONLY -u AGENT_SAY_NOTICE -u AGENT_SAY_APPROVE_CODE -u SSH_ORIGINAL_COMMAND ${aenv[@]+"${aenv[@]}"} "$0" ${args[@]+"${args[@]}"}) \
 					<&"$rq" >"$o" 2>"$e" || rc=$?
 			else
 				echo "agent-say: this process isn't in a pane of root's tmux, so root's agent-say won't act for it" >"$e"
@@ -3617,7 +3635,7 @@ case "$cmd" in
 					[[ $p =~ ^[0-9]+$ ]] && fd="$(asker_fd "$p" "$f")" || fd=""
 					# Taken: gone from the folder, so it is answered once (and the asker knows).
 					# One that isn't its asker's own is dropped, unanswered.
-					"${drop[@]}" rm -f -- "$f" || continue
+					${drop[@]+"${drop[@]}"} rm -f -- "$f" || continue
 					[[ -n $fd ]] && { ask_one "$p" "$fd" & }
 				done
 			fi
@@ -3681,7 +3699,7 @@ case "$cmd" in
 						(index(h, "## [" own " -> ") == 1 || index(h, "## [" own "@") == 1 || index(h " ", " -> " own " ") > 0)
 				}
 			}
-			keep' "${files[@]}")"
+			keep' ${files[@]+"${files[@]}"})"
 		[[ -n "$out" ]] || die "no message $2 in the mailbox"
 		printf '%s\n' "$out" ;;
 	read)

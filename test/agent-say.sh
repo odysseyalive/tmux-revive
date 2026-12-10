@@ -14,6 +14,16 @@ if [[ -z ${AGENT_SAY_TEST_T:-} ]]; then
 	printf '#!/bin/sh\nexec %q -S %q -f /dev/null "$@"\n' "$real_tmux" "$T/sock" >"$T/bin/tmux"
 	chmod +x "$T/bin/tmux"
 	PATH="$T/bin:$PATH"
+	# TEST_OLD_BASH=/path/to/bash (an older one, say 4.2): every agent-say here and on the
+	# stand-in servers runs under it (its #! finds it first on PATH), for the part of this suite
+	# up to "an agent running as root": a send, introductions and their approval, links. The
+	# suite itself stays on this bash.
+	if [[ -n ${TEST_OLD_BASH:-} ]]; then
+		v=$("$TEST_OLD_BASH" -c 'echo "$BASH_VERSION"' </dev/null) || { echo "TEST_OLD_BASH=$TEST_OLD_BASH doesn't run"; exit 1; }
+		mkdir -p "$T/oldbash" && ln -s "$TEST_OLD_BASH" "$T/oldbash/bash"
+		PATH="$T/oldbash:$PATH"
+		echo "agent-say under bash $v (TEST_OLD_BASH)"
+	fi
 	hash -r
 	[[ $(command -v tmux) == "$T/bin/tmux" ]] || { echo "refusing: tmux would reach a real server"; exit 1; }
 	cleanup() { # the stand-in remote machines' tmux too, should a run stop before it ends them
@@ -27,8 +37,8 @@ if [[ -z ${AGENT_SAY_TEST_T:-} ]]; then
 	# outside any pane. Agents' sends are tested from panes running stand-in agents (runner).
 	# Its settings in a file, not on the pane's command line, which agent-say reads for agents.
 	: >"$T/harness.out"
-	printf 'export AGENT_SAY_TEST_T=%q AGENT_SAY_TEST_TMUX=%q PATH=%q\nbash %q >>%q 2>&1\necho $? >%q\n' \
-		"$T" "$real_tmux" "$PATH" "$ROOT/test/agent-say.sh" "$T/harness.out" "$T/harness.rc" >"$T/harness.sh"
+	printf 'export AGENT_SAY_TEST_T=%q AGENT_SAY_TEST_TMUX=%q PATH=%q TEST_OLD_BASH=%q\n%q %q >>%q 2>&1\necho $? >%q\n' \
+		"$T" "$real_tmux" "$PATH" "${TEST_OLD_BASH:-}" "$BASH" "$ROOT/test/agent-say.sh" "$T/harness.out" "$T/harness.rc" >"$T/harness.sh"
 	tmux new-session -d -s harness -x 200 -y 50 "bash $T/harness.sh"
 	tail -n +1 -F --pid="$(tmux display -p -t harness '#{pane_pid}')" "$T/harness.out" 2>/dev/null
 	exit "$(cat "$T/harness.rc" 2>/dev/null || echo 1)"
@@ -62,6 +72,60 @@ panes() {
 check "a check-in with no G (an older agent-say there), or one not a number, leaves no waiting file: read as 0" "bash -c 'source \"\$1\" && d=\$(mktemp -d) && printf \"N x\\nG 3\\n\" | link_waiting \$d && [[ \$(cat \$d/waiting) == 3 ]] && echo N x | link_waiting \$d && [[ ! -e \$d/waiting ]] && echo 2 >\$d/waiting && echo G -1 | link_waiting \$d && [[ ! -e \$d/waiting ]] && rmdir \$d' _ $ROOT/bin/agent-say"
 check "a check-in's GI lines are kept tab-separated in intros, a bad one dropped; none (an older agent-say there): no file" "bash -c 'source \"\$1\" && d=\$(mktemp -d) && i=0123456789abcdef0123456789abcdef && printf \"G 2\\nGI \$i a@h b@h 2 1700000000\\nGI \$i a@h b;x@h 1 1700000000\\nGI xyz a@h b@h 1 1700000000\\n\" | link_intros \$d && [[ \$(cat \$d/intros) == \$i\$(printf \"\\t\")a@h\$(printf \"\\t\")b@h\$(printf \"\\t\")2\$(printf \"\\t\")1700000000 ]] && echo G 0 | link_intros \$d && [[ ! -e \$d/intros ]] && rmdir \$d' _ $ROOT/bin/agent-say"
 check "an environment it can't read (pid 1's, a login's sshd-session) says nothing on stderr" "[[ -r /proc/1/environ ]] || [[ -z \$(bash -c 'source \"\$1\" && { ssh_from_elsewhere 1 || true; }' _ $ROOT/bin/agent-say 2>&1) ]]"
+# Servers with an older bash run agent-say too (CentOS 7 has 4.2). Nothing in it that bash
+# before 4.4 lacks or, under set -u, stops on: an empty array's "${a[@]}" or ${a[*]} is an
+# unbound variable there, ${a[@]+"${a[@]}"} and ${a[*]-} are not. old_bash_forms FILE...
+# prints each line with such a form; TEST_OLD_BASH (below) runs it under one.
+old_bash_forms() {
+	local f
+	for f; do
+		grep -n '' "$f" | sed -E -e '/^[0-9]+:[[:space:]]*#/d' \
+			-e 's/\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\+"\$\{\1\[@\][^}]*\}"\}//g' \
+			-e 's/\$\{[A-Za-z_][A-Za-z0-9_]*\[\*\]-\}//g' |
+			grep -E -e '\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]' \
+				-e '([:;&|(]|[[:space:]])(local|declare|typeset)[[:space:]]+-[A-Za-z]*n' \
+				-e '([:;&|(]|[[:space:]])(mapfile|readarray)[^;&|<]*[[:space:]]-[A-Za-z]*d' \
+				-e '\[\[[[:space:]]+-v[[:space:]]+[A-Za-z_][A-Za-z0-9_]*\[' \
+				-e '([:;&|(]|[[:space:]])wait[[:space:]]+-[A-Za-z]*[nfp]' \
+				-e '\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?@[QEPAaKkUuL]\}' \
+				-e '\<(EPOCHSECONDS|EPOCHREALTIME|SRANDOM|BASH_ARGV0)\>' \
+				-e '[A-Za-z_][A-Za-z0-9_]*\[-[0-9]+\]\+?=' \
+				-e '=["'"'"']?[A-Za-z_][A-Za-z0-9_]*\[[@*]\]' \
+				-e '([:;&|(]|[[:space:]])(local|declare|typeset)[[:space:]]+-[A-Za-z]*[aA]([[:space:]]+[A-Za-z_][A-Za-z0-9_]*=(\([^)]*\)|[^[:space:];]*))*[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:];]|$)' |
+			sed "s|^|$f:|"
+	done
+}
+cat >"$T/oldforms" <<'EOF'
+for x in "${a[@]}"; do :; done
+s="${a[*]}"
+b=("${a[@]:1}")
+local -n r=$1
+mapfile -d '' -t a <f
+[[ -v A[k] ]]
+wait -n
+echo "${s@Q}"
+t=$EPOCHSECONDS
+a[-1]=x
+r="a[@]"
+local -a q=() w
+EOF
+cat >"$T/okforms" <<'EOF'
+# a comment may say "${a[@]}"
+for x in ${a[@]+"${a[@]}"}; do :; done
+s="${a[*]-}" n=${#a[@]} k=("${!a[@]}") b=(${a[@]+"${a[@]:1}"})
+mapfile -t -O "${#a[@]}" a < <(cut -d' ' -f1 f)
+[[ -v x ]] && wait $p && echo "${a[-1]}"
+local -a q=() w=(1 2); declare -A m=()
+EOF
+check "the check for what bash before 4.4 can't run sees each such form, and nothing else" "[[ \$(old_bash_forms $T/oldforms | wc -l) == \$(wc -l <$T/oldforms) && -z \$(old_bash_forms $T/okforms) ]]"
+out=$(old_bash_forms "$ROOT/bin/agent-say" "$ROOT/scripts/claude-hook.sh")
+check "agent-say and claude-hook.sh use nothing bash 4.2 and 4.3 can't run under set -u${out:+:
+$out}" "[[ -z \$out ]]"
+# Names, hosts and ids are ASCII whatever the locale: a range like [A-Za-z] goes by character code,
+# not by en_US.UTF-8's collation (where é is in it, and before bash 5 B is in [a-z]).
+if locale -a 2>/dev/null | grep -qix 'en_US.utf-\{0,1\}8'; then
+	check "names and hosts are ASCII under a UTF-8 locale too (é, B in [a-z])" "LC_ALL=en_US.UTF-8 bash -c 'source \"\$1\" && ! valid_name é && ! valid_host é.example && ! valid_sender é@h && valid_name Ab-1 && [[ B != [a-z] ]]' _ $ROOT/bin/agent-say"
+fi
 # Stand-in agents: a copy of bash named after an agent (only a pane with an agent in it is
 # typed into), running `cat`, which shows whatever is typed into it the way a prompt would.
 mkdir -p "$T/abin"
@@ -566,6 +630,7 @@ check "a message from there for an agent here waits as an introduction" "wait_in
 allow_intro "$(intro_id 'ops@devbox wants to talk with me@laptop')" >/dev/null
 check "a reply from there arrives here once allowed, with no way in to this machine" "wait_seen $LC '(introduction, allowed by the user on laptop) pong from codex'"
 check "and says who sent it, as an address that works from here" "seen $LC '[agent-msg from=ops@devbox'"
+check "and the link's delivery leaves no lock on the pane" "for _ in \$(seq 20); do [[ -e $T/locks/agent-say-\$(id -u)-${LC#%}.lock ]] || break; sleep 0.1; false; done"
 there "$ROOT/bin/agent-say --from ops me 'plain name back'" >/dev/null
 check "the other side can use a plain name too" "wait_seen $LC 'plain name back'"
 check "list shows the linked machine's names" "say list | grep -q 'codex@devbox'"
@@ -669,7 +734,10 @@ seen2() { "$T/r2bin/tmux" capture-pane -p -J -t "$1" -S -200 | grep -qF -- "$2" 
 seen1() { "$T/rbin/tmux" capture-pane -p -J -t "$1" -S -200 | grep -qF -- "$2" || grep -qF -- "$2" "$T/rstate/agent-say/mailbox.md" 2>/dev/null; }
 wait_seen2() { for _ in $(seq 80); do seen2 "$1" "$2" && return 0; sleep 0.25; done; return 1; }
 wait_seen1() { for _ in $(seq 80); do seen1 "$1" "$2" && return 0; sleep 0.25; done; return 1; }
-wait_there() { for _ in $(seq 40); do "$T/bin/fakessh" "$1" "$2" 2>&1 | grep -qF -- "$3" && return 0; sleep 0.25; done; return 1; }
+# Its output read whole before it is looked through: grep -q leaving at the first match would cut
+# off what fakessh still writes (bash before 5 says when its cat is ended), and with pipefail
+# that ssh's SIGPIPE would count as no match.
+wait_there() { local o; for _ in $(seq 40); do o=$("$T/bin/fakessh" "$1" "$2" 2>&1); grep -qF -- "$3" <<<"$o" && return 0; sleep 0.25; done; return 1; }
 via=$T/rstate/agent-say/peers/laptop/via
 r2mail=$T/r2state/agent-say/mailbox.md
 mailcount() { local n; n=$(grep -c -- "$1" "$AGENT_SAY_MAILBOX"); echo "${n:-0}"; }
@@ -740,6 +808,16 @@ in1 $LR "$ROOT/bin/agent-say --from live-root dev-root 'a day later'" >/dev/null
 check "a permission given over a day ago has lapsed: the next message is an introduction again" "wait_intro 'live-root@devbox wants to talk with dev-root@dev.example.com' && ! seen2 $DR 'a day later'"
 allow_intro "$(intro_id 'live-root@devbox wants to talk with dev-root')" >/dev/null
 check "allowed again, it goes through" "wait_seen2 $DR 'a day later'"
+
+if [[ -n ${TEST_OLD_BASH:-} ]]; then # its part ends here
+	say unlink devbox >/dev/null 2>&1
+	say unlink dev.example.com >/dev/null 2>&1
+	"$T/rbin/tmux" kill-server 2>/dev/null
+	"$T/r2bin/tmux" kill-server 2>/dev/null
+	echo "under bash $(bash -c 'echo "$BASH_VERSION"' </dev/null): $pass passed, $fail failed"
+	((fail == 0))
+	exit
+fi
 
 echo "an agent running as root (sudo -i) in a pane of someone else's tmux"
 # The server's tmux belongs to the user the link logs in as (admin, standing in: devbox's
@@ -1216,7 +1294,10 @@ sleep 1
 check "each relayed message arrived exactly once" "[[ \$(grep -c '^«second»' $r2mail) -eq 1 && \$(grep -c '^«here are the logs»' $T/rstate/agent-say/mailbox.md) -eq 1 ]]"
 # A link's check and its running poller can call _sync on the server at the same moment.
 errs=$(for i in 1 2 3 4 5 6; do there "printf 'N me\nV dev.example.com tt-dev\n' | $ROOT/bin/agent-say _sync laptop >/dev/null" 2>&1 & done; wait)
-check "_sync calls at once don't collide on their files ($errs)" "[[ -z '$errs' ]] && [[ -z \$(find $T/rstate/agent-say/peers/laptop -maxdepth 1 -name '.*.*') ]]"
+# The link's own poller calls _sync every 0.3 s here, so its temp files can be there for a moment:
+# one left by a collision stays, one of a call under way is gone within a second.
+leftover() { [[ -n $(find "$T/rstate/agent-say/peers/laptop" -maxdepth 1 -name '.*.*') ]]; }
+check "_sync calls at once don't collide on their files ($errs)" "[[ -z '$errs' ]] && for _ in \$(seq 10); do leftover || break; sleep 0.1; false; done"
 check "and both outboxes are empty" "[[ -z \$(ls $outbox) && -z \$(ls $T/r2state/agent-say/peers/laptop/outbox) ]]"
 
 there2 "AGENT_SAY_PANE=$DR $ROOT/bin/agent-say name dev-root2" >/dev/null

@@ -74,7 +74,7 @@ no_reply() {
 	c=() w=${AGENT_SAY_NOREPLY_WAIT:-8}
 	[[ $w =~ ^[1-9][0-9]{0,2}$ ]] || w=8
 	command -v timeout >/dev/null && c=(timeout "$w")
-	out=$(AGENT_SAY_TYPING_WAIT=0 AGENT_SAY_MODE_WAIT=0 "${c[@]}" "$ROOT/bin/agent-say" --from "$you" "$from" "$text" 2>&1 </dev/null)
+	out=$(AGENT_SAY_TYPING_WAIT=0 AGENT_SAY_MODE_WAIT=0 ${c[@]+"${c[@]}"} "$ROOT/bin/agent-say" --from "$you" "$from" "$text" 2>&1 </dev/null)
 	f=$STATE/noreply.log
 	printf '%s %s -> %s: %s\n' "$(date -u +%FT%TZ)" "$you" "$from" "${out//$'\n'/ }" >>"$f"
 	(($(wc -l <"$f") > 400)) && { tail -n 200 "$f" >"$f.$$" && mv -f "$f.$$" "$f"; }
