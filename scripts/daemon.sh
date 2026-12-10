@@ -39,7 +39,7 @@ logind_watch() {
 			*PrepareForSleep*true*) event=sleep ;;
 			*) continue ;;
 			esac
-			"${SAVE[@]}" "$event" --quiet
+			${SAVE[@]+"${SAVE[@]}"} "$event" --quiet
 			break
 		done
 		pkill -P "$wpid" 2>/dev/null
@@ -150,13 +150,13 @@ while same_server; do
 	# Backstop for the close hooks: a server left with no sessions is one
 	# you closed down; record that and let it exit (see revive.tmux).
 	if [[ $(opt @revive-exit-empty on) == on && -z $(tm list-sessions -F x 2>/dev/null) ]] && same_server; then
-		"${SAVE[@]}" close --quiet
+		${SAVE[@]+"${SAVE[@]}"} close --quiet
 		continue
 	fi
 	interval=$(opt @revive-interval 60)
 	if ((interval > 0 && elapsed >= interval)); then
 		elapsed=0
-		same_server && "${SAVE[@]}" auto --quiet
+		same_server && ${SAVE[@]+"${SAVE[@]}"} auto --quiet
 	fi
 done
 log "daemon down for server $spid"

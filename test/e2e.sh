@@ -56,7 +56,7 @@ still_ours() {
 }
 cleanup() {
 	[[ $T == */revive-e2e.* ]] || return # never an empty $T: "/" would match everything
-	for k in sock sock2 sock3 sock4 sock5 sock6 sock7; do gone "$T/$k"; done
+	for k in sock sock2 sock3 sock4 sock5 sock6 sock7 sock8; do gone "$T/$k"; done
 	# A revive.tmux still running as its server is killed starts that server again with its
 	# next tmux call (list-keys), and a daemon.sh lives as long as its server: round again
 	# until nothing of this run is left.
@@ -1084,6 +1084,75 @@ lk run-shell "$ROOT/revive.tmux"
 check "a click binding of your own is kept" "lk list-keys -T root MouseUp1Pane | grep -q 'display-message mine'"
 gone "$T/sock7"
 gone "$T/sock6"
+
+# Old servers (CentOS 7) have bash 4.2: no mapfile -d, no namerefs, no [[ -v a[k] ]], and 4.2 and
+# 4.3 call an empty "${a[@]}" (a slice, ${a[*]}, a bare `local -a a` too) unbound under set -u,
+# which killed every exit trap there. The shipped bash may expand an array only in a form they run.
+old_bash_unsafe() {
+	local f
+	for f in scripts/common.sh scripts/save.sh scripts/restore.sh scripts/daemon.sh scripts/pane-init.sh bin/tmux-revive revive.tmux; do
+		# Comments out, and the safe forms: ${a[@]+"${a[@]...}"}, ${#a[@]}, ${!a[@]}, ${a[*]-...}.
+		sed -E -e 's/^[[:space:]]*#.*//' \
+			-e 's/\$\{([A-Za-z_][A-Za-z0-9_]*)\[[@*]\]\+"\$\{\1\[[@*]\][^}"]*\}"\}//g' \
+			-e 's/\$\{[#!][A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}//g' \
+			-e 's/\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]:?-[^}]*\}//g' "$ROOT/$f" |
+			grep -nE '\$\{!?[A-Za-z_][A-Za-z0-9_]*\[[@*]\]|\$\{![A-Za-z_][A-Za-z0-9_]*\}|(mapfile|readarray)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*d|(local|declare|typeset)[[:space:]]+-[A-Za-z]*n|-v[[:space:]]+[A-Za-z_][A-Za-z0-9_]*\[|(local|declare|typeset)[[:space:]]+-[A-Za-z]*a[[:space:]]+([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)*[A-Za-z_][A-Za-z0-9_]*([[:space:];]|$)' |
+			sed "s|^|$f:|"
+	done
+}
+unsafe=$(old_bash_unsafe)
+[[ -n $unsafe ]] && printf '    %s\n' "$unsafe"
+check "the shipped bash holds nothing bash 4.2 or 4.3 can't run" "[[ -z \$unsafe ]]"
+
+# TEST_OLD_BASH=/path/to/bash-4.2: a save and a restore run under it, tmux's way: revive.tmux loaded by
+# the config (its hooks, the daemon and the restore on start through @revive-bash), and save.sh,
+# pane-init.sh and the CLI by `bash` on the PATH. What any of them says on stderr is kept.
+if [[ -n ${TEST_OLD_BASH:-} ]]; then
+	OB=$T/oldbash
+	mkdir -p "$OB" && ln -s "$TEST_OLD_BASH" "$OB/bash" && ln -s "$REAL_TMUX" "$OB/tmux"
+	printf '#!/bin/sh\nexec %q "$@" 2>>%q\n' "$TEST_OLD_BASH" "$T/ob.err" >"$T/oldbash-logged" && chmod +x "$T/oldbash-logged"
+	: >"$T/ob.err"
+	obv=$("$OB/bash" -c 'echo "$BASH_VERSION"')
+	echo "save and restore under bash $obv"
+	cat >"$T/tmux8.conf" <<CONF
+set -g default-shell $REVIVE_SHELL
+set -g @revive-interval 0
+set -g @revive-shutdown-hook off
+set -g @revive-bash $T/oldbash-logged
+run-shell '$ROOT/revive.tmux'
+CONF
+	ob() { "$REAL_TMUX" -S "$T/sock8" -f "$T/tmux8.conf" "$@"; }
+	ob_wait() { for _ in $(seq 150); do eval "$1" && return 0; sleep 0.2; done; return 1; }
+	(
+		export PATH=$OB:${PATH//"$T/bin:"/} REVIVE_SOCKET=$T/sock8 REVIVE_DIR=$T/data8
+		unset TMUX_REVIVE_BIN
+		hash -r
+		ob new-session -d -s ob -x 120 -y 40 -c "$T/proj"
+		ob_wait '[[ -n $(ob show -gqv @revive-loaded) ]]'
+		ob split-window -h -t ob -c /tmp
+		ob new-window -t ob -n pager -c "$T/proj" "less /etc/hostname"
+		ob send-keys -t ob:0.1 'echo marker-under-old-bash' Enter
+		sleep 1
+		bash "$ROOT/scripts/save.sh" manual --quiet 2>>"$T/ob.err"
+		echo "save $?" >"$T/ob.rc"
+		gone "$T/sock8"
+		ob new-session -d -s 0 # what a bare `tmux` makes; revive.tmux restores into it
+		ob_wait '[[ $(ob list-sessions -F "#{session_name}" 2>/dev/null) == ob ]] && (($(ob list-windows -t =ob 2>/dev/null | wc -l) == 2))'
+		sleep 1
+		bash "$ROOT/bin/tmux-revive" status >"$T/ob.status" 2>>"$T/ob.err"
+		echo "status $?" >>"$T/ob.rc"
+		bash "$ROOT/bin/tmux-revive" list >/dev/null 2>>"$T/ob.err"
+		echo "list $?" >>"$T/ob.rc"
+	)
+	o8() { "$REAL_TMUX" -S "$T/sock8" -f /dev/null "$@"; }
+	check "bash $obv: revive.tmux loaded, with it as its bash" "[[ -n \$(o8 show -gqv @revive-loaded) && \$(o8 show -gqv @revive-bash) == '$T/oldbash-logged' ]]"
+	check "bash $obv: the save ran clean and kept the pager as a program" "grep -qx 'save 0' $T/ob.rc && jq -e '[.. | objects | select(.kind? == \"program\") | .cmd] | any(test(\"less\"))' $T/data8/last/state.json >/dev/null"
+	check "bash $obv: the restore brought back its session, windows and split, placeholder gone" "[[ \$(o8 list-sessions -F '#{session_name}') == ob && \$(o8 list-windows -t =ob | wc -l) -eq 2 && \$(o8 list-panes -t =ob:0 | wc -l) -eq 2 ]]"
+	check "bash $obv: the pager relaunched, the scrollback replayed" "o8 list-panes -a -F '#{pane_current_command}' | grep -q less && o8 capture-pane -p -t =ob:0.1 -S -50 | grep -q marker-under-old-bash"
+	check "bash $obv: tmux-revive status and list ran clean" "grep -qx 'status 0' $T/ob.rc && grep -qx 'list 0' $T/ob.rc"
+	check "bash $obv: no bash error from any of it" "! grep -E ': line [0-9]+: |invalid option|unbound variable' $T/ob.err"
+	gone "$T/sock8"
+fi
 
 echo "$pass passed, $fail failed"
 ((fail == 0))

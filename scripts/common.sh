@@ -1,6 +1,8 @@
 # shellcheck shell=bash
-# Shared helpers for tmux-revive. Sourced, never executed. Needs bash >= 4
-# (revive.tmux and bin/tmux-revive find one; macOS ships 3.2).
+# Shared helpers for tmux-revive. Sourced, never executed. Needs bash >= 4.2
+# (revive.tmux and bin/tmux-revive find one; macOS ships 3.2). It must run on 4.2 (CentOS 7):
+# no mapfile -d, no namerefs, and an array that may be empty is expanded ${a[@]+"${a[@]}"},
+# since 4.2 and 4.3 call an empty "${a[@]}" unbound under set -u. test/e2e.sh checks for these.
 
 REVIVE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Private tools the installer may drop here (a static jq, for instance).
@@ -59,7 +61,7 @@ CLEANUP=()
 on_exit() { CLEANUP+=("$1"); }
 _run_cleanup() {
 	local c
-	for c in "${CLEANUP[@]}"; do eval "$c"; done
+	for c in ${CLEANUP[@]+"${CLEANUP[@]}"}; do eval "$c"; done
 }
 trap _run_cleanup EXIT
 
@@ -99,9 +101,12 @@ drop_lock() {
 # read_argv PID -> global ARGV array. Exact on Linux; on macOS argument
 # boundaries come from `ps`, which is good enough for flag matching.
 read_argv() {
+	local a
 	ARGV=()
 	if [[ -r /proc/$1/cmdline ]]; then
-		mapfile -d '' -t ARGV <"/proc/$1/cmdline"
+		# Not mapfile -d '': bash 4.4 and on only (CentOS 7 has 4.2). A last argument a
+		# process rewrote without its NUL is kept, as mapfile kept it.
+		while IFS= read -r -d '' a || [[ -n $a ]]; do ARGV+=("$a"); done <"/proc/$1/cmdline"
 	else
 		# shellcheck disable=SC2207
 		ARGV=($(ps -ww -o args= -p "$1" 2>/dev/null))

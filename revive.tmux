@@ -19,10 +19,10 @@ get() {
 BASH4=""
 for b in "$(get @revive-bash '')" "$BASH" /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
 	[ -n "$b" ] && [ -x "$b" ] || continue
-	if [ "$("$b" -c 'echo ${BASH_VERSINFO[0]}')" -ge 4 ] 2>/dev/null; then BASH4=$b; break; fi
+	if [ "$("$b" -c 'echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))')" -ge 402 ] 2>/dev/null; then BASH4=$b; break; fi
 done
 if [ -z "$BASH4" ]; then
-	tmux display-message "tmux-revive: needs bash 4 or newer (macOS: brew install bash)"
+	tmux display-message "tmux-revive: needs bash 4.2 or newer (macOS: brew install bash)"
 	exit 0
 fi
 tmux set-option -g @revive-bash "$BASH4"

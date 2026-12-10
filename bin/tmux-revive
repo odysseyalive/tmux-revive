@@ -15,9 +15,9 @@
 #   tmux-revive update --main        follow main instead (not signed)
 #   tmux-revive version              the installed version, and where it came from
 #   tmux-revive uninstall [--purge]  remove (--purge also deletes snapshots)
-if ((BASH_VERSINFO[0] < 4)); then
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2))); then
 	for b in /opt/homebrew/bin/bash /usr/local/bin/bash; do [[ -x $b ]] && exec "$b" "$0" "$@"; done
-	echo "tmux-revive needs bash 4+ (macOS: brew install bash)" >&2
+	echo "tmux-revive needs bash 4.2+ (macOS: brew install bash)" >&2
 	exit 1
 fi
 set -uo pipefail
@@ -106,7 +106,7 @@ sessions() {
 	while IFS=$'\t' read -r sid p; do
 		q=("$p")
 		while ((${#q[@]})); do
-			p=${q[0]} q=("${q[@]:1}")
+			p=${q[0]} q=(${q[@]+"${q[@]:1}"})
 			k=$(agent_kind "${args[$p]:-}")
 			[[ -n $k && " ${found[$sid]:-} " != *" $k "* ]] && found[$sid]=${found[$sid]:+${found[$sid]} }$k
 			# shellcheck disable=SC2206
@@ -187,10 +187,10 @@ pick() {
 			names+=("${S_SHOW[$i]}")
 			[[ -n ${S_AGENTS[$i]} ]] && agents+=("${S_AGENTS[$i]// /, } in ${S_SHOW[$i]}")
 		done
-		list=$(printf '%s, ' "${names[@]}")
+		list=$(printf '%s, ' ${names[@]+"${names[@]}"})
 		drain
 		if ((${#agents[@]})); then
-			printf '\033[1;33mclose %s?\033[0m that ends %s. type yes to close: ' "${list%, }" "$(printf '%s; ' "${agents[@]}" | sed 's/; $//')"
+			printf '\033[1;33mclose %s?\033[0m that ends %s. type yes to close: ' "${list%, }" "$(printf '%s; ' ${agents[@]+"${agents[@]}"} | sed 's/; $//')"
 			printf '\033[?25h'
 			IFS= read -r ok || ok=""
 			printf '\033[?25l'
@@ -214,7 +214,7 @@ pick() {
 	# close: kill the sessions confirm chose, by id; tmux-revive's close hook saves
 	# without them, so they stay closed after a restart.
 	close() {
-		for i in "${ids[@]}"; do tm kill-session -t "$i" 2>/dev/null; done
+		for i in ${ids[@]+"${ids[@]}"}; do tm kill-session -t "$i" 2>/dev/null; done
 		fresh
 	}
 	drain
@@ -306,7 +306,7 @@ edge() {
 }
 open_link() { # open_link PANE X Y
 	local pane=$1 x=$2 y=$3 op h w pid cmd top bot s i k a b col j o u n st en url
-	local -a R
+	local -a R=()
 	[[ $pane =~ ^%[0-9]+$ && $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || return 0
 	[[ $(id -u) == 0 || ${REVIVE_TEST_ROOT:-} == 1 ]] && return 0
 	if [[ $OS == Darwin ]] && command -v open >/dev/null; then op=open

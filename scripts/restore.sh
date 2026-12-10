@@ -269,7 +269,7 @@ while read -r sjson; do
 		fi
 		wid="" last="" active_pane=""
 		mapfile -t panes < <(jq -c '.panes[]' <<<"$wjson")
-		for pjson in "${panes[@]}"; do
+		for pjson in ${panes[@]+"${panes[@]}"}; do
 			cwd=$(jq -r '.cwd' <<<"$pjson")
 			[[ -d $cwd ]] || cwd=$HOME
 			cmd=$(pane_cmd "$pjson")

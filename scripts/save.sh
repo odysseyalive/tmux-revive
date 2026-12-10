@@ -61,7 +61,7 @@ descendants() { # breadth-first, the pane's shell first
 	local queue=("$1") p
 	while ((${#queue[@]})); do
 		p=${queue[0]}
-		queue=("${queue[@]:1}")
+		queue=(${queue[@]+"${queue[@]:1}"})
 		printf '%s\n' "$p"
 		# shellcheck disable=SC2206
 		[[ -n ${CHILDREN[$p]:-} ]] && queue+=(${CHILDREN[$p]})
@@ -97,7 +97,7 @@ shopt -u nullglob
 if ((${#claude_files[@]})); then
 	while IFS=$'\t' read -r pid rec; do
 		CLAUDE[$pid]=$rec
-	done < <(jq -r '. + {file: input_filename} | select(.pid and .sessionId) | "\(.pid)\t\(tojson)"' "${claude_files[@]}" 2>/dev/null)
+	done < <(jq -r '. + {file: input_filename} | select(.pid and .sessionId) | "\(.pid)\t\(tojson)"' ${claude_files[@]+"${claude_files[@]}"} 2>/dev/null)
 fi
 
 # Flags worth carrying over to the resumed process. Anything else (a prompt,
@@ -122,7 +122,7 @@ claude_keep_args() {
 		esac
 		((i++))
 	done
-	((${#out[@]})) && quote_argv "${out[@]}"
+	((${#out[@]})) && quote_argv ${out[@]+"${out[@]}"}
 }
 
 detect_claude() { # detect_claude PID -> prints JSON detail + sets CMD
@@ -215,7 +215,7 @@ argv_value() { # argv_value FLAG...: what follows the flag in ARGV
 
 argv_has() {
 	local a f
-	for a in "${ARGV[@]:1}"; do for f in "$@"; do [[ $a == "$f" ]] && return 0; done; done
+	for a in ${ARGV[@]+"${ARGV[@]:1}"}; do for f in "$@"; do [[ $a == "$f" ]] && return 0; done; done
 	return 1
 }
 
@@ -265,7 +265,7 @@ agent_result() { # agent_result ID HOW RESUME_CMD FALLBACK_CMD [CWD]
 codex_argv() { # ARGV for PID with any interpreter (a wrapper script's bash) dropped
 	read_argv "$1"
 	local a0=${ARGV[0]:-}
-	[[ ${a0##*/} != codex && ${ARGV[1]:-} == */codex ]] && ARGV=("${ARGV[@]:1}")
+	[[ ${a0##*/} != codex && ${ARGV[1]:-} == */codex ]] && ARGV=(${ARGV[@]+"${ARGV[@]:1}"})
 	return 0
 }
 
@@ -338,7 +338,7 @@ detect_cursor() {
 	if [[ -z $id ]] && id=$(argv_value --resume) && [[ -n $id && $id != -* ]]; then how=argv; else [[ $how ]] || id=""; fi
 	f=$(argv_value --model) && keep+=(--model "$f")
 	argv_has --force -f && keep+=(--force)
-	f=$( ((${#keep[@]})) && quote_argv "${keep[@]}")
+	f=$( ((${#keep[@]})) && quote_argv ${keep[@]+"${keep[@]}"})
 	agent_result "$id" "$how" "cursor-agent --resume $(printf '%q' "$id")${f:+ $f}" "cursor-agent ls" "$cwd"
 }
 
@@ -365,7 +365,7 @@ detect_crush() {
 	[[ $data != "$cwd/.crush" ]] && keep+=(--data-dir "$data")
 	argv_has -yy && keep+=(-yy)
 	argv_has -y --yolo && keep+=(-y)
-	f=$( ((${#keep[@]})) && quote_argv "${keep[@]}")
+	f=$( ((${#keep[@]})) && quote_argv ${keep[@]+"${keep[@]}"})
 	agent_result "$id" "$how" "crush --session $(printf '%q' "$id")${f:+ $f}" "crush --continue${f:+ $f}" "$cwd"
 }
 
@@ -421,7 +421,7 @@ detect_program() { # foreground job of the pane's tty
 	# The argv as it ran, -S included if vim had one. Adding -S for a
 	# Session.vim that merely sits in the directory would source a file vim
 	# never trusted (a cloned repo can ship one).
-	CMD=$(quote_argv "${ARGV[@]}")
+	CMD=$(quote_argv ${ARGV[@]+"${ARGV[@]}"})
 	DETAIL=$(jq -cn --arg n "$name" '{program: $n}')
 	[[ $name == nvim ]] && nvim_capture "$fg"
 	return 0
@@ -441,7 +441,7 @@ nvim_strip_revive() {
 		out+=("${ARGV[i]}")
 		((i++))
 	done
-	ARGV=("${out[@]}")
+	ARGV=(${out[@]+"${out[@]}"})
 }
 
 # nvim_capture PID: ask the running nvim, over its socket, for its own session (tabs, splits,
@@ -569,7 +569,7 @@ ln -sfn "$target" "$last"
 # Prune old snapshots.
 keep=$(opt @revive-keep 30)
 mapfile -t old < <(find "$DIR/snapshots" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +"$((keep + 1))")
-((${#old[@]})) && rm -rf "${old[@]}"
+((${#old[@]})) && rm -rf ${old[@]+"${old[@]}"}
 
 log "saved $count panes, $agents agent sessions ($reason) -> ${target##*/}"
 # Everything is closed: end the server the way tmux would have.

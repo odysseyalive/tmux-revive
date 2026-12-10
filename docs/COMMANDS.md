@@ -608,7 +608,7 @@ set -g @revive-panel-key P
 | `@revive-keep` | `30` | how many saves to keep |
 | `@revive-scrollback` | `2000` | lines of scrollback saved per pane |
 | `@revive-dir` | `~/.local/share/tmux-revive` | where saves live |
-| `@revive-bash` | found on its own | the bash 4+ to run with |
+| `@revive-bash` | found on its own | the bash 4.2+ to run with |
 
 Besides AI agents, a pane comes back running the program it had open if that
 program is on the `@revive-programs` list (the default is shown, the panel included).
@@ -701,7 +701,7 @@ Add `--purge` to also delete your saves. The installer's `--uninstall` and
 - `tmux-revive doctor` checks the moving parts.
 - `tmux-revive log` shows recent activity, including failed saves.
 - `tmux-revive status` shows what a restore would bring back.
-- tmux-revive needs bash 4 or newer. On macOS: `brew install bash`.
+- tmux-revive needs bash 4.2 or newer. On macOS: `brew install bash`.
 - It needs `jq`. The installer uses your system's, or fetches a checked copy.
 - If tmux-continuum's auto-restore is on, turn it off, or both will restore.
 - Installing a signed release needs OpenSSH 8.1 or later, for `ssh-keygen -Y verify`.
