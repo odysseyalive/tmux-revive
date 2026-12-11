@@ -1839,7 +1839,7 @@ pgit() { GIT_OPTIONAL_LOCKS=0 git -c core.fsmonitor= -c core.hooksPath=/dev/null
 git_info() { # git_info DIR -> GITI: "branch" or "branch*" (uncommitted changes), cached 15 s
 	# Not called in a $( ): the cache must outlive the call, or git runs for every pane every frame.
 	local d=$1 b dirty filters
-	# No folder (tmux can't read the cwd of a process that isn't yours): no key for the cache.
+	# No folder (another user's that can't be read): no key for the cache.
 	[[ -n $d ]] || { GITI=""; return; }
 	if [[ -n ${GIT_T[$d]:-} ]] && ((SECONDS - GIT_T[$d] < 15)); then GITI=${GIT[$d]}; return; fi
 	b=$(pgit "$d" symbolic-ref --short -q HEAD 2>/dev/null || pgit "$d" rev-parse --short HEAD 2>/dev/null)
@@ -2122,6 +2122,13 @@ gather() {
 		user_inst "$UNAME" "${PUID[$p]:-}" "$p"
 		P_SSH+=("$ssh") P_HOST+=("") P_RID+=("") P_WP+=("${loc##*:}") P_USER+=("$UNAME") P_INST+=("$INST") P_ACCT+=("")
 		P_ID+=("$id") P_LOC+=("$loc") P_NAME+=("$name") P_STATE+=("$st")
+		# Its folder is that process's too. Where tmux can't read the one in front (root's, after
+		# sudo in your shell) it gives your shell's, never nothing: another user's is read here
+		# (as root can), or none is shown (Linux; macOS keeps no such files to read).
+		if [[ ${PUID[$p]:-$UID} != "$UID" && -r /proc/$ppid0/stat ]]; then
+			path=$(readlink "/proc/$p/cwd" 2>/dev/null)
+			clean path
+		fi
 		git_info "$path"
 		P_DIR+=("$path") P_GIT+=("$GITI") P_CPU+=("$cpu") P_MEM+=("$mem") P_CTX+=("$ctx")
 		lbox_spin

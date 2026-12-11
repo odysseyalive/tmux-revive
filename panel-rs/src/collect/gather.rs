@@ -302,6 +302,15 @@ impl G {
                 Some(i) => loc[i + 1..].to_vec(),
                 None => loc.clone(),
             };
+            // Its folder is that process's too. Where tmux can't read the one in front (root's, after
+            // sudo in your shell) it gives your shell's, never nothing: another user's is read here
+            // (as root can), or none is shown (Linux; macOS keeps no such files to read).
+            let path = if !puid.is_empty() && puid != self.uid && sh::readable(&sh::path(&[b"/proc/", &ppid0, b"/stat"])) {
+                // path=$(readlink "/proc/$p/cwd" 2>/dev/null); clean path
+                crate::compat::clean(&sh::cmdsub(&sh::readlink(&sh::path(&[b"/proc/", &p, b"/cwd"])).unwrap_or_default()))
+            } else {
+                path
+            };
             let giti = self.git_info(&path);
             let pp = &mut self.p;
             pp.app.push(app);

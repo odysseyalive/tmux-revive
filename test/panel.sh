@@ -2346,6 +2346,48 @@ check "--rows: one whose own install can be read: its version, read there" "grep
 check "--rows: the owner's own: owner" "grep -qx \"#user $(rid 0.1) $(id -un) owner\" <<<\"\$rows\""
 check "--rows: the line comes before its row, and a context line still sits right above the row" "grep -A1 \"^#user $(rid as-deploy) \" <<<\"\$rows\" | grep -c $'\x1fas-deploy\x1f' >/dev/null"
 far_tm kill-window -t far:as-root; far_tm kill-window -t far:as-deploy; far_tm kill-window -t far:as-jarvis
+# Francis's case (2026-12-10): your shell in a git repo on a branch, sudo in it, root's program
+# in front. tmux can't read root's folder, so it gives your shell's instead: FOLDER and GIT
+# must not show your shell's folder and branch on root's pane. Root's program here: ssh-agent,
+# whose folder can't be read either (it makes itself undumpable), so tmux falls back to the
+# shell's just as it does for sudo; the ps gives it uid 0. And a pane where root's program
+# isn't the one in front (no job control): its folder read, as a panel run as root reads it.
+mkdir -p "$T/su-repo" "$T/root-dir"
+git -C "$T/su-repo" init -q && git -C "$T/su-repo" checkout -q -b fix/coupon-every-x-all-categories &&
+	git -C "$T/su-repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+SU_PIDS=()
+su_pane() { # su_pane TMUX WINDOW AGENT [unread|read]: your shell in su-repo, root's program in root-dir
+	local p a=""
+	if [[ ${4:-unread} == unread ]]; then
+		"$1" new-window -d -t "${2%%:*}" -n "${2#*:}" -c "$T/su-repo" "bash --norc --noprofile -i"
+		"$1" send-keys -t "$2" "(cd '$T/root-dir' && exec ssh-agent -D -a '$T/$3.sock')" Enter
+	else
+		"$1" new-window -d -t "${2%%:*}" -n "${2#*:}" -c "$T/su-repo" "bash -c '(cd \"$T/root-dir\" && exec sleep 300); :'"
+	fi
+	"$1" set-option -p -t "$2" @agent "$3"
+	p=$("$1" display -p -t "$2" '#{pane_pid}')
+	for _ in $(seq 1 50); do a=$(pgrep -P "$p" -x "$([[ ${4:-unread} == unread ]] && echo ssh-agent || echo sleep)") && break; sleep 0.1; done
+	[[ -n $a ]] && echo "$a 0" >>"$T/uidmap" && SU_PIDS+=("$a")
+}
+su_gone() { # su_gone TMUX WINDOW...: those windows closed, their programs gone, their uids forgotten
+	local t=$1 w p
+	shift
+	for w; do "$t" kill-window -t "$w"; done
+	for p in ${SU_PIDS[@]+"${SU_PIDS[@]}"}; do kill "$p" 2>/dev/null; grep -v "^$p " "$T/uidmap" >"$T/uidmap.n"; mv "$T/uidmap.n" "$T/uidmap"; done
+	SU_PIDS=()
+}
+# FOLDER|GIT of a --rows row, by its name.
+rdir() { grep $'\x1f'"$2"$'\x1f' <<<"$1" | head -1 | awk -F'\x1f' '{print $6 "|" $7}'; }
+if command -v ssh-agent >/dev/null; then
+	su_pane far_tm far:su-root su-root
+	su_pane far_tm far:su-read su-read read
+	rows=$(urows)
+	check "--rows: root's program in your shell after sudo: root, and not your shell's folder or branch ($(rdir "$rows" su-root))" "grep -qx \"#user $(rid su-root) root -\" <<<\"\$rows\" && [[ \$(rdir \"\$rows\" su-root) == '|' ]]"
+	check "--rows: root's program whose folder can be read: that folder, not your shell's ($(rdir "$rows" su-read))" "grep -qx \"#user $(rid su-read) root -\" <<<\"\$rows\" && [[ \$(rdir \"\$rows\" su-read) == 'root-dir|' ]]"
+	su_gone far_tm far:su-root far:su-read
+else
+	echo "  skipped: --rows on a pane after sudo (no ssh-agent to stand in for root's program)"
+fi
 # Asked again a little later, it measures since the last ask, kept over there, in one look.
 sleep 1.2
 rows=$(REVIVE_SOCKET=$rsock REVIVE_DIR=$T/remote-data HOME=$T/rhome bash "$ROOT/scripts/panel.sh" --rows)
@@ -3346,6 +3388,17 @@ for c in 80 120 160 200; do
 done
 out=$(uframe none 120 | plain)
 check "at 120 columns USER and VER still show" "grep -q 'l-root *root *\[U\]' <<<\"\$out\""
+# Francis's case on this computer's panel (stand-ins as for --rows, under "other computers").
+if command -v ssh-agent >/dev/null; then
+	su_pane tm work:lsu l-su
+	su_pane tm work:lsuread l-suread read
+	out=$(uframe none 200 | plain)
+	check "root's program in your shell after sudo: root, with no folder or branch of your shell's" "grep -q 'l-su  *root ' <<<\"\$out\" && ! grep 'l-su  *root ' <<<\"\$out\" | grep -cE 'su-repo|coupon' >/dev/null"
+	check "root's program whose folder can be read: that folder, not your shell's" "grep 'l-suread  *root ' <<<\"\$out\" | grep -c 'root-dir' >/dev/null && ! grep 'l-suread  *root ' <<<\"\$out\" | grep -cE 'su-repo|coupon' >/dev/null"
+	su_gone tm work:lsu work:lsuread
+else
+	echo "  skipped: a pane after sudo (no ssh-agent to stand in for root's program)"
+fi
 
 tm new-window -d -t work -n upanel "env REVIVE_PANEL_PROCS=ps PATH=$T/uidps:$T/usudo:\$PATH REVIVE_VERSION_FILE=$T/local-version REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$T/umail/mailbox.md REVIVE_PANEL_REFRESH=1 $PANEL"
 uscreen() { tm capture-pane -p -t work:upanel; }
