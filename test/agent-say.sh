@@ -1263,6 +1263,23 @@ out=$(in2 $DR "$ROOT/bin/agent-say --from dev-root live-root@devbox 'hub down'" 
 check "with the hub not checking in, an answer is refused, not sent another way ($out)" 'grep -qF "reached through laptop, which hasn'\''t checked in for over a minute; not sent" <<<"$out" && ! seen1 '"$LR"' "hub down"' 
 say _resume-links
 wait_there dev.example.com "$ROOT/bin/agent-say list" 'live-root@devbox  (via laptop)' || true
+# Field case (2026-12-10): two servers linked to a laptop; a day after the last message, the
+# server's way back to its sender has lapsed, and so has your permission for the pair. A reply
+# by bare name went nowhere ("that sender's route has expired"): it goes through the same hub,
+# where it is an introduction again, and never by that server's own link to a devbox.
+s2=$T/r2state/agent-say/peers/laptop/senders
+awk -v w=$(($(date +%s) - 172800)) '$1 == "live-root@devbox" {$2 = w} 1' "$s2" >"$s2.new" && mv "$s2.new" "$s2"
+there2 "AGENT_SAY_CULL_EVERY=0 $ROOT/bin/agent-say intros" >/dev/null 2>&1
+awk -v w=$(($(date +%s) - 172800)) '($4 == "live-root@devbox" && $5 == "dev-root@dev.example.com") || ($5 == "live-root@devbox" && $4 == "dev-root@dev.example.com") {$6 = w} 1' "$hubst/grants" >"$hubst/grants.new" && mv "$hubst/grants.new" "$hubst/grants"
+mkdir -p "$T/r2state/agent-say/links/devbox" && touch "$T/r2state/agent-say/links/devbox/on" # its own idea of a devbox
+check "a day on, that server's way back has lapsed" "grep -q '^live-root@devbox ' $s2.expired && ! grep -q '^live-root@devbox ' $s2 && ! say intros | grep -F 'dev-root@dev.example.com wants to talk with live-root@devbox' >/dev/null"
+n=$(wc -l <"$T/ssh.log")
+out=$(in2 $DR "$ROOT/bin/agent-say --from dev-root live-root 'a day on, still there?'" 2>&1)
+check "a reply to a sender whose way back lapsed goes through the same hub, not refused ($out)" "[[ \$out == *'queued for live-root@devbox through laptop'* ]]"
+check "at the hub it is an introduction again, for you to allow" "wait_intro 'dev-root@dev.example.com wants to talk with live-root@devbox' && ! seen1 $LR 'a day on, still there?'"
+allow_intro "$(intro_id 'dev-root@dev.example.com wants to talk with live-root@devbox')" >/dev/null
+check "allowed, it arrives from the hub, never sent by that server's own link to a devbox" "wait_seen1 $LR 'a day on, still there?' && awk '/^## /{h = \$0} index(\$0, \"a day on, still there?\") {print h}' $T/rstate/agent-say/mailbox.md | grep '^## \[dev-root@dev.example.com -> live-root ' >/dev/null && ! tail -n +$((n + 1)) $T/ssh.log | grep 'dev-root@dev ' >/dev/null"
+rm -rf "$T/r2state/agent-say/links/devbox"
 
 echo "link settings and limits on relaying"
 out=$(there "$ROOT/bin/agent-say --from codex nobody 'lost'" 2>&1)
@@ -1715,7 +1732,7 @@ check "and what it held gets its row: not delivered, as no one approved it" "gre
 check "old senders go, and untimed ones; a new one stays" "[[ \$(cat $ts/peers/far/senders) == 'new@h $now' ]]"
 check "the lapsed ones are kept as lapsed for a week" "grep -q '^old@h [0-9]*\$' $ts/peers/far/senders.expired && grep -q '^legacy@h [0-9]*\$' $ts/peers/far/senders.expired"
 out=$(tsay --from me old@h 'still there?' 2>&1)
-check "a reply to a sender whose route lapsed is refused as expired, before any other way is tried ($out)" "[[ \$out == *\"that sender's route has expired; ask them to message you again\"* ]]"
+check "a reply to a sender whose route lapsed goes back through the machine that relayed it, and says so when that one isn't checking in ($out)" "[[ \$out == *\"old@h is reached through far, which hasn't checked in for over a minute; not sent\"* ]]"
 # The index held by another (live) agent-say the whole time: the way back can't be recorded,
 # and that is said and fails, never passed over.
 bash -c 'exec -a agent-say-holder sleep 30' &

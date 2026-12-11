@@ -1354,7 +1354,8 @@ relay_for() {
 # calls them): an answer to one goes back through that machine, never by this machine's
 # own idea of that host. Lines "NAME@HOST WHEN" (epoch seconds of the last one): each lapses a
 # day after its last message, with the rest of what is kept about sessions (cull_sessions);
-# a reply after that is refused, never sent another way (see send_message). Fails, saying so,
+# a reply after that still goes back through that machine, never another way (see
+# lapsed_route), and asks your permission there again. Fails, saying so,
 # when it can't be written: the message it came with is then not delivered either.
 remember_sender() { # remember_sender LABEL NAME@HOST
 	local f="$STATE/peers/$1/senders" now
@@ -1372,12 +1373,17 @@ sender_route() { # sender_route NAME@HOST -> the machine that relayed it to us, 
 	done
 	return 0
 }
-route_expired() { # route_expired NAME@HOST: was it relayed here once, by a way back since lapsed?
-	local d
+# A sender whose way back has lapsed (senders.expired, kept a week): the machine that relayed
+# it, so a reply goes back the same way. There it is an introduction again, as for a first
+# message, once that permission has lapsed too. Relayed by more than one: the last to lapse.
+lapsed_route() { # lapsed_route NAME@HOST -> the machine that relayed it here once, if one did
+	local d w best="" bw=0
 	for d in "$STATE"/peers/*/; do
-		awk -v s="$1" '$1 == s {f = 1} END {exit !f}' "$d/senders.expired" 2>/dev/null && return 0
+		w="$(awk -v s="$1" '$1 == s && $2 ~ /^[0-9]+$/ && (!f || $2 + 0 > m) {m = $2 + 0; f = 1} END {if (f) print m}' "$d/senders.expired" 2>/dev/null)" || true
+		[[ $w =~ ^[0-9]+$ ]] && ((w > bw)) || continue
+		bw=$w best="$(basename "$d")"
 	done
-	return 1
+	[[ -z $best ]] || echo "$best"
 }
 # The session sending this, from the calling process only (its pane, found by walking up
 # from this process), never from the name it says it sends as. Outside tmux: none, so the
@@ -1744,7 +1750,7 @@ cull_sessions() {
 		rm -rf "$d"
 	done
 	# A sender's way back that lapses is kept a week as lapsed (senders.expired, "NAME@HOST
-	# WHEN"), so a reply to it is refused as expired, never sent some other way.
+	# WHEN"), so a reply to it still goes back through that machine, never some other way.
 	for f in "$STATE"/peers/*/senders; do
 		[[ -f "$f" ]] || continue
 		{ [[ -f "$f.expired" ]] && awk -v c="$((now - 604800))" '$2 ~ /^[0-9]+$/ && $2 > c' "$f.expired"
@@ -2229,9 +2235,9 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 		# itself calls that host. Otherwise a linked machine that checks in with us takes it
 		# from its outbox, or one linked to it sends it on.
 		hub="$(sender_route "$to")"
-		# Relayed here once, and that way back has lapsed: refused before any other way is tried.
-		[[ -n "$hub" ]] || ! route_expired "$to" ||
-			die "that sender's route has expired; ask them to message you again ($to not sent)"
+		# Relayed here once, by a way back since lapsed: through that same machine, before any
+		# other way is tried. If it isn't checking in, that is said below, and nothing is sent.
+		[[ -n "$hub" ]] || hub="$(lapsed_route "$to")"
 		if [[ -z "$hub" ]]; then
 			if peer_alive "$host"; then
 				# Your permission for it is asked there (its poller, see permit), by the agent
@@ -2268,8 +2274,8 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 		fi
 		# Otherwise hand the message to agent-say on that host over ssh: only a host linked here,
 		# whose connections are bound to the key you confirmed. Any other name@host is someone a
-		# linked machine relayed here once, whose way back has lapsed (after a day): never sent
-		# to that host directly, by whatever this machine calls it.
+		# linked machine relayed here once, whose way back lapsed over a week ago (lapsed_route):
+		# never sent to that host directly, by whatever this machine calls it.
 		[[ -f "$STATE/links/$host/on" ]] ||
 			die "can't reach $to. $host isn't linked here, and if $to wrote to you through a linked computer, that route has expired. Ask them to message you again"
 		# From an agent here to one there: your permission first (see permit). The recipient's
