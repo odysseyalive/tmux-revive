@@ -5,7 +5,8 @@
 #   bash test/all.sh            all suites
 #   bash test/all.sh panel e2e  just those
 # panel-rs is test/panel.sh again with the Rust panel (PANEL=, built by panel-golden first).
-# panel-live checks the panel against the claude installed here (SKIPPED without one).
+# panel-live checks the panel against the claude installed here (SKIPPED without one, which
+# fails the run).
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
@@ -22,7 +23,14 @@ for s in "${suites[@]}"; do
 	if [[ $s == panel-rs ]]; then
 		rs=${GOLDEN_B:-$ROOT/panel-rs/target/release/tmux-revive-panel}
 		if [[ -x $rs ]] && PANEL=$rs PANEL_ONCE_MARK=1 bash test/panel.sh; then result[$s]="pass"; else result[$s]="FAIL"; failed=1; fi
-	elif bash "test/$s.sh"; then result[$s]="pass"; else result[$s]="FAIL"; failed=1; fi
+	else
+		# 77 is a suite that couldn't run (panel-live without claude): SKIPPED, never pass, and the
+		# run fails, since a release needs every suite to have run.
+		bash "test/$s.sh"; rc=$?
+		if ((rc == 0)); then result[$s]="pass"
+		elif ((rc == 77)); then result[$s]="SKIPPED"; failed=1
+		else result[$s]="FAIL"; failed=1; fi
+	fi
 	result[$s]+=" ($((SECONDS - start))s)"
 done
 

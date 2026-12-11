@@ -5,16 +5,16 @@
 # own, has it ask one question and then two on tabs, and checks that the panel's own
 # question_free and lines_state find the question and its free-text choice, empty and written
 # in, the cursor on it and off it, and none on the review. Then Esc, and everything it started
-# is stopped. SKIPPED when claude isn't installed or isn't logged in. A few hundred tokens.
+# is stopped. SKIPPED, exit 77, when claude isn't installed or isn't logged in. A few hundred tokens.
 #   bash test/panel-live.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LC_ALL=${LC_ALL:-C.UTF-8}
 
-if ! command -v claude >/dev/null 2>&1; then echo "SKIPPED: claude is not installed"; exit 0; fi
-command -v tmux >/dev/null 2>&1 || { echo "SKIPPED: tmux is not installed"; exit 0; }
+if ! command -v claude >/dev/null 2>&1; then echo "SKIPPED: claude is not installed"; exit 77; fi
+command -v tmux >/dev/null 2>&1 || { echo "SKIPPED: tmux is not installed"; exit 77; }
 VER=$(timeout 20 claude --version 2>/dev/null | head -1)
-[[ -n $VER ]] || { echo "SKIPPED: claude --version gave nothing"; exit 0; }
+[[ -n $VER ]] || { echo "SKIPPED: claude --version gave nothing"; exit 77; }
 echo "claude: $VER"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/panel-live.XXXXXX") || exit 1
@@ -65,7 +65,7 @@ PIDS=$(tm list-panes -a -F '#{pane_pid}')
 
 if ! wait_for '[Ee]sc to cancel' 90; then
 	if screen | grep -qiE 'log ?in|not logged|api key|select login|sign in|authenticat'; then
-		echo "SKIPPED: claude isn't logged in"; screen | grep -v '^$' | tail -5; exit 0
+		echo "SKIPPED: claude isn't logged in"; screen | grep -v '^$' | tail -5; exit 77
 	fi
 	echo "FAIL: no question from claude within 90 s"; screen | grep -v '^$' | tail -15; exit 1
 fi
