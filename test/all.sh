@@ -5,13 +5,14 @@
 #   bash test/all.sh            all suites
 #   bash test/all.sh panel e2e  just those
 # panel-rs is test/panel.sh again with the Rust panel (PANEL=, built by panel-golden first).
+# panel-live checks the panel against the claude installed here (SKIPPED without one).
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 export TERM=${TERM:-xterm-256color}
 
 suites=("$@")
-((${#suites[@]})) || suites=(e2e agent-say panel panel-golden panel-rs release)
+((${#suites[@]})) || suites=(e2e agent-say panel panel-golden panel-rs panel-live release)
 
 declare -A result
 failed=0

@@ -4670,26 +4670,38 @@ question_look() {
 # known as the one before "Chat about this" as well, which Claude Code adds only under a
 # question that has one: a choice already written in (typed in the pane, or before the panel
 # last left the question, or on another tab) is found though "Type something" was never seen.
-# Each tab of the question has its own; a step with neither (the review after Submit) has none.
+# Newer ones (2.1.340) say "Type something else" and have no "Chat about this": there it's the
+# last choice in the box an "Ask" header opens. Each tab of the question has its own; a step
+# with none (the review after Submit, its "Submit answers") and a permission prompt have none.
 # As this look sees it: QCUR, the cursor's choice (x: a row with no number); QON, on it; QEMPTY, it still says "Type something"
 # (Enter there declines the whole question: see answer); QHAS, its row is there at all.
 question_free() {
-	local i cur="" ph="" chat="" nums=" "
+	local i cur="" ph="" chat="" nums=" " last="" sub=0 ask=0
 	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
-		if [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type\ something\.?[[:space:]]*$ ]]; then
+		if [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type\ something(\.|\ else)?[[:space:]]*$ ]]; then
 			ph=${BASH_REMATCH[2]}
 		elif [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat\ about\ this ]]; then
 			chat=${BASH_REMATCH[2]}
 		fi
-		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\. ]] && nums+="${BASH_REMATCH[2]} "
+		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?[0-9]+\.[[:space:]]*Submit\ answers ]] && sub=1
+		if [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\. ]]; then
+			nums+="${BASH_REMATCH[2]} "
+			[[ -z $last ]] && last=${BASH_REMATCH[2]}
+		fi
 		if [[ -z $cur && ${QL[i]} =~ ^[[:space:]│]*❯ ]]; then
 			cur=x
 			[[ ${QL[i]} =~ ^[[:space:]│]*❯[[:space:]]*([0-9]+)\. ]] && cur=${BASH_REMATCH[1]}
 		fi
 		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?1\.[[:space:]] ]] && break
 	done
+	# Above the choices, up to the rule over the box: its "Ask · Fruit" or "Ask  Fruit   Color".
+	for ((i--; i >= 0; i--)); do
+		[[ ${QL[i]} =~ ^[[:space:]]*─ ]] && break
+		[[ ${QL[i]} =~ ^[[:space:]]*Ask([[:space:]]+·|[[:space:]][[:space:]]) ]] && { ask=1; break; }
+	done
 	if [[ -n $ph ]]; then QFREE=1 QFREEN=$ph
 	elif [[ -n $chat ]] && ((chat > 1)); then QFREE=1 QFREEN=$((chat - 1))
+	elif ((ask && !sub)) && [[ -n $last ]]; then QFREE=1 QFREEN=$last
 	else QFREEN=""; fi
 	QON=0 QEMPTY=0 QHAS=0 QCUR=$cur
 	[[ -n $QFREEN && $cur == "$QFREEN" ]] && QON=1

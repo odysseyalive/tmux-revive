@@ -184,31 +184,54 @@ pub fn q_predict(q: &mut Q, down: bool) -> bool {
 }
 
 /// question_free -> QFREE, QFREEN, QON, QEMPTY, QHAS, QCUR, QFTXT: the question's free-text
-/// choice ("5. Type something.", "3. [ ] Type something", or the one before "Chat about this"),
-/// as this look sees it. QFREE, once set, stays.
+/// choice ("5. Type something.", "3. [ ] Type something", or the one before "Chat about this";
+/// in newer Claude Code, "3. Type something else", or the last choice in the box an "Ask" header
+/// opens, but not on the review's "Submit answers"), as this look sees it. QFREE, once set, stays.
 pub fn question_free(q: &mut Q) {
-    let ph_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type something\.?[[:space:]]*$");
+    let ph_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type something(\.| else)?[[:space:]]*$");
     let chat_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat about this");
     let num_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.");
     let cur_re = re("^[[:space:]│]*❯");
     let curn_re = re(r"^[[:space:]│]*❯[[:space:]]*([0-9]+)\.");
     let one_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?1\.[[:space:]]");
+    let sub_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?[0-9]+\.[[:space:]]*Submit answers");
     let (mut cur, mut ph, mut chat): (Option<Bytes>, Bytes, Bytes) = (None, Vec::new(), Vec::new());
     let mut nums: Bytes = b" ".to_vec();
-    for l in q.ql.iter().rev() {
+    let (mut last, mut sub, mut ask): (Bytes, bool, bool) = (Vec::new(), false, false);
+    let mut i = q.ql.len();
+    while i > 0 {
+        i -= 1;
+        let l = &q.ql[i];
         if let Some(g) = ph_re.matches(l) {
             ph = g[2].clone();
         } else if let Some(g) = chat_re.matches(l) {
             chat = g[2].clone();
         }
+        if sub_re.is_match(l) {
+            sub = true;
+        }
         if let Some(g) = num_re.matches(l) {
             nums.extend_from_slice(&g[2]);
             nums.push(b' ');
+            if last.is_empty() {
+                last = g[2].clone();
+            }
         }
         if cur.is_none() && cur_re.is_match(l) {
             cur = Some(curn_re.matches(l).map(|g| g[1].clone()).unwrap_or_else(|| b"x".to_vec()));
         }
         if one_re.is_match(l) {
+            // Above the choices, up to the rule over the box: its "Ask · Fruit" or "Ask  Fruit   Color".
+            let (rule_re, ask_re) = (re("^[[:space:]]*─"), re("^[[:space:]]*Ask([[:space:]]+·|[[:space:]][[:space:]])"));
+            for l in q.ql[..i].iter().rev() {
+                if rule_re.is_match(l) {
+                    break;
+                }
+                if ask_re.is_match(l) {
+                    ask = true;
+                    break;
+                }
+            }
             break;
         }
     }
@@ -219,6 +242,9 @@ pub fn question_free(q: &mut Q) {
     } else if !chat.is_empty() && chat_n > 1 {
         q.qfree = true;
         q.qfreen = (chat_n - 1).to_string().into_bytes();
+    } else if ask && !sub && !last.is_empty() {
+        q.qfree = true;
+        q.qfreen = last;
     } else {
         q.qfreen.clear();
     }
@@ -1675,7 +1701,41 @@ mod tests {
         let nofree = vec![" Do you want to proceed?", " ❯ 1. Yes", "   2. No", "   5. Not now", "   6. Never"].into_iter().map(String::from).collect::<Vec<_>>();
         let boxed = vec!["│ ❯ 1. Yes │", "│   2. Type something │"].into_iter().map(String::from).collect::<Vec<_>>();
         let empty: Vec<String> = Vec::new();
+        // Claude Code 2.1.340 (captured): no "Chat about this", "Type something else", the box under
+        // an "Ask" header. Francis's tt-dev screen (2026-12-10), written in, the cursor on it:
+        let rule = "─".repeat(70);
+        let field = vec!["● done.", &rule, "  Ask  Commit   Fixtures   Submit", "", "  │ Should I commit it?", "    1. Commit, don't push (Recommended)", "       One commit on the fix branch.", "    2. Commit and push", "       Commit, then push.", "    3. Leave uncommitted", "       Keep the changes.", "  ❯ 4. If this works, we need to merge this commit to main and", "", "  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Nvim · esc to cancel", ""].into_iter().map(String::from).collect::<Vec<_>>();
+        let mut field_off = field.clone();
+        field_off[5] = "  ❯ 1. Commit, don't push (Recommended)".into();
+        field_off[11] = "    4. If this works, we need to merge this commit to main and".into();
+        let one = vec![&rule, "  Ask · Fruit", "", "  Pick a fruit?", "  ❯ 1. Apple", "       A sweet fruit", "    2. Pear", "       A soft fruit", "    3. Type something else", "", "  ↑/↓ to navigate · Enter to select · Esc to cancel"].into_iter().map(String::from).collect::<Vec<_>>();
+        let mut one_on = one.clone();
+        one_on[4] = "    1. Apple".into();
+        one_on[8] = "  ❯ 3. Type something else".into();
+        let mut one_w = one_on.clone();
+        one_w[8] = "  ❯ 3. I do".into();
+        let mut one_woff = one.clone();
+        one_woff[8] = "    3. I do".into();
+        let wrapped = vec![&rule, "  Ask · Pick", "", "  Pick one?", "    1. A very long option label that will surely wrap past the edge", "       of this narrow seventy column window", "  ❯ 2. Pear", "    3. this is a long written answer that should run past the edge", "       of the window for sure", "", "  ↑/↓ to navigate · Enter to select · Esc to cancel"].into_iter().map(String::from).collect::<Vec<_>>();
+        let ms = vec![&rule, "  Ask  Fruit   Color   Submit", "", "  Which fruits?", "    1. [ ] Apple", "           A sweet fruit", "    2. [ ] Pear", "           A soft fruit", "  ❯ 3. [ ] Type something else", "       Next", "", "  ↑/↓ to navigate · Enter to confirm · ctrl+g to edit in Nvim · Esc to cancel"].into_iter().map(String::from).collect::<Vec<_>>();
+        let mut ms_w = ms.clone();
+        ms_w[8] = "    3. [✔] kiwi".into();
+        ms_w[9] = "  ❯    Next".into();
+        let review = vec![&rule, "  Ask  Fruit ✔   Color   Submit", "", "  Fruit:  kiwigreen", "  Color:  Not answered", "", "  ❯ 1. Submit answers", "    2. Cancel", "", "  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel"].into_iter().map(String::from).collect::<Vec<_>>();
+        let perm = vec![&rule, " Do you want to proceed?", "   1. Yes", "   2. Yes, and always allow access to work/ from this project", " ❯ 4. No, nope", "", " ctrl+x r to report unwanted prompt · Esc to cancel"].into_iter().map(String::from).collect::<Vec<_>>();
+        for (scr, want) in [(&field, "4|1|0|If this works, we need to merge this commit to main and"), (&field_off, "4|0|0|If this works, we need to merge this commit to main and"), (&one, "3|0|1|Type something else"), (&one_w, "3|1|0|I do"), (&wrapped, "3|0|0|this is a long written answer that should run past the edge"), (&ms_w, "3|0|0|kiwi"), (&review, "|0|0|"), (&perm, "|0|0|")] {
+            let mut q = Q::default();
+            q.ql = scr.iter().map(|l| l.as_bytes().to_vec()).collect();
+            question_free(&mut q);
+            let b = |x: bool| if x { "1" } else { "0" };
+            assert_eq!(format!("{}|{}|{}|{}", String::from_utf8_lossy(&q.qfreen), b(q.qon), b(q.qempty), String::from_utf8_lossy(&q.qftxt)), want, "{}", scr.join("/"));
+        }
         let seqs: Vec<Vec<&Vec<String>>> = vec![
+            vec![&field, &field_off],
+            vec![&one, &one_on, &one_w, &one_woff],
+            vec![&wrapped],
+            vec![&ms, &ms_w, &review],
+            vec![&perm],
             vec![&msq],
             vec![&msq_on],
             vec![&tab1],

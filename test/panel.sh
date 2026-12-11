@@ -1740,6 +1740,66 @@ printf '%s\n' '←  ☒ Fruit  ☐ Color  ✔ Submit  →' '' 'Pick a fruit' '' 
 qftxt() { bash -c 'source <(sed -n "/^question_free() {/,/^}/p" "$1"); QFREE=0 QFREEN=""
 	mapfile -t QL <"$2"; question_free; echo "$QFREEN $QON $QEMPTY|$QFTXT|"' _ "$ROOT/scripts/panel.sh" "$1"; }
 check "a picked answer's ✔ is left off what its row says" "[[ \$(qftxt $T/qtab4.txt) == '3 0 0|alpha|' ]]"
+# Claude Code 2.1.340's questions (field bug, 2026-12-10): no "Chat about this" under them any
+# more, and the empty free-text choice says "Type something else". Its answer, written in, is
+# the last numbered choice in the box an "Ask" header opens. Francis's tt-dev screen, as it came
+# in its peek file, the cursor on the answer he had written:
+cat >"$T/qfield.txt" <<'FIELD'
+
+● The coupon fix is in place and its tests pass, though it's still uncommitted: each new test fails on the original code and passes with the fix, and the full box-office
+  suite is at 29 passed with 0 failed. The 2.26 early failure came from a test-ordering fault (now fixed), not leftover data. · summary
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Commit   Fixtures   Submit
+
+  │ The coupon All Categories fix is tested: box-office suite 29/29, pricing suite 61 passed (2 failures explained), and the new tests fail on the old code and pass
+  │ with the fix. Should I commit it on branch fix/coupon-every-x-all-categories? That's 9 files of code and tests, leaving out the two rebuilt legacy/scripts/build
+  │ min.js files, and with no push.
+    1. Commit, don't push (Recommended)
+       One commit on the fix branch. Push and deploy stay with you.
+    2. Commit and push
+       Commit, then push the branch to origin.
+    3. Leave uncommitted
+       Keep the changes in the working tree for you to review first.
+  ❯ 4. If this works, we need to merge this commit to main and
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Nvim · esc to cancel
+FIELD
+check "Claude Code 2.1.340, tabs, written in (Francis's screen): the free-text choice, the cursor on it" "[[ \$(qftxt $T/qfield.txt) == '4 1 0|If this works, we need to merge this commit to main and|' && \$(cp $T/qfield.txt $T/msq.txt; msq | head -1) == asking ]]"
+sed -i 's/^  ❯ 4\. /    4. /; s/^    1\. Commit, don/  ❯ 1. Commit, don/' "$T/qfield.txt"
+check "and with the cursor off it, still the free-text choice, off it" "[[ \$(qftxt $T/qfield.txt) == '4 0 0|If this works, we need to merge this commit to main and|' ]]"
+# One question (captured): the empty choice, the cursor off it and on it; then written in.
+q1() { printf '%s\n' "──────────────────────────────────────────────────────────────────────" '  Ask · Fruit' '' '  Pick a fruit?' "  ${1:-  }1. Apple" '       A sweet fruit' \
+	"  ${2:-  }2. Pear" '       A soft fruit' "  ${3:-  }3. ${4:-Type something else}" '' "  ${5:-↑/↓ to navigate · Enter to select · Esc to cancel}" '' >"$T/q1.txt"; }
+q1 '❯ '
+check "one question, its empty choice 'Type something else', the cursor off it" "[[ \$(qftxt $T/q1.txt) == '3 0 1|Type something else|' ]]"
+q1 '' '' '❯ ' '' '↑/↓ to navigate · Enter to submit · ctrl+g to edit in Nvim · Esc to cancel'
+check "and on it: empty, so Enter there types" "[[ \$(qftxt $T/q1.txt) == '3 1 1|Type something else|' ]]"
+q1 '' '' '❯ ' 'I do' '↑/↓ to navigate · Enter to submit · ctrl+g to edit in Nvim · Esc to cancel'
+check "written in, the cursor on it" "[[ \$(qftxt $T/q1.txt) == '3 1 0|I do|' ]]"
+q1 '' '❯ ' '' 'I do'
+check "written in, the cursor off it" "[[ \$(qftxt $T/q1.txt) == '3 0 0|I do|' ]]"
+# A long label and a long answer wrap onto a line like a description's (captured, 70 columns).
+printf '%s\n' "──────────────────────────────────────────────────────────────────────" '  Ask · Pick' '' '  Pick one?' '    1. A very long option label that will surely wrap past the edge' \
+	'       of this narrow seventy column window' '  ❯ 2. Pear' '    3. this is a long written answer that should run past the edge' \
+	'       of the window for sure' '' '  ↑/↓ to navigate · Enter to select · Esc to cancel' >"$T/q1.txt"
+check "wrapped, it's still the last choice" "[[ \$(qftxt $T/q1.txt) == '3 0 0|this is a long written answer that should run past the edge|' ]]"
+# Two questions, the first a multi-select (captured): empty with the cursor on it, then
+# written in (ticked) with the cursor on Next.
+printf '%s\n' "──────────────────────────────────────────────────────────────────────" '  Ask  Fruit   Color   Submit' '' '  Which fruits?' '    1. [ ] Apple' '           A sweet fruit' \
+	'    2. [ ] Pear' '           A soft fruit' '  ❯ 3. [ ] Type something else' '       Next' '' \
+	'  ↑/↓ to navigate · Enter to confirm · ctrl+g to edit in Nvim · Esc to cancel' >"$T/q2.txt"
+check "tabs, a multi-select, its empty choice with the cursor on it" "[[ \$(qftxt $T/q2.txt) == '3 1 1|Type something else|' ]]"
+sed -i 's/^  ❯ 3\. \[ \] Type something else$/    3. [✔] kiwi/; s/^       Next$/  ❯    Next/; s/^  Ask  Fruit /  Ask  Fruit ✔ /' "$T/q2.txt"
+check "written in, ticked, the cursor on Next: off it" "[[ \$(qftxt $T/q2.txt) == '3 0 0|kiwi|' ]]"
+# Its review (captured), and a permission prompt (captured, its No typed into): neither has one.
+printf '%s\n' "──────────────────────────────────────────────────────────────────────" '  Ask  Fruit ✔   Color   Submit' '' '  Fruit:  kiwigreen' '  Color:  Not answered' '' \
+	'  ❯ 1. Submit answers' '    2. Cancel' '' '  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel' >"$T/q2.txt"
+check "the review after Submit has no free-text choice, and is asking" "[[ \$(qftxt $T/q2.txt) == ' 0 0||' && \$(cp $T/q2.txt $T/msq.txt; msq | head -1) == asking ]]"
+printf '%s\n' "──────────────────────────────────────────────────────────────────────" ' Bash command' '' ' touch probe-file' '' ' Do you want to proceed?' '   1. Yes' \
+	'   2. Yes, and always allow access to work/ from this project' '   3. Yes, and switch to auto mode · auto mode handles these prompts for you' \
+	' ❯ 4. No, nope' '' ' ctrl+x r to report unwanted prompt · Esc to cancel' >"$T/q2.txt"
+check "a permission prompt has none" "[[ \$(qftxt $T/q2.txt) == ' 0 0||' ]]"
 printf '%s\n' 'chat' "$(printf '─%.0s' {1..50})" '❯ do you want to see it' "$(printf '─%.0s' {1..50})" >"$T/msq.txt"
 check "the agent's own prompt, typed into, is still not a question" "[[ \$(msq | head -1) == waiting ]]"
 # The step after Submit (captured): no footer, only its own question.
