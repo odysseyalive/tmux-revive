@@ -371,12 +371,11 @@ self_pane() {
 	panes="$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null)" || return 0
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
 		pane_of "$pid" "$panes" && { echo "$REPLY"; return; }
-		proc_args "$pid"
-		if [[ "$REPLY" == *codex*app-server* ]]; then
+		if codex_server "$pid"; then
 			codex_pane_here
 			return 0
 		fi
-		if opencode_host "$REPLY"; then
+		if opencode_host "$pid"; then
 			opencode_pane "$pid"
 			return 0
 		fi
@@ -395,14 +394,40 @@ codex_pane_here() {
 	return 0
 }
 
-# OpenCode's shared server (opencode serve) or the daemon it runs every command's shell in
-# (opencode-pty), by the first word of the command line: never what a message says.
+# real_exe PID KIND: does PID run the real KIND program, as this user? Told by the file it runs
+# (/proc/PID/exe), which no command line can make up: for opencode and codex, the one their
+# command runs (through a wrapper script's exec by full path), or for codex one of its own
+# packages (its app-server's); for opencode-pty, the one in opencode's cache. Where that can't
+# be read (no /proc), never.
+real_exe() {
+	local e d="" w
+	[[ $1 =~ ^[0-9]+$ && "$(stat -c %u "/proc/$1" 2>/dev/null)" == "$(id -u)" ]] || return 1
+	e="$(readlink -f "/proc/$1/exe" 2>/dev/null)" && [[ ${e##*/} == "$2" ]] || return 1
+	case $2 in
+		opencode-pty) d="$(readlink -f "${XDG_CACHE_HOME:-$HOME/.cache}/opencode/bin/opencode-pty" 2>/dev/null)" ;;
+		codex) d="$(readlink -f "${CODEX_HOME:-$HOME/.codex}/packages" 2>/dev/null)" ;;
+	esac
+	[[ -n $d && $e == "$d"/* ]] && return 0
+	[[ $2 == opencode-pty ]] && return 1
+	w="$(command -v "$2" 2>/dev/null)" && w="$(readlink -f "$w" 2>/dev/null)" || return 1
+	if [[ "$(head -c 2 "$w" 2>/dev/null)" == '#!' ]]; then
+		w="$(sed -nE 's|^[[:space:]]*exec[[:space:]]+"?(/[^"[:space:]]+)"?.*|\1|p' "$w" 2>/dev/null | head -n 1)"
+		[[ -n $w ]] && w="$(readlink -f "$w" 2>/dev/null)" || return 1
+	fi
+	[[ -n $w && $e == "$w" ]]
+}
+# codex_server PID: is PID Codex's shared command server, codex app-server, the real one?
+codex_server() {
+	proc_argv "$1" && [[ ${PROC_ARGV[0]##*/} == codex && ${PROC_ARGV[1]:-} == app-server ]] && real_exe "$1" codex
+}
+# opencode_host PID: is PID OpenCode's background service (opencode serve) or the daemon it runs
+# every command's shell in (opencode-pty), the real one? Not just by its command line, which a
+# program can make up for itself.
 opencode_host() {
-	local l=${1#"${1%%[![:space:]]*}"} w a
-	w=${l%% *}
-	case ${w##*/} in
-		opencode-pty) return 0 ;;
-		opencode) a=${l#"$w"}; a=${a#"${a%%[![:space:]]*}"}; [[ ${a%% *} == serve ]] ;;
+	proc_argv "$1" && ((${#PROC_ARGV[@]})) || return 1
+	case ${PROC_ARGV[0]##*/} in
+		opencode-pty) real_exe "$1" opencode-pty ;;
+		opencode) [[ ${PROC_ARGV[1]:-} == serve ]] && real_exe "$1" opencode ;;
 		*) return 1 ;;
 	esac
 }
@@ -415,46 +440,43 @@ opencode_host() {
 # OPENCODE_SESSION_ID for itself, and zsh runs a command's last part in its own process.
 # The pane is the one running opencode in that session's folder, titled with its title
 # ("OC | <title>"). opencode is asked only when that service is this user's (asked with none
-# running, it would start one). No record, no service of this user's, or no such pane: no
-# pane. Outside any opencode-pty shell, the one OpenCode pane in this folder.
+# running, it would start one). No record, no service of this user's, no such pane, or not in
+# a shell of its daemon at all: no pane, so the caller must pass --from.
 opencode_pane() {
 	local host=$1 pid=$ORIGIN sh="" pty="" srv sid="" j title="" dir="" id pp cwd hits=() locs=()
 	# The process whose parent is opencode-pty, on the way up from this one.
 	while [[ -n "$pid" && "$pid" != "$host" && "$pid" -gt 1 ]]; do
 		proc_ppid "$pid"; pp=$REPLY
-		[[ -n $pp ]] && proc_args "$pp" && [[ "$(opencode_word "$REPLY")" == opencode-pty ]] && { sh=$pid pty=$pp; break; }
+		[[ -n $pp ]] && proc_argv "$pp" && [[ ${PROC_ARGV[0]##*/} == opencode-pty ]] && real_exe "$pp" opencode-pty && { sh=$pid pty=$pp; break; }
 		pid=$pp
 	done
-	if [[ -n $sh ]]; then
-		# Its daemon's parent: this user's OpenCode service, the one opencode api asks.
-		proc_ppid "$pty"; srv=$REPLY
-		[[ -n $srv ]] && proc_args "$srv" && opencode_host "$REPLY" && [[ "$(opencode_word "$REPLY")" == opencode && " $REPLY " == *" --service "* ]] &&
-			[[ "$(ps -o uid= -p "$srv" 2>/dev/null | tr -d ' ')" == "$(id -u)" ]] && command -v opencode >/dev/null && command -v jq >/dev/null || return 0
-		# The session the service runs that shell for. It lists its shells by the folder their
-		# session is in, so it is asked in each OpenCode pane's folder (not where this runs: a
-		# command can cd elsewhere first), and the shell must be one of that folder's.
-		while read -r id pp cwd; do
-			[[ -n $cwd && " ${locs[*]-} " != *" $cwd "* && -n "$(pane_agent_pid "$pp" opencode)" ]] || continue
-			locs+=("$cwd")
-			sid="$(timeout 5 opencode api shell.list --param "location[directory]=$cwd" </dev/null 2>/dev/null |
-				jq -r --argjson p "$sh" --arg c "$cwd" 'first(.data[]? | select(.pid == $p and .status == "running" and .cwd == $c) | .metadata.sessionID // empty) // empty' 2>/dev/null)"
-			[[ -n $sid ]] && { dir=$cwd; break; }
-		done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}' 2>/dev/null)
-		[[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]] || return 0
-		j="$(timeout 5 opencode api session.get --param "sessionID=$sid" </dev/null 2>/dev/null |
-			jq -c '.data | select(.id) | {title: (.title // ""), directory: (.location.directory // "")}' 2>/dev/null)"
-		title="$(jq -r '.title' <<<"$j" 2>/dev/null)" || return 0
-		[[ -n $title && $title != *$'\n'* && "$(jq -r '.directory' <<<"$j" 2>/dev/null)" == "$dir" ]] || return 0
-	fi
+	[[ -n $sh ]] || return 0
+	# Its daemon's parent: this user's OpenCode service, the one opencode api asks.
+	proc_ppid "$pty"; srv=$REPLY
+	[[ -n $srv ]] && opencode_host "$srv" && [[ ${PROC_ARGV[0]##*/} == opencode && " ${PROC_ARGV[*]-} " == *" --service "* ]] &&
+		command -v opencode >/dev/null && command -v jq >/dev/null || return 0
+	# The session the service runs that shell for. It lists its shells by the folder their
+	# session is in, so it is asked in each OpenCode pane's folder (not where this runs: a
+	# command can cd elsewhere first), and the shell must be one of that folder's.
 	while read -r id pp cwd; do
-		[[ $cwd == "${dir:-$PWD}" && -n "$(pane_agent_pid "$pp" opencode)" ]] || continue
-		[[ -z $sid || "$(tmux display-message -p -t "$id" '#{pane_title}' 2>/dev/null)" == "OC | $title" ]] && hits+=("$id")
+		[[ -n $cwd && " ${locs[*]-} " != *" $cwd "* && -n "$(pane_agent_pid "$pp" opencode)" ]] || continue
+		locs+=("$cwd")
+		sid="$(timeout 5 opencode api shell.list --param "location[directory]=$cwd" </dev/null 2>/dev/null |
+			jq -r --argjson p "$sh" --arg c "$cwd" 'first(.data[]? | select(.pid == $p and .status == "running" and .cwd == $c) | .metadata.sessionID // empty) // empty' 2>/dev/null)"
+		[[ -n $sid ]] && { dir=$cwd; break; }
+	done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}' 2>/dev/null)
+	[[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]] || return 0
+	j="$(timeout 5 opencode api session.get --param "sessionID=$sid" </dev/null 2>/dev/null |
+		jq -c '.data | select(.id) | {title: (.title // ""), directory: (.location.directory // "")}' 2>/dev/null)"
+	title="$(jq -r '.title' <<<"$j" 2>/dev/null)" || return 0
+	[[ -n $title && $title != *$'\n'* && "$(jq -r '.directory' <<<"$j" 2>/dev/null)" == "$dir" ]] || return 0
+	while read -r id pp cwd; do
+		[[ $cwd == "$dir" && -n "$(pane_agent_pid "$pp" opencode)" ]] || continue
+		[[ "$(tmux display-message -p -t "$id" '#{pane_title}' 2>/dev/null)" == "OC | $title" ]] && hits+=("$id")
 	done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}' 2>/dev/null)
 	((${#hits[@]} == 1)) && echo "${hits[0]}"
 	return 0
 }
-# opencode_word ARGS: the base name of a command line's first word.
-opencode_word() { local l=${1#"${1%%[![:space:]]*}"}; l=${l%% *}; echo "${l##*/}"; }
 
 # Under load every process started costs time (a no-reply notice has 8 s for all of it), so a
 # process's parent and command line are read from /proc where there is one. The whole process
@@ -1512,15 +1534,14 @@ sender_identity() { # -> SENDER_PANE SENDER_SID
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
 		anc+="$pid "
 		pane_of "$pid" "$panes" && { SENDER_PANE=$REPLY; break; }
-		proc_args "$pid"
-		if [[ "$REPLY" == *codex*app-server* ]]; then
+		if codex_server "$pid"; then
 			# Codex's shared command server, outside any pane: the one Codex pane working here.
 			SENDER_PANE="$(codex_pane_here)"
 			[[ -n $SENDER_PANE ]] || return 1
 			SENDER_SID="$(session_id "$SENDER_PANE")"
 			return 0
 		fi
-		if opencode_host "$REPLY"; then
+		if opencode_host "$pid"; then
 			# OpenCode's shared server: the pane showing this command's session (opencode_pane).
 			SENDER_PANE="$(opencode_pane "$pid")"
 			[[ -n $SENDER_PANE ]] || return 1
@@ -1689,13 +1710,13 @@ sending_agent() {
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
 		anc+="$pid "
 		proc_args "$pid"; args=$REPLY
-		if [[ "$args" == *codex*app-server* ]]; then
+		if codex_server "$pid"; then
 			# Codex's shared command server, outside any pane: the one Codex pane working here.
 			AGENT_PANE="$(codex_pane_here)"
 			[[ -n $AGENT_PANE ]] && AGENT_SID="$(session_id "$AGENT_PANE")" && [[ -n $AGENT_SID ]] && return 0
 			return 1
 		fi
-		if opencode_host "$args"; then
+		if opencode_host "$pid"; then
 			# OpenCode's shared server, outside any pane or under the one that started it: the
 			# pane showing this command's session (opencode_pane), whichever pane is above.
 			AGENT_PANE="$(opencode_pane "$pid")"

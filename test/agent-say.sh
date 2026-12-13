@@ -449,10 +449,26 @@ check "a pane sharing its window leaves the window name alone" "[[ '$out' == *'w
 X=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T/cx" "$T/bin/codex")
 panes X
 sleep 0.5
-out=$(cd "$T/cx" && TMUX_PANE=$A bash -c 'exec -a "codex app-server" bash -c "\"\$0\" name delta; true" '"$ROOT/bin/agent-say" 2>&1)
+# The server is one of codex's own packages, as codex installs its app-server (its file, not
+# just its command line, is what agent-say checks): a copy of bash there, run as codex
+# app-server, the script app-server (found on PATH) running $CXRUN.
+export CODEX_HOME=$HOME/.codex
+mkdir -p "$HOME/.codex/packages/app-server-daemon/releases/0/bin" "$T/sbin" "$T/fake"
+CXBIN=$HOME/.codex/packages/app-server-daemon/releases/0/bin/codex
+cp "$(command -v bash)" "$CXBIN"
+printf '%s\n' 'eval "$CXRUN"' >"$T/sbin/app-server"
+out=$(cd "$T/cx" && TMUX_PANE=$A CXRUN="$ROOT/bin/agent-say name delta; true" PATH="$T/sbin:$PATH" "$CXBIN" app-server 2>&1)
 check "from inside codex's server, the codex pane in this directory is found ($out)" "[[ \$(tmux display -p -t $X '#{@agent}') == delta ]] && [[ \$(tmux display -p -t $A '#{@agent}') != delta ]]"
-out=$(cd "$T/cx" && TMUX_PANE=$A bash -c 'exec -a "codex app-server" bash -c "source \"\$1\"; if sender_identity; then echo \"\$SENDER_PANE\"; else echo none; fi" _ "$1"' _ "$ROOT/bin/agent-say" 2>&1)
+cxsender='source "$AS"; if sender_identity; then echo "$SENDER_PANE"; else echo none; fi'
+out=$(cd "$T/cx" && TMUX_PANE=$A AS=$ROOT/bin/agent-say CXRUN="$cxsender" PATH="$T/sbin:$PATH" "$CXBIN" app-server 2>&1)
 check "a send relayed on from inside codex's server comes from the codex pane in this directory, not the pane above it ($out)" "[[ \$out == $X ]]"
+# Something else run as codex app-server (here bash, by a link named codex), in the codex
+# pane's folder: not codex's server, so the pane it runs in is who sends, as for any program.
+ln -sf "$(command -v bash)" "$T/fake/codex"
+out=$(cd "$T/cx" && TMUX_PANE=$X AS=$ROOT/bin/agent-say CXRUN="$cxsender" PATH="$T/sbin:$PATH" "$T/fake/codex" app-server 2>&1)
+check "a program that only calls itself codex app-server is not credited to the codex pane ($out)" "[[ -n \$out && \$out != $X && \$out != none ]]"
+out=$(cd "$T/cx" && TMUX_PANE=$X AS=$ROOT/bin/agent-say CXRUN='source "$AS"; self_pane' PATH="$T/sbin:$PATH" "$T/fake/codex" app-server 2>&1)
+check "nor is it taken for that pane when it names a pane ($out)" "[[ -n \$out && \$out != $X ]]"
 sleep 1.5
 check "nothing typed while codex shows it is working" "! typed codex '/rename delta'"
 touch "$T/codex.idle"
@@ -488,8 +504,9 @@ echo "OpenCode: its prompt box, its working line, and which pane a command of it
 # sessions in $T/oc.sessions: session list (those in this folder only, as opencode does),
 # api session.get, and api session.update, which retitles its pane as the TUI does.
 cp "$(command -v bash)" "$T/abin/opencode"
-cat >"$T/bin/opencode" <<EOF
-#!$T/abin/opencode
+# Run as opencode runs on Arch: a wrapper script that execs the program by its full path.
+printf '#!/bin/sh\nexec %s %s "$@"\n' "$T/abin/opencode" "$T/opencode.sh" >"$T/bin/opencode"
+cat >"$T/opencode.sh" <<EOF
 case \${1:-} in
 	session) jq --arg d "\$PWD" '[.[] | select(.directory == \$d) | del(.pane)]' $T/oc.sessions; exit ;;
 	api)
@@ -518,7 +535,8 @@ while printf '\033[H\033[2J\n  ┃\n  ┃  ' && IFS= read -r line; do echo "\$li
 EOF
 chmod +x "$T/bin/opencode"
 # ocpty SID DIR CMD [ENV-SID]: CMD as OpenCode runs a command: in a shell of a stand-in
-# opencode-pty daemon, under a stand-in service ($OCSRV, else opencode serve --service), in DIR,
+# opencode-pty daemon (a copy of bash in opencode's cache), under the stand-in opencode run as
+# its service (opencode serve --service; $OCSRVFLAG instead of --service), in DIR,
 # started with OPENCODE_SESSION_ID=ENV-SID (SID when not given, none when empty). The service's
 # record of the shells it runs (oc.shells, its api shell.list) has it for session SID, while it
 # runs (no record when SID is empty).
@@ -535,10 +553,20 @@ cd "\$2" || exit 1
 wait \$c
 jq --argjson p \$c 'map(select(.pid != \$p))' $T/oc.shells >$T/oc.sh2 && mv $T/oc.sh2 $T/oc.shells
 EOF
-printf '%s\n' 'bash -c '\''exec -a "$0" bash "$@"'\'' "$OCPTY" "$OCDAEMON" "$@"; true' >"$T/ocsrv"
+export XDG_CACHE_HOME=$HOME/.cache
+OCPTYBIN=$XDG_CACHE_HOME/opencode/bin/opencode-pty/0/opencode-pty
+mkdir -p "${OCPTYBIN%/*}" "$T/sbin" "$T/fake" && cp "$(command -v bash)" "$OCPTYBIN"
+# The service: the script serve (found on PATH), run by opencode as opencode serve --service. It
+# runs $OCRUN, or else the daemon with the rest of its arguments.
+cat >"$T/sbin/serve" <<EOF
+[[ \${1:-} == --service ]] && shift
+[[ \${1:-} == --port ]] && shift 2
+[[ -z \${OCRUN:-} ]] || { eval "\$OCRUN"; exit; }
+$OCPTYBIN $T/ocdaemon "\$@"
+EOF
 cat >"$T/ocpty" <<EOF
 #!$(command -v bash)
-OCPTY="$T/opencode-pty daemon --runtime-dir $T" OCDAEMON=$T/ocdaemon exec -a "\${OCSRV:-$T/opencode serve --service}" bash $T/ocsrv "\$1" "\$2" "\$3" "\${4-\$1}"
+PATH=$T/sbin:\$PATH exec $T/abin/opencode serve \${OCSRVFLAG:---service} "\$1" "\$2" "\$3" "\${4-\$1}"
 EOF
 chmod +x "$T/ocpty"
 TR=$(cd "$T" && pwd -P)
@@ -582,11 +610,12 @@ ocpane() {
 		env -u AGENT_SAY_PANE TMUX_PANE="$OA" "$T/ocpty" "$1" "$2" "export OPENCODE_SESSION_ID=ses_a; bash -c 'source $ROOT/bin/agent-say && { $f; }'; true" ${4+"$4"} 2>/dev/null
 	fi
 }
-# ocserve DIR self|sa: the same, run by OpenCode's service itself, in no shell of its daemon.
+# ocserve DIR self|sa [OPENCODE]: the same, run by OpenCode's service itself (or by OPENCODE run as
+# opencode serve --service), in no shell of its daemon, in DIR.
 ocserve() {
 	local f='self_pane'
 	[[ $2 == sa ]] && f='if sending_agent; then echo "$AGENT_PANE"; else echo none; fi'
-	env -u AGENT_SAY_PANE TMUX_PANE="$OA" bash -c 'exec -a "$1 serve --service" bash -c "cd \"\$0\" && bash -c \"\$1\"; true" "$2" "$3"' _ "$T/opencode" "$1" "source $ROOT/bin/agent-say && { $f; }" 2>/dev/null
+	env -u AGENT_SAY_PANE TMUX_PANE="$OA" PATH="$T/sbin:$PATH" OCRUN="cd $1 && bash -c 'source $ROOT/bin/agent-say && { $f; }'; true" "${3:-$T/abin/opencode}" serve --service 2>/dev/null
 }
 check "from OpenCode's daemon, the pane is the one showing the shell's session, in its folder, though the command is in another" "[[ \$(ocpane ses_b $TR/oca self) == $OB ]]"
 check "and it is who sends, not the pane that started the daemon nor the session the command exports" "[[ \$(ocpane ses_b $TR/oca sa) == $OB ]]"
@@ -597,9 +626,12 @@ check "a session id opencode doesn't know: no pane" "[[ -z \$(ocpane ses_zzz $TR
 check "a shell whose last command sets another session's id, run in the shell's own process: the service's record decides" "[[ \$(ocpane ses_b $TR/oca self exec) == $OB && \$(ocpane ses_b $TR/oca sa exec) == $OB ]]"
 check "a shell the service has no record of: no pane, whatever its environment says" "[[ -z \$(ocpane '' $TR/ocb self ses_b) && \$(ocpane '' $TR/ocb sa ses_b) == none ]]"
 check "nor one with no session id at all, though one OpenCode pane is in its folder" "[[ -z \$(ocpane '' $TR/ocb self '') ]]"
-check "a daemon under no OpenCode service of this user's: no pane" "[[ -z \$(OCSRV='$T/opencode serve --port 0' ocpane ses_b $TR/ocb self) && \$(OCSRV='$T/opencode serve --port 0' ocpane ses_b $TR/ocb sa) == none ]]"
-check "run by OpenCode's service in no shell of its daemon: the one OpenCode pane in its folder" "[[ \$(ocserve $TR/ocb self) == $OB && \$(ocserve $TR/ocb sa) == $OB ]]"
-check "and with two there, none" "[[ -z \$(ocserve $TR/oca self) && \$(ocserve $TR/oca sa) == none ]]"
+check "a daemon under no OpenCode service of this user's: no pane" "[[ -z \$(OCSRVFLAG='--port 0' ocpane ses_b $TR/ocb self) && \$(OCSRVFLAG='--port 0' ocpane ses_b $TR/ocb sa) == none ]]"
+check "run by OpenCode's service in no shell of its daemon: no pane, though one OpenCode pane is in its folder" "[[ -z \$(ocserve $TR/ocb self) && \$(ocserve $TR/ocb sa) == none ]]"
+# Something else run as opencode serve --service (bash, by a link named opencode), in an
+# OpenCode pane's folder: not OpenCode's service, so the pane it runs in is who sends.
+ln -sf "$(command -v bash)" "$T/fake/opencode"
+check "a program that only calls itself opencode serve is not credited to the OpenCode pane in its folder" "o=\$(ocserve $TR/ocb self $T/fake/opencode) && [[ -n \$o && \$o != $OB ]] && [[ \$(ocserve $TR/ocb sa $T/fake/opencode) != $OB ]]"
 out=$(env -u AGENT_SAY_PANE TMUX_PANE="$OA" "$T/ocpty" ses_b "$TR/oca" "export OPENCODE_SESSION_ID=ses_a; $ROOT/bin/agent-say name bee; true" 2>&1)
 check "name from inside OpenCode names its own pane ($out)" "[[ \$(tmux display -p -t $OB '#{@agent}') == bee && \$(tmux display -p -t $OA '#{@agent}') != bee ]]"
 check "and retitles its session through opencode's API" "grep -qxF 'api session.update --param sessionID=ses_b -d {\"title\":\"bee\"}' $T/oc.api && [[ \$out == *\"opencode session renamed to 'bee'\"* ]]"
