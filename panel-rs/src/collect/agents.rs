@@ -11,8 +11,8 @@ use super::sh::{self, Bytes};
 use super::{m, n, procs, G};
 use crate::compat::{re, Ere};
 
-pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(y/n\\)|\\[y/n\\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\\. submit answers|enter (select|confirm|submit|choose)[^[:alnum:]]{1,8}esc (back|cancel|close)";
-pub const W_RE: &str = "esc to interrupt|ctrl\\+c to interrupt";
+pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(y/n\\)|\\[y/n\\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\\. submit answers|enter (select|confirm|submit|choose)[^[:alnum:]]{1,8}esc (back|cancel|close)|△ permission required";
+pub const W_RE: &str = "esc to interrupt|ctrl\\+c to interrupt|esc interrupt";
 pub const UUID_RE: &str = "/claude-[0-9]+/[^/]+/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)";
 pub const LIM_MON: &[u8] = b" jan feb mar apr may jun jul aug sep oct nov dec";
 pub const LIM_RE: &str = "(resets|try again at)( at)? ((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ([0-9]{1,2})(st|nd|rd|th)?,( ([0-9]{4}),?)? )?([0-9]{1,2})(:([0-9]{2}))? ?([ap]m)?( \\(([A-Za-z][A-Za-z0-9_+/-]*)\\))?";
@@ -52,6 +52,10 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
             && re("^(❯|›|>) ?").is_match(&nb)
             && !(re("^(❯|›|>)[[:space:]]+[0-9]+\\.").is_match(s) || re("^(❯|›|>)[[:space:]]{2,}[^[:space:]]").is_match(s))
         {
+            prompt = true;
+        }
+        // OpenCode's prompt is a box, its bottom edge ╹▀▀▀; a dialog over it has none.
+        if cnt <= 6 && re("^[[:space:]]*╹▀").is_match(s) {
             prompt = true;
         }
     }
@@ -621,6 +625,84 @@ impl G {
     }
 
     /// snapshot_cmd PID: a command Claude Code started still runs under PID
+    /// oc_run PID ARGS...: opencode ARGS in PID's folder, with its home and XDG folders
+    fn oc_run(pid: &[u8], args: &[&[u8]]) -> Bytes {
+        let d = sh::cmdsub(&sh::readlink(&sh::path(&[b"/proc/", pid, b"/cwd"])).unwrap_or_default());
+        if !d.starts_with(b"/") {
+            return Vec::new();
+        }
+        let mut argv: Vec<Bytes> = vec![b"env".to_vec(), b"-C".to_vec(), d];
+        for e in super::environ(pid).unwrap_or_default() {
+            if [&b"HOME=/"[..], b"XDG_DATA_HOME=/", b"XDG_CONFIG_HOME=/", b"XDG_STATE_HOME=/", b"XDG_CACHE_HOME=/"].iter().any(|k| e.starts_with(k)) {
+                argv.push(e);
+            }
+        }
+        for a in [&b"timeout"[..], b"5", b"opencode"].iter().chain(args.iter()) {
+            argv.push(a.to_vec());
+        }
+        let av: Vec<&[u8]> = argv.iter().map(|x| x.as_slice()).collect();
+        sh::run(&av).out
+    }
+
+    /// oc_served UID: an OpenCode background service (opencode serve --service) runs as UID
+    fn oc_served(&self, uid: &[u8]) -> bool {
+        self.t.args.iter().any(|(p, args)| {
+            if self.t.uid.get(p).map(|v| v.as_slice()) != Some(uid) || !sh::contains(args, b"opencode serve ") {
+                return false;
+            }
+            let a = super::gather::words(args);
+            a.len() >= 2 && sh::basename(&a[0]) == b"opencode" && a[1] == b"serve" && sh::contains(&sh::path(&[b" ", args, b" "]), b" --service ")
+        })
+    }
+
+    /// opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM for PID
+    fn opencode_look(&mut self, pid: &[u8], pane: &[u8]) {
+        if !(m("^[0-9]+$", pid) && self.t.uid.get(pid).map(|v| v.as_slice()).unwrap_or(b"") == self.uid.as_slice()) {
+            return;
+        }
+        if !Self::secs_since(self.oc_at.get(pid)) {
+            return;
+        }
+        self.oc_at.insert(pid.to_vec(), sh::seconds());
+        for c in [&mut self.oc_ctx, &mut self.oc_acct, &mut self.oc_lim] {
+            c.insert(pid.to_vec(), Vec::new());
+        }
+        // Its command starts the background service when none runs (and waits on it): asked
+        // only while one does, so a panel never starts one.
+        if !self.oc_served(&self.uid.clone()) {
+            return;
+        }
+        let t = sh::cmdsub(&sh::tm(&[b"display-message", b"-p", b"-t", pane, b"#{pane_title}"]).out);
+        let d = sh::cmdsub(&sh::readlink(&sh::path(&[b"/proc/", pid, b"/cwd"])).unwrap_or_default());
+        if t.len() > 5 && t.starts_with(b"OC | ") && !d.is_empty() {
+            let out = Self::oc_run(pid, &[b"session", b"list", b"--format", b"json"]);
+            let sid = jq::oc_sid(&out, &String::from_utf8_lossy(&t[5..]), &String::from_utf8_lossy(&d)).map(|x| sh::cmdsub(x.as_bytes())).unwrap_or_default();
+            if m("^ses_[A-Za-z0-9]{1,64}$", &sid) {
+                let arg = sh::path(&[b"sessionID=", &sid]);
+                let out = Self::oc_run(pid, &[b"api", b"experimental.session.contextUsage", b"--param", &arg]);
+                let l = jq::oc_window(&out).unwrap_or_default();
+                let r = sh::read_ws(l.as_bytes(), 2, b" \t\n");
+                self.oc_ctx.insert(pid.to_vec(), ctx_pct(&r[0], &r[1]));
+            }
+        }
+        let out = Self::oc_run(pid, &[b"api", b"experimental.usage.limits"]);
+        let l = jq::oc_limits(&out).unwrap_or_default();
+        let r = sh::read_delim(l.as_bytes(), 3, 0x1f);
+        let mut e = r[0].clone();
+        if let Some(i) = e.iter().position(|&c| c == b'@') {
+            e.truncate(i);
+        }
+        let e = crate::compat::substr(&e, 0, Some(12)).unwrap_or_default();
+        if m("^[A-Za-z0-9._+-]+$", &e) {
+            self.oc_acct.insert(pid.to_vec(), e);
+        }
+        let pl = plan_clean(&r[2]);
+        if m("^[0-9]{1,12}$", &r[1]) {
+            let pl = if pl.is_empty() { b"-".to_vec() } else { pl };
+            self.oc_lim.insert(pid.to_vec(), sh::path(&[&r[1], b" ", &pl]));
+        }
+    }
+
     fn snapshot_cmd(&self, pid: &[u8]) -> bool {
         let mut q: std::collections::VecDeque<Bytes> = self.t.children(pid).iter().cloned().collect();
         while let Some(p) = q.pop_front() {
@@ -1392,6 +1474,9 @@ impl G {
             if !ro.is_empty() {
                 return self.ctx_cached(&ro, codex_ctx_file).unwrap_or_default();
             }
+        } else if kind == b"opencode" {
+            self.opencode_look(apid, pane);
+            return self.oc_ctx.get(apid).cloned().unwrap_or_default();
         }
         Vec::new()
     }
@@ -1466,6 +1551,12 @@ impl G {
         } else if kind == b"codex" {
             f = self.cx_file.clone();
             limv = if f.is_empty() { Vec::new() } else { self.lim_cached(&f, codex_limit_file) };
+        } else if kind == b"opencode" {
+            // Its server says a limit holds it now, and when the last one lifts.
+            let Some(l) = self.oc_lim.get(apid).filter(|v| !v.is_empty()).cloned() else { return Vec::new() };
+            let r = sh::read_ws(&l, 2, b" \t\n");
+            self.p.lim.insert(i, r[0].clone());
+            return if self.now() >= n(&r[0]) { b"ready".to_vec() } else { b"limit".to_vec() };
         } else {
             return Vec::new();
         }
@@ -1602,6 +1693,8 @@ impl G {
                 self.p.acct[iu] = self.claude_acct(&apid).0;
             } else if kind == b"codex" {
                 self.p.acct[iu] = self.codex_acct(&apid).0;
+            } else if kind == b"opencode" {
+                self.p.acct[iu] = self.oc_acct.get(&apid).cloned().unwrap_or_default();
             }
             if st == b"waiting" && !lk.csu.is_empty() {
                 self.p.w_since.insert(i, lk.csu.clone());
@@ -1658,6 +1751,10 @@ mod tests {
             "Ready to submit your answers?\n1. Submit answers",
             "Enter select · Esc back",
             "Ctrl+C to interrupt",
+            "  ┃  △ Permission required\n  ┃\n  ┃   Allow once   Always allow   Reject   ⇆ select  enter confirm\n  ┃",
+            "Would you like to?\n  ┃\n  ┃  Build · Model\n  ╹▀▀▀▀\n  ~/w   17.4K (2%)  ctrl+p commands",
+            "x\n  ╹▀▀▀\n   ■■⬝⬝ esc interrupt   ctrl+p commands",
+            "a\nb\nc\nd\ne\nf\n  ╹▀▀▀\ng\nh\ni\nj\nk\nl\nwould you like to",
         ];
         for c in cases {
             let theirs = bash(&format!("{}\nmapfile -t L <<<\"$1\"; lines_state L; printf %s \"$LSTATE\"", f), &[c.as_bytes()]);

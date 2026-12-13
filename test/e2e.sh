@@ -196,6 +196,40 @@ t new-window -d -t agent -n rp2 "bash -c 'exec -a \"\$0\" cat' $T/inst/panel-rs/
 t new-window -d -t agent -n rp3 "bash -c 'exec -a \"\$0\" cat --' $T/inst/vendor/bin/tmux-revive-panel"
 sleep 0.5
 
+# A stand-in OpenCode TUI: it answers `opencode session list --format json` from the data dir in
+# its environment, as the real one does from its database, and otherwise records how it was
+# launched and stays running, as `opencode ARGS` (a flag first). Each pane is titled as the real
+# TUI titles its own: "OC | <session title>".
+cat >"$T/bin/opencode" <<EOF
+#!/usr/bin/env bash
+[[ \$1 == session && \$2 == list ]] && exec cat "\${XDG_DATA_HOME:-\$HOME/.local/share}/opencode/list.json"
+echo "\$PWD \$*" >>"$T/opencode-launches"
+exec -a "\$0" bash -c 'while :; do sleep 1; done' "\$0" "\$@"
+EOF
+chmod +x "$T/bin/opencode"
+mkdir -p "$T/ocdata/opencode" "$T/ocdir" "$T/ocalone" "$T/ocother"
+oc_pane() { # oc_pane WINDOW DIR TITLE [ARGS]: a stand-in OpenCode in its own window of session oc
+	local w=$1 d=$2 ti=$3; shift 3
+	if t has-session -t oc 2>/dev/null; then t new-window -d -t "oc:$w" -c "$d" "env XDG_DATA_HOME=$T/ocdata opencode $*"
+	else t new-session -d -s oc -c "$d" "env XDG_DATA_HOME=$T/ocdata opencode $*"; fi
+	[[ -n $ti ]] && t select-pane -t "oc:$w" -T "$ti"
+}
+oc_pane 0 "$T/ocdir" 'OC | Alpha'
+oc_pane 1 "$T/ocdir" 'OC | Beta'
+oc_pane 2 "$T/ocdir" 'OC | Beta' --session ses_fromargv --auto
+oc_pane 3 "$T/ocdir" 'OC | Gamma'
+oc_pane 4 "$T/ocalone" ''
+sleep 0.5
+ocnow=$(($(date +%s) * 1000))
+jq -n --arg d "$T/ocdir" --arg a "$T/ocalone" --arg o "$T/ocother" --argjson n "$ocnow" '[
+	{id: "ses_gamma1", title: "Gamma", updated: ($n + 3000), directory: $d},
+	{id: "ses_gamma2", title: "Gamma", updated: ($n + 2000), directory: $d},
+	{id: "ses_alpha", title: "Alpha", updated: ($n + 1000), directory: $d},
+	{id: "ses_beta", title: "Beta", updated: $n, directory: $d},
+	{id: "ses_alphaelsewhere", title: "Alpha", updated: ($n + 9000), directory: $o},
+	{id: "ses_recent", title: "Delta", updated: ($n + 5000), directory: $a},
+	{id: "ses_old", title: "Old", updated: 1000, directory: $a}]' >"$T/ocdata/opencode/list.json"
+
 echo "save"
 HOME=$FAKEHOME bash "$ROOT/scripts/save.sh" manual --quiet
 state=$REVIVE_DIR/last/state.json
@@ -223,6 +257,15 @@ if ((AGENTS)); then
 	pkill -f "$T/bin/codex"; pkill -f "$T/bin/cursor-agent"
 fi
 
+ocw() { jq -r --argjson w "$1" '.sessions[] | select(.name == "oc") | .windows[] | select(.index == $w) | .panes[0] | '"${2:-.cmd}" "$state"; }
+check "opencode: its pane's title names its session: that one, exact" "[[ \$(ocw 0) == 'XDG_DATA_HOME=$T/ocdata '*'opencode --session ses_alpha' && \$(ocw 0 '.detail | \"\(.exact) \(.how)\"') == 'true title' ]]"
+check "opencode: two in one directory, titled apart: each its own session" "[[ \$(ocw 1) == *'opencode --session ses_beta' && \$(ocw 0 .kind) == opencode && \$(ocw 1 .kind) == opencode ]]"
+check "opencode: --session on its command line: that one, exact, --auto kept" "[[ \$(ocw 2) == *'opencode --session ses_fromargv --auto' && \$(ocw 2 '.detail.how') == argv ]]"
+check "opencode: a title two sessions share, others in its directory: no session guessed" "[[ \$(ocw 3) == 'XDG_DATA_HOME=$T/ocdata '*'opencode --continue' && \$(ocw 3 '.detail.sessionId') == null ]]"
+check "opencode: alone in its directory, untitled: the newest since it started, marked inexact" "[[ \$(ocw 4) == *'opencode --session ses_recent' && \$(ocw 4 '.detail.exact') == false ]]"
+check "opencode: where its sessions are kept is recorded, for restore" "[[ \$(ocw 0 .detail.dataDir) == '$T/ocdata/opencode' ]]"
+pkill -f "$T/bin/opencode"
+
 echo "reboot"
 gone "$T/sock"
 pkill -f "$T/bin/claude"
@@ -244,6 +287,7 @@ sessions=$(t list-sessions -F '#{session_name}' | sort | tr '\n' ' ')
 want='agent work '
 ((AGENTS)) && want='agent cu cx work '
 ((NVIM)) && want=${want/work /ed work }
+want=${want/work /oc work } # the stand-in OpenCode panes
 check "sessions back, placeholder gone ($sessions)" "[[ '$sessions' == '$want' ]]"
 check "work has 2 windows" "[[ \$(t list-windows -t work | wc -l) -eq 2 ]]"
 check "first window has 2 panes" "[[ \$(t list-panes -t work:0 | wc -l) -eq 2 ]]"
@@ -269,6 +313,8 @@ if ((AGENTS)); then
 	check "codex panes relaunched into their threads" "grep -q 'codexA resume 01aaaaaa-1111' $T/codex-launches && grep -q 'codexB resume 01aaaaaa-2222' $T/codex-launches"
 	check "cursor relaunched into its chat" "grep -q 'cur --resume chat-abc123 --model gpt-9' $T/cursor-launches"
 fi
+
+check "opencode panes relaunched into their sessions" "grep -qx '$T/ocdir --session ses_alpha' $T/opencode-launches && grep -qx '$T/ocdir --session ses_fromargv --auto' $T/opencode-launches && grep -qx '$T/ocdir --continue' $T/opencode-launches"
 
 if ((NVIM)); then
 	for _ in $(seq 30); do [[ -n $(nvsock) ]] && break; sleep 0.2; done
@@ -940,6 +986,31 @@ printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"task_complete"}}
 check "codex: its turn complete: nothing" "[[ \$(cuts codex -) == - ]]"
 printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"task_started"}}\n' "$(ts '-7 days')" >"$cxr"
 check "codex: a turn started a week before the snapshot, never ended: interrupted" "[[ \$(cuts codex -) == interrupted ]]"
+# OpenCode's turn, from its database (session_v2), never its server: still busy, never gone idle;
+# or stopped at or after the snapshot. Without the database, or its columns: nothing.
+OCD=$CH/ocdata/opencode
+ocuts() {
+	HOME=$CH bash -c 'saved_s=$1; source <(sed -n "/^cut_short() {/,/^}/p" "$2"); cut_short "$3"; echo "${CUT:--}"' _ \
+		"$(date -d '-10 seconds' +%s)" "$ROOT/scripts/restore.sh" \
+		"{\"kind\":\"opencode\",\"cmd\":\"opencode --session ses_cut1\",\"detail\":{\"sessionId\":\"ses_cut1\",\"dataDir\":\"$OCD\"}}"
+}
+ms() { echo $(($(date -d "$1" +%s) * 1000)); }
+ocdb() { mkdir -p "$OCD"; : >"$OCD/opencode.db.new"; sqlite3 "$OCD/opencode.db.new" "$1" && mv -f "$OCD/opencode.db.new" "$OCD/opencode.db"; }
+ocrow() { ocdb "create table session_v2(id text primary key, time_busy integer, time_idle integer, idle_outcome text); insert into session_v2 values ('ses_cut1', $1, $2, '$3')"; }
+if command -v sqlite3 >/dev/null; then
+	ocrow "$(ms '-1 minute')" "$(ms '-2 minutes')" succeeded
+	check "opencode: a turn busy and never gone idle: interrupted" "[[ \$(ocuts) == interrupted ]]"
+	ocrow "$(ms '-3 minutes')" "$(ms '-2 minutes')" succeeded
+	check "opencode: its turn done: nothing" "[[ \$(ocuts) == - ]]"
+	ocrow "$(ms '-1 minute')" "$(ms '-2 seconds')" interrupted
+	check "opencode: stopped at the snapshot: interrupted" "[[ \$(ocuts) == interrupted ]]"
+	ocrow "$(ms '-1 day')" "$(ms '-23 hours')" interrupted
+	check "opencode: stopped by you a day before: nothing" "[[ \$(ocuts) == - ]]"
+	ocdb "create table session_v2(id text primary key, title text); insert into session_v2 values ('ses_cut1', 'x')"
+	check "opencode: a database without those columns: nothing" "[[ \$(ocuts) == - ]]"
+	mv -f "$OCD/opencode.db" "$OCD/moved.db"
+	check "opencode: no database: nothing" "[[ \$(ocuts) == - ]]"
+fi
 
 # What the restore then sends, as agent-say types it: into a session that has loaded (an agent
 # in its pane, its screen settled, a Claude Code's record saying idle), as tmux-revive, needing

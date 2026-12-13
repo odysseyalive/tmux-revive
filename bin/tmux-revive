@@ -73,7 +73,13 @@ tmx() {
 	exec tmux "$@"
 }
 
-agent_kind() { # agent_kind ARGS -> claude/codex/cursor/crush/gemini or nothing (as panel.sh does)
+agent_kind() { # agent_kind ARGS -> claude/codex/cursor/crush/gemini/opencode or nothing (as panel.sh does)
+	local w=${1%% *}
+	# OpenCode's TUI, never a subcommand (serve, run...): alone, or a flag, path or . first.
+	if [[ ${w##*/} == opencode ]]; then
+		case " ${1#"$w"} " in "  " | "  -"* | "  /"* | "  ."* | "  ~"*) echo opencode ;; esac
+		return
+	fi
 	case " $1 " in
 	*app-server*) ;;
 	*/claude\ * | " claude "* | *" claude --"*) echo claude ;;
@@ -516,7 +522,7 @@ list)
 		mark=" "
 		[[ $d == "$cur" ]] && mark="*"
 		jq -r --arg m "$mark" --arg id "${d##*/}" \
-			'"\($m) \($id)  \(.saved_at)  \(.reason)  \([.sessions[].windows[].panes[]] | length) panes, \([.sessions[].windows[].panes[] | select(.kind | test("^(claude|codex|cursor|crush|gemini)$"))] | length) agents"' \
+			'"\($m) \($id)  \(.saved_at)  \(.reason)  \([.sessions[].windows[].panes[]] | length) panes, \([.sessions[].windows[].panes[] | select(.kind | test("^(claude|codex|cursor|crush|gemini|opencode)$"))] | length) agents"' \
 			"$d/state.json" 2>/dev/null
 	done
 	;;

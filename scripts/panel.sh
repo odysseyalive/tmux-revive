@@ -887,11 +887,14 @@ shell_job() {
 # on a multi-select's Submit seemed to answer it, and the panel stopped there. Its "Ready to
 # submit your answers?" line is gone in newer ones: its "1. Submit answers" choice is still there.
 # Codex's dialogs end in key hints instead: "enter select · esc back", "Enter select, Esc cancel".
-Q_RE='do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\. submit answers|enter (select|confirm|submit|choose)[^[:alnum:]]{1,8}esc (back|cancel|close)'
-W_RE='esc to interrupt|ctrl\+c to interrupt'
+# OpenCode's permission ask: "△ Permission required" over "Allow once   Always allow   Reject".
+# Working, OpenCode says "esc interrupt".
+Q_RE='do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\. submit answers|enter (select|confirm|submit|choose)[^[:alnum:]]{1,8}esc (back|cancel|close)|△ permission required'
+W_RE='esc to interrupt|ctrl\+c to interrupt|esc interrupt'
 # The line a question's dialog starts under: a horizontal rule, or the top of a box.
 
-agent_kind() { # agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini or nothing (as agent-say does)
+agent_kind() { # agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/opencode or nothing (as agent-say does)
+	local -a w=()
 	AKIND=""
 	case " $1 " in
 	*app-server*) ;;
@@ -900,6 +903,11 @@ agent_kind() { # agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini or n
 	*cursor-agent*) AKIND=cursor ;;
 	*/crush\ * | " crush "*) AKIND=crush ;;
 	*/gemini\ * | *" gemini "*) AKIND=gemini ;;
+	*/opencode\ * | " opencode "*)
+		# OpenCode's TUI alone: opencode, then nothing, a flag or a folder. Not its subcommands
+		# (serve, run, session...), nor opencode-pty.
+		read -ra w <<<"$1"
+		[[ ${w[0]##*/} == opencode && (${#w[@]} == 1 || ${w[1]} == [-/.~]*) ]] && AKIND=opencode ;;
 	esac
 }
 
@@ -1031,6 +1039,64 @@ codex_acct() { # codex_acct PID -> ACCT: its account's name, PLAN: its plan, or 
 	fi
 	# The id_token's middle part, base64url without its padding, is JSON naming the address.
 	acct_read "$1" "${CX_CDIR[$1]}/auth.json" "$CX_TOKEN_JQ"' | .email // empty | strings' "$CX_PLAN_JQ"
+}
+# OpenCode keeps its sessions in its server, asked through its own command: its TUI names the
+# session in the pane's title ("OC | <title>"), and the one session of that title in its folder
+# (opencode session list) is it; the server says how full its context is (of the whole window,
+# as Codex's), its plan's usage limits and the workspace signed in (opencode api). Only this
+# user's: another user's would be answered by this user's server. Each asked for again no
+# sooner than every 30 s. OC_LIM: "RESET PLAN" while a limit holds it, when the last of its
+# limits held lifts.
+declare -A OC_AT=() OC_CTX=() OC_ACCT=() OC_LIM=()
+oc_run() { # oc_run PID ARGS...: opencode ARGS in PID's folder, with its home and XDG folders
+	local e d
+	local -a v=()
+	d=$(readlink "/proc/$1/cwd" 2>/dev/null) && [[ $d == /* ]] || return 0
+	while IFS= read -r -d '' e; do
+		case $e in HOME=/* | XDG_DATA_HOME=/* | XDG_CONFIG_HOME=/* | XDG_STATE_HOME=/* | XDG_CACHE_HOME=/*) v+=("$e") ;; esac
+	done 2>/dev/null <"/proc/$1/environ"
+	shift
+	env -C "$d" ${v[@]+"${v[@]}"} timeout 5 opencode "$@" 2>/dev/null </dev/null
+}
+# Its command starts the background service when none runs (and waits on it): asked only while
+# one does, so a panel never starts one.
+oc_served() { # oc_served UID: an OpenCode background service (opencode serve --service) runs as UID
+	local p
+	local -a a=()
+	for p in "${!PARGS[@]}"; do
+		[[ ${PUID[$p]:-} == "$1" && ${PARGS[$p]} == *opencode\ serve\ * ]] || continue
+		read -ra a <<<"${PARGS[$p]}"
+		[[ ${a[0]##*/} == opencode && ${a[1]:-} == serve && " ${PARGS[$p]} " == *" --service "* ]] && return 0
+	done
+	return 1
+}
+opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM for PID
+	local t d sid u w r e pl
+	[[ $1 =~ ^[0-9]+$ && ${PUID[$1]:-} == "$UID" ]] || return 0
+	[[ -z ${OC_AT[$1]:-} ]] || ((SECONDS - OC_AT[$1] >= 30)) || return 0
+	OC_AT[$1]=$SECONDS OC_CTX[$1]="" OC_ACCT[$1]="" OC_LIM[$1]=""
+	oc_served "$UID" || return 0
+	t=$(tm display-message -p -t "$2" '#{pane_title}' 2>/dev/null)
+	d=$(readlink "/proc/$1/cwd" 2>/dev/null)
+	if [[ $t == "OC | "?* && -n $d ]]; then
+		sid=$(oc_run "$1" session list --format json | jq -r --arg t "${t#OC | }" --arg d "$d" \
+			'[.[]? | objects | select(.title == $t and .directory == $d)] | if length == 1 then .[0].id | strings else empty end' 2>/dev/null)
+		if [[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]]; then
+			read -r u w < <(oc_run "$1" api experimental.session.contextUsage --param "sessionID=$sid" | jq -r '.data.window | objects
+				| select((.measured | type) == "number" and (.limit | type) == "number" and .measured >= 0 and .measured < 1e15 and .limit < 1e15)
+				| "\(.measured | floor) \(.limit | floor)"' 2>/dev/null)
+			OC_CTX[$1]=$(ctx_pct "${u:-}" "${w:-}")
+		fi
+	fi
+	IFS=$'\x1f' read -r e r pl < <(oc_run "$1" api experimental.usage.limits | jq -r '.data | objects | . as $d
+		| ([keys[] as $k | select($k != "workspace" and ($d[$k] | type) == "object" and ([$d[$k][] | objects | select(has("limited"))] | length) > 0) | $k] | first // "") as $p
+		| ([($d[$p] // {})[] | objects | select(.limited == true) | .resetsAt | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor] | max // "") as $r
+		| [($d.workspace | objects | .name | strings) // "", ($r | tostring), $p] | map(gsub("[\u0000-\u001f]"; "")) | join("\u001f")' 2>/dev/null)
+	e=${e:-} e=${e%%@*} e=${e:0:12}
+	[[ $e =~ ^[A-Za-z0-9._+-]+$ ]] && OC_ACCT[$1]=$e
+	pl=${pl:-} pl=${pl//[^A-Za-z0-9._\/:+-]/_} pl=${pl:0:80}
+	[[ ${r:-} =~ ^[0-9]{1,12}$ ]] && OC_LIM[$1]="$r ${pl:--}"
+	return 0
 }
 # Claude Code's record says idle between turns even while agents it started in the background
 # (the Agent tool's run_in_background, background shells) go on working, and it has no field
@@ -1600,6 +1666,9 @@ ctx_left() { # ctx_left KIND AGENT_PID PANE PID... -> CTX: percent of its contex
 		codex_rollout "$apid"
 		CX_FILE=$ROLLOUT
 		[[ -n $ROLLOUT ]] && ctx_cached "$ROLLOUT" codex_ctx_file ;;
+	opencode)
+		opencode_look "$apid" "$pane"
+		CTX=${OC_CTX[$apid]:-} ;;
 	esac
 }
 
@@ -1761,6 +1830,14 @@ limit_look() {
 	codex)
 		f=${CX_FILE:-}
 		[[ -n $f ]] && lim_cached "$f" codex_limit_file ;;
+	opencode)
+		# Its server says a limit holds it now, and when the last one lifts.
+		[[ -n ${OC_LIM[$apid]:-} ]] || return 1
+		read -r r pl <<<"${OC_LIM[$apid]}"
+		P_LIM[i]=$r
+		now_s
+		if ((NOW >= r)); then LST=ready; else LST=limit; fi
+		return 0 ;;
 	*) return 1 ;;
 	esac
 	[[ -n $f && -n $LIMV ]] || return 1
@@ -1825,6 +1902,8 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 		# A menu's cursor isn't it: on a numbered choice, or set apart by a gap, as on a
 		# multi-select's "❯    Submit" (read as the prompt, Enter there left the question).
 		if ((n <= 6)) && [[ ${_LS_L[i]//$'\xc2\xa0'/ } =~ ^(❯|›|\>)\ ? ]] && ! [[ ${_LS_L[i]} =~ ^(❯|›|\>)[[:space:]]+[0-9]+\. || ${_LS_L[i]} =~ ^(❯|›|\>)[[:space:]]{2,}[^[:space:]] ]]; then prompt=1; fi
+		# OpenCode's prompt is a box, its bottom edge ╹▀▀▀; a dialog over it has none.
+		((n <= 6)) && [[ ${_LS_L[i]} =~ ^[[:space:]]*╹▀ ]] && prompt=1
 	done
 	shopt -s nocasematch
 	if ((!prompt)) && [[ $tail =~ $Q_RE ]]; then LSTATE=asking
@@ -2001,7 +2080,7 @@ agents_look() {
 		[[ $st == waiting ]] && limit_look "$kind" "$apid" "$i"
 		[[ -z $LST && $kind == codex && $st == waiting && -n $CX_FILE ]] && codex_waits "$CX_FILE" "$apid" && st=working
 		P_STATE[i]=$st P_CTX[i]=$CTX
-		case $kind in claude) claude_acct "$apid" && P_ACCT[i]=$ACCT ;; codex) codex_acct "$apid" && P_ACCT[i]=$ACCT ;; esac
+		case $kind in claude) claude_acct "$apid" && P_ACCT[i]=$ACCT ;; codex) codex_acct "$apid" && P_ACCT[i]=$ACCT ;; opencode) P_ACCT[i]=${OC_ACCT[$apid]:-} ;; esac
 		# Waiting on you: since when its record says, and whether a message from another
 		# session started the turn that ended there.
 		if [[ $st == waiting && -n $CSU ]]; then

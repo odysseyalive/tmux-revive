@@ -139,7 +139,8 @@ cut_short() {
 	CUT="" ARTS=0
 	[[ -n $saved_s ]] || return 0
 	read -r kind sid st < <(jq -r '[.kind, .detail.sessionId // "-", .detail.status // "-"] | @tsv' <<<"$1")
-	[[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 0
+	if [[ $kind == opencode ]]; then [[ $sid =~ ^ses_[A-Za-z0-9]+$ ]] || return 0
+	else [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 0; fi
 	case $kind in
 	claude)
 		home=$(jq -r '.detail.configDir // empty' <<<"$1")
@@ -217,6 +218,16 @@ cut_short() {
 			| if .payload.type == "task_started" then "interrupted"
 			elif .payload.type == "turn_aborted" and $t >= $saved - 5 then "interrupted"
 			else empty end' 2>/dev/null) ;;
+	opencode)
+		# Its database, as save found it (never its server, which a restore must not start):
+		# a turn still busy, never gone idle; or one stopped at or after the snapshot. No
+		# database, table or column: nothing.
+		home=$(jq -r '.detail.dataDir // empty' <<<"$1")
+		[[ $home == /* ]] || home=$HOME/.local/share/opencode
+		f=$home/opencode.db
+		[[ -f $f ]] && command -v sqlite3 >/dev/null || return 0
+		CUT=$(timeout 3 sqlite3 -readonly -separator ' ' "file:$f?mode=ro" "select coalesce(time_busy, 0), coalesce(time_idle, 0), coalesce(idle_outcome, '-') from session_v2 where id = '$sid'" 2>/dev/null |
+			awk -v saved="$saved_s" '$1 > $2 { print "interrupted"; exit } $3 == "interrupted" && $2 / 1000 >= saved - 5 { print "interrupted" }') ;;
 	esac
 	[[ $CUT == declined || $CUT == interrupted ]] || CUT=""
 	[[ $tasks == tasks ]] && CUT=${CUT:+$CUT,}tasks
@@ -299,7 +310,7 @@ while read -r sjson; do
 				at=$(jq -r '.agent_at // empty' <<<"$pjson")
 				[[ $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && tm set-option -p -t "$last" @agent-at "$at"
 			fi
-			if [[ $(jq -r '.kind' <<<"$pjson") =~ ^(claude|codex|cursor|crush|gemini)$ ]]; then
+			if [[ $(jq -r '.kind' <<<"$pjson") =~ ^(claude|codex|cursor|crush|gemini|opencode)$ ]]; then
 				((agents++))
 				cut_short "$pjson"
 				[[ -n $CUT ]] || ((ARTS)) && cut_panes+=("$last") cut_kinds+=("${CUT:--}")

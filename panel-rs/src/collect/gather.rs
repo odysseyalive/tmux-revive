@@ -11,7 +11,7 @@ use std::collections::HashMap;
 /// The pane list's -F, as gather passes it
 pub const PANES_FMT: &[u8] = b"#{pane_id}\t#{session_name}:#{window_index}.#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent}";
 
-/// agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini or nothing (as agent-say does)
+/// agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/opencode or nothing (as agent-say does)
 pub fn agent_kind(args: &[u8]) -> &'static [u8] {
     // case " $1 " in
     let s = sh::path(&[b" ", args, b" "]);
@@ -29,6 +29,16 @@ pub fn agent_kind(args: &[u8]) -> &'static [u8] {
         b"crush"
     } else if has("/gemini ") || has(" gemini ") {
         b"gemini"
+    } else if has("/opencode ") || starts(" opencode ") {
+        // OpenCode's TUI alone: opencode, then nothing, a flag or a folder. Not its
+        // subcommands (serve, run, session...), nor opencode-pty.
+        let w = words(args);
+        let tui = w.first().is_some_and(|a| sh::basename(a) == b"opencode") && w.get(1).is_none_or(|a| matches!(a.first(), Some(b'-' | b'/' | b'.' | b'~')));
+        if tui {
+            b"opencode"
+        } else {
+            b""
+        }
     } else {
         b""
     }
@@ -375,11 +385,26 @@ pub mod tests {
         let cases: &[&[u8]] = &[
             b"claude", b"/usr/bin/claude --resume x", b"node /x/claude", b"claude --x", b"bash -c claude", b"codex", b"/a/codex exec",
             b"codex app-server", b"x cursor-agent", b"crush", b"/b/crush", b"gemini", b"node /g/gemini y", b"run gemini now", b"", b"claudex",
-            b"sh -c claude --dangerously", b"x/codex",
+            b"sh -c claude --dangerously", b"x/codex", b"opencode", b"/usr/lib/opencode/opencode", b"opencode --session ses_x", b"opencode -c",
+            b"opencode /dir", b"opencode .", b"opencode ~/w", b"opencode serve --service", b"opencode run fix it", b"opencode session list",
+            b"/x/opencode-pty/0.6/opencode-pty daemon --runtime-dir /r", b"opencode-pty daemon", b"opencode auth", b"opencode mini", b"/usr/lib/opencode/opencode serve",
+            b"bash -c opencode", b"xopencode", b"opencode  --auto",
         ];
         for c in cases {
             let theirs = bash(&format!("{}\nagent_kind \"$1\"; printf %s \"$AKIND\"", f), &[c]);
             assert_eq!(agent_kind(c), theirs.as_slice(), "{:?}", String::from_utf8_lossy(c));
+        }
+    }
+
+    /// OpenCode's TUI is an agent, its subcommands and opencode-pty aren't (the rule agent-say,
+    /// save.sh and tmux-revive share)
+    #[test]
+    fn agent_kind_opencode_tui_only() {
+        for c in ["opencode", "/usr/lib/opencode/opencode", "opencode --session ses_x", "opencode -c", "opencode /dir", "opencode .", "opencode ~/w"] {
+            assert_eq!(agent_kind(c.as_bytes()), b"opencode", "{}", c);
+        }
+        for c in ["opencode serve --service", "opencode run fix it", "opencode session list", "opencode-pty daemon", "opencode auth", "opencode mini", "xopencode"] {
+            assert_eq!(agent_kind(c.as_bytes()), b"", "{}", c);
         }
     }
 

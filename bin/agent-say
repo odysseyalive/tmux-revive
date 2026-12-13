@@ -4,7 +4,7 @@
 #
 #   agent-say name [name]              tag the current pane (e.g. claude, codex); also renames
 #                                      its window and the agent's session (Claude Code, Codex,
-#                                      Cursor; Crush and Gemini have no rename command).
+#                                      Cursor, OpenCode; Crush and Gemini have no rename command).
 #                                      No name: use the agent session's own name.
 #   agent-say list                     show tagged panes
 #   agent-say <to> <message...>        send; <to> is a name, a %pane-id, or name@ssh-host
@@ -362,7 +362,9 @@ HOSTKEY_FILES="${AGENT_SAY_HOSTKEY_FILES:-/etc/ssh/ssh_host_*_key.pub}"
 # $TMUX_PANE is only a fallback: Codex runs commands in a shared app-server daemon whose
 # $TMUX_PANE belongs to whichever pane started the daemon, so there it would name the
 # wrong pane. Inside that daemon the pane is the one Codex pane working in this directory;
-# with none or several, we return nothing and the caller must pass --from.
+# with none or several, we return nothing and the caller must pass --from. OpenCode is the
+# same (its shared server, opencode serve, runs every pane's commands), and there the pane
+# is the one showing the command's session (opencode_pane).
 self_pane() {
 	if [[ -n "${AGENT_SAY_PANE:-}" ]]; then echo "$AGENT_SAY_PANE"; return; fi
 	local panes pid=$ORIGIN hit
@@ -372,6 +374,10 @@ self_pane() {
 		proc_args "$pid"
 		if [[ "$REPLY" == *codex*app-server* ]]; then
 			codex_pane_here
+			return 0
+		fi
+		if opencode_host "$REPLY"; then
+			opencode_pane "$pid"
 			return 0
 		fi
 		proc_ppid "$pid"; pid=$REPLY
@@ -388,6 +394,67 @@ codex_pane_here() {
 	((${#hits[@]} == 1)) && echo "${hits[0]}"
 	return 0
 }
+
+# OpenCode's shared server (opencode serve) or the daemon it runs every command's shell in
+# (opencode-pty), by the first word of the command line: never what a message says.
+opencode_host() {
+	local l=${1#"${1%%[![:space:]]*}"} w a
+	w=${l%% *}
+	case ${w##*/} in
+		opencode-pty) return 0 ;;
+		opencode) a=${l#"$w"}; a=${a#"${a%%[![:space:]]*}"}; [[ ${a%% *} == serve ]] ;;
+		*) return 1 ;;
+	esac
+}
+# opencode_pane HOST-PID: the pane of the OpenCode command this runs in, HOST-PID being the
+# server or daemon above it (opencode_host). OpenCode runs each command in a shell of its
+# daemon, opencode-pty, under its background service (opencode serve --service), which keeps
+# a record of each shell it runs: its pid and the session it runs for (opencode api
+# shell.list). The session is the one that record gives the shell this runs in (the process
+# whose parent is opencode-pty), never what any environment says: a command can set
+# OPENCODE_SESSION_ID for itself, and zsh runs a command's last part in its own process.
+# The pane is the one running opencode in that session's folder, titled with its title
+# ("OC | <title>"). opencode is asked only when that service is this user's (asked with none
+# running, it would start one). No record, no service of this user's, or no such pane: no
+# pane. Outside any opencode-pty shell, the one OpenCode pane in this folder.
+opencode_pane() {
+	local host=$1 pid=$ORIGIN sh="" pty="" srv sid="" j title="" dir="" id pp cwd hits=() locs=()
+	# The process whose parent is opencode-pty, on the way up from this one.
+	while [[ -n "$pid" && "$pid" != "$host" && "$pid" -gt 1 ]]; do
+		proc_ppid "$pid"; pp=$REPLY
+		[[ -n $pp ]] && proc_args "$pp" && [[ "$(opencode_word "$REPLY")" == opencode-pty ]] && { sh=$pid pty=$pp; break; }
+		pid=$pp
+	done
+	if [[ -n $sh ]]; then
+		# Its daemon's parent: this user's OpenCode service, the one opencode api asks.
+		proc_ppid "$pty"; srv=$REPLY
+		[[ -n $srv ]] && proc_args "$srv" && opencode_host "$REPLY" && [[ "$(opencode_word "$REPLY")" == opencode && " $REPLY " == *" --service "* ]] &&
+			[[ "$(ps -o uid= -p "$srv" 2>/dev/null | tr -d ' ')" == "$(id -u)" ]] && command -v opencode >/dev/null && command -v jq >/dev/null || return 0
+		# The session the service runs that shell for. It lists its shells by the folder their
+		# session is in, so it is asked in each OpenCode pane's folder (not where this runs: a
+		# command can cd elsewhere first), and the shell must be one of that folder's.
+		while read -r id pp cwd; do
+			[[ -n $cwd && " ${locs[*]-} " != *" $cwd "* && -n "$(pane_agent_pid "$pp" opencode)" ]] || continue
+			locs+=("$cwd")
+			sid="$(timeout 5 opencode api shell.list --param "location[directory]=$cwd" </dev/null 2>/dev/null |
+				jq -r --argjson p "$sh" --arg c "$cwd" 'first(.data[]? | select(.pid == $p and .status == "running" and .cwd == $c) | .metadata.sessionID // empty) // empty' 2>/dev/null)"
+			[[ -n $sid ]] && { dir=$cwd; break; }
+		done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}' 2>/dev/null)
+		[[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]] || return 0
+		j="$(timeout 5 opencode api session.get --param "sessionID=$sid" </dev/null 2>/dev/null |
+			jq -c '.data | select(.id) | {title: (.title // ""), directory: (.location.directory // "")}' 2>/dev/null)"
+		title="$(jq -r '.title' <<<"$j" 2>/dev/null)" || return 0
+		[[ -n $title && $title != *$'\n'* && "$(jq -r '.directory' <<<"$j" 2>/dev/null)" == "$dir" ]] || return 0
+	fi
+	while read -r id pp cwd; do
+		[[ $cwd == "${dir:-$PWD}" && -n "$(pane_agent_pid "$pp" opencode)" ]] || continue
+		[[ -z $sid || "$(tmux display-message -p -t "$id" '#{pane_title}' 2>/dev/null)" == "OC | $title" ]] && hits+=("$id")
+	done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}' 2>/dev/null)
+	((${#hits[@]} == 1)) && echo "${hits[0]}"
+	return 0
+}
+# opencode_word ARGS: the base name of a command line's first word.
+opencode_word() { local l=${1#"${1%%[![:space:]]*}"}; l=${l%% *}; echo "${l##*/}"; }
 
 # Under load every process started costs time (a no-reply notice has 8 s for all of it), so a
 # process's parent and command line are read from /proc where there is one. The whole process
@@ -437,10 +504,21 @@ pane_of() {
 	return 1
 }
 
-# Which agent a command line runs, if any: AK=claude, codex, cursor, crush, gemini or nothing.
-# (Codex's shared command server, codex app-server, is none: it is no pane's agent.)
+# Which agent a command line runs, if any: AK=claude, codex, cursor, crush, gemini, opencode
+# or nothing. (Codex's shared command server, codex app-server, is none: it is no pane's agent.)
+# OpenCode by its first word, and only its TUI: opencode with nothing after it, or a flag or a
+# folder (-, /, ., ~), never a subcommand (serve, run, session, ...) nor opencode-pty.
 agent_cmd() {
 	AK=""
+	local l=${1#"${1%%[![:space:]]*}"} w a
+	w=${l%% *}
+	case ${w##*/} in
+		opencode)
+			a=${l#"$w"}; a=${a#"${a%%[![:space:]]*}"}
+			case $a in "" | [-/.~]*) AK=opencode ;; esac
+			return 0 ;;
+		opencode-*) return 0 ;;
+	esac
 	case " $1 " in
 		*app-server*) ;;
 		*/claude\ * | " claude "* | *" claude --"*) AK=claude ;;
@@ -518,9 +596,13 @@ claude_record() {
 }
 
 # The name the agent in a pane already gave its session, if any.
-session_name() { # session_name KIND PID
-	local f db
+session_name() { # session_name KIND PID [PANE]
+	local f db t
 	case $1 in
+		opencode)
+			# OpenCode titles its pane with its session's title.
+			t="$(tmux display-message -p -t "${3:-}" '#{pane_title}' 2>/dev/null)"
+			[[ $t == "OC | "?* ]] && echo "${t#OC | }" ;;
 		claude)
 			f="$(claude_record "$2")"
 			[[ -n $f ]] && jq -r 'select(.nameSource == "user") | .name // empty' "$f" 2>/dev/null ;;
@@ -541,6 +623,20 @@ input_empty() {
 	cy="$(tmux display-message -p -t "$1" '#{cursor_y}')" || return 1
 	line="$(tmux capture-pane -e -p -t "$1" | sed -n "$((cy + 1))p")"
 	line="${line//$'\xc2\xa0'/ }" # Claude Code follows its ❯ with a no-break space
+	# OpenCode draws its prompt as a box, each row starting with ┃, the cursor on one of them:
+	# empty when every row of it down to the cursor's is, or shows only its "Ask anything…".
+	if [[ "$(sed "s/${e}\[[0-9;:]*m//g" <<<"$line")" =~ ^([[:space:]]*)┃ ]]; then
+		local lead=${BASH_REMATCH[1]} r
+		local -a rows=()
+		mapfile -t rows < <(tmux capture-pane -p -t "$1" | sed -n "1,$((cy + 1))p")
+		for ((r = ${#rows[@]} - 1; r >= 0; r--)); do
+			[[ ${rows[r]} == "$lead┃"* ]] || break
+			rest=${rows[r]#"$lead┃"}
+			rest=${rest#"${rest%%[![:space:]]*}"}; rest=${rest%"${rest##*[![:space:]]}"}
+			[[ -z $rest || $rest =~ ^Ask\ anything…(\ \".*\")?$ ]] || return 1
+		done
+		return 0
+	fi
 	# Drop the prompt sign and the space after it, with any styling around them.
 	[[ "$line" =~ ^(${e}\[[0-9\;]*m)*(❯|›|[>])(${e}\[[0-9\;]*m)*(\ (.*))?$ ]] || return 1
 	rest="${BASH_REMATCH[5]}" # tmux trims trailing spaces: an empty prompt can be just the sign
@@ -566,7 +662,24 @@ agent_idle() { # agent_idle PANE KIND PID PREVIOUS-SCREEN -> prints the screen; 
 	input_empty "$1" || return 1
 	[[ $2 == claude ]] && return 0
 	! grep -v '^[[:space:]]*$' <<<"$screen" | tail -n 15 | grep -qiE \
-		'esc to (interrupt|cancel)|ctrl\+c to (interrupt|cancel)|yes, proceed|do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|trust (this|the) folder'
+		'esc to (interrupt|cancel)|esc interrupt|ctrl\+c to (interrupt|cancel)|yes, proceed|do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|trust (this|the) folder'
+}
+
+# opencode_rename PANE PID NAME: retitle the OpenCode session shown in PANE (its agent PID, run
+# as this user), the one session in the pane's folder with the title its pane shows.
+opencode_rename() {
+	local t cwd sid
+	[[ "$(ps -o uid= -p "$2" 2>/dev/null | tr -d ' ')" == "$(id -u)" ]] && command -v opencode >/dev/null && command -v jq >/dev/null || return 1
+	t="$(session_name opencode "$2" "$1")" && [[ -n $t ]] || return 1
+	cwd="$(tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null)" && [[ -n $cwd ]] || return 1
+	sid="$(cd "$cwd" 2>/dev/null && timeout 5 opencode session list --format json </dev/null 2>/dev/null |
+		jq -r --arg t "$t" --arg d "$cwd" '[.[]? | select(.title == $t and .directory == $d) | .id] | if length == 1 then .[0] else empty end' 2>/dev/null)"
+	[[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]] || return 1
+	timeout 5 opencode api session.update --param "sessionID=$sid" -d "$(jq -nc --arg t "$3" '{title: $t}')" </dev/null >/dev/null 2>&1
+}
+# opencode_busy PANE: does OpenCode show it is working (its "esc interrupt"), or an approval?
+opencode_busy() {
+	tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | grep -qiE 'esc interrupt|allow (once|always)'
 }
 
 # claude_status PID: what this Claude Code's record says it is doing (idle, busy, waiting), or
@@ -623,7 +736,7 @@ check_target() {
 		[[ "$SHELLS" == *" $cmd "* ]] && ! fg_agent "${ppid:-}" &&
 			die "no agent is running in $to ($p), just a $cmd prompt that would run the message as a command; not sent"
 		[[ -n "${ppid:-}" && -n "$(pane_agent_pid "$ppid")" ]] ||
-			die "no agent (claude, codex, cursor, crush, gemini) is running in $to ($p), just ${cmd:-nothing}, which would take the message as its own input; not sent"
+			die "no agent (claude, codex, cursor, crush, gemini, opencode) is running in $to ($p), just ${cmd:-nothing}, which would take the message as its own input; not sent"
 		[[ "$mode" == 1 ]] || return 0
 		((i >= MODE_WAIT * 2)) && soft_die "$to ($p) is scrolled back in copy mode (press q there to leave it)"
 		sleep 0.5
@@ -1399,6 +1512,22 @@ sender_identity() { # -> SENDER_PANE SENDER_SID
 	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
 		anc+="$pid "
 		pane_of "$pid" "$panes" && { SENDER_PANE=$REPLY; break; }
+		proc_args "$pid"
+		if [[ "$REPLY" == *codex*app-server* ]]; then
+			# Codex's shared command server, outside any pane: the one Codex pane working here.
+			SENDER_PANE="$(codex_pane_here)"
+			[[ -n $SENDER_PANE ]] || return 1
+			SENDER_SID="$(session_id "$SENDER_PANE")"
+			return 0
+		fi
+		if opencode_host "$REPLY"; then
+			# OpenCode's shared server: the pane showing this command's session (opencode_pane).
+			SENDER_PANE="$(opencode_pane "$pid")"
+			[[ -n $SENDER_PANE ]] || return 1
+			[[ -z "${CODEX_THREAD_ID:-}" ]] || return 2
+			SENDER_SID="$(session_id "$SENDER_PANE")"
+			return 0
+		fi
 		proc_ppid "$pid"; pid=$REPLY
 	done
 	[[ -n $SENDER_PANE ]] || return 1
@@ -1564,6 +1693,14 @@ sending_agent() {
 			# Codex's shared command server, outside any pane: the one Codex pane working here.
 			AGENT_PANE="$(codex_pane_here)"
 			[[ -n $AGENT_PANE ]] && AGENT_SID="$(session_id "$AGENT_PANE")" && [[ -n $AGENT_SID ]] && return 0
+			return 1
+		fi
+		if opencode_host "$args"; then
+			# OpenCode's shared server, outside any pane or under the one that started it: the
+			# pane showing this command's session (opencode_pane), whichever pane is above.
+			AGENT_PANE="$(opencode_pane "$pid")"
+			[[ -n $AGENT_PANE ]] && AGENT_SID="$(session_id "$AGENT_PANE")" && [[ -n $AGENT_SID ]] && return 0
+			AGENT_PANE=""
 			return 1
 		fi
 		agent_cmd "$args"; [[ -n $AK ]] && agent=1
@@ -2329,15 +2466,18 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 	take_pane_lock "$target"
 	check_target "$target" "$to"
 	# Someone typing in that pane: wait for them to send or clear it, so the message isn't
-	# typed on top of their draft. (Claude Code and Codex, whose prompts we can read.) A Claude
+	# typed on top of their draft. (Claude Code, Codex and OpenCode, whose prompts we can read.) A Claude
 	# Code with a dialog of its own open (its record says "waiting": a question being answered,
 	# here or from the panel's peek, or an approval) is waited out too: what is typed then goes
 	# into the dialog, or is left in the prompt unsent once the dialog takes the Enter.
 	read -r tkind tapid < <(pane_agent_pid "$(tmux display-message -p -t "$target" '#{pane_pid}')") || true
-	if [[ "${tkind:-}" == claude || "${tkind:-}" == codex ]]; then
+	if [[ "${tkind:-}" == claude || "${tkind:-}" == codex || "${tkind:-}" == opencode ]]; then
 		for ((i = 0; ; i++)); do
 			if [[ $tkind == claude ]] && claude_waiting "$tapid"; then
 				((i >= TYPING_WAIT * 2)) && soft_die "$to ($target) has a question or approval open"
+			elif [[ $tkind == opencode ]] && opencode_busy "$target"; then
+				# OpenCode working, or asking: nothing is typed into it until it's done.
+				((i >= TYPING_WAIT * 2)) && soft_die "$to ($target) is working"
 			else
 				input_empty "$target" && break
 				((i >= TYPING_WAIT * 2)) && soft_die "someone is typing in $to ($target)"
@@ -2633,7 +2773,7 @@ case "$cmd" in
 		p="$(self_pane)"; [[ -n "$p" ]] || die "can't tell which pane this is: run it in the pane's terminal, or set AGENT_SAY_PANE=%<id> (see: agent-say list)"
 		read -r kind apid < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}')") || true
 		if [[ -z "$newname" ]]; then
-			[[ -n "${kind:-}" ]] && newname="$(session_name "$kind" "$apid")"
+			[[ -n "${kind:-}" ]] && newname="$(session_name "$kind" "$apid" "$p")"
 			[[ -n "$newname" ]] || die "usage: agent-say name <name> (this pane's ${kind:-shell} session has no name of its own to use)"
 		fi
 		valid_name "$newname" || die "'$newname' can't be a name: use letters, digits and . _ - : + =, starting with a letter or digit (and not one of:$RESERVED)"
@@ -2664,6 +2804,15 @@ case "$cmd" in
 					# land mid-turn. The helper waits for it to finish.
 					detach _rename "$p" "$kind" "$apid" "$newname"
 					echo "$kind session will be renamed to '$newname' as soon as it is idle"
+				fi ;;
+			opencode)
+				# By its server's API, at once: nothing is typed into the pane.
+				if [[ "$(session_name opencode "$apid" "$p")" == "$newname" ]]; then
+					: # already its name
+				elif opencode_rename "$p" "$apid" "$newname"; then
+					echo "opencode session renamed to '$newname'"
+				else
+					echo "opencode session couldn't be renamed; only the pane and window were named"
 				fi ;;
 			crush | gemini) echo "$kind has no rename command; only the pane and window were named" ;;
 		esac ;;

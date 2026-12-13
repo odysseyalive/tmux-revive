@@ -543,6 +543,23 @@ check "and ~/.bashrc puts ~/.local/bin first" "grep -qxF \"case \\\":\\\$PATH:\\
 check "and terminals open now are told" "said 'exec \$SHELL -l'"
 own "$T/ib"
 check "a new enough system tmux: no PATH line" "((rc == 0)) && grep -qF tmux-revive $H/.bashrc && ! grep -q 'PATH=' $H/.bashrc"
+# OpenCode is told about agent-say in its global AGENTS.md, beside the user's own text, and its
+# opencode.json is left alone (its shell runs agent-say without asking); uninstall takes only ours.
+fresh
+OC=$H/.config/opencode
+mkdir -p "$H/.local/bin" "$OC" && : >"$H/.bashrc"
+printf '#!/bin/sh\n[ "$1" = -V ] && { echo "tmux 3.8"; exit 0; }\nexit 1\n' >"$H/.local/bin/tmux" && chmod +x "$H/.local/bin/tmux"
+printf '# My rules\n\nKeep replies short.\n' >"$OC/AGENTS.md"
+printf '{"theme": "system", "permission": {"bash": "ask"}}\n' >"$OC/opencode.json" && cp "$OC/opencode.json" "$T/oc.json"
+inst env REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-no" sh "$T/repo/install.sh"; rc=$?
+check "opencode: install adds the agent-say note to its AGENTS.md, the user's text kept" \
+	"((rc == 0)) && grep -qxF '<!-- >>> tmux-revive agent-say >>> -->' $OC/AGENTS.md && grep -qF -- '--from NAME' $OC/AGENTS.md && grep -qxF 'Keep replies short.' $OC/AGENTS.md && grep -qxF '# My rules' $OC/AGENTS.md"
+check "opencode: and its opencode.json is left as it was" "cmp -s $OC/opencode.json $T/oc.json"
+inst env REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-no" sh "$T/repo/install.sh"
+check "opencode: installed again, one note" "[[ \$(grep -cxF '<!-- >>> tmux-revive agent-say >>> -->' $OC/AGENTS.md) == 1 ]]"
+inst sh "$T/repo/install.sh" --uninstall; rc=$?
+check "opencode: uninstall takes only its note" \
+	"((rc == 0)) && ! grep -q 'tmux-revive\|agent-say' $OC/AGENTS.md && [[ \$(cat $OC/AGENTS.md) == \$(printf '# My rules\n\nKeep replies short.') ]] && cmp -s $OC/opencode.json $T/oc.json"
 stops "a pinned version is asked for again the same way" "| REVIVE_VERSION=1.0.0 sh" PATH="$T/notmux" REVIVE_OS_RELEASE="$T/osr/arch" REVIVE_VERSION=1.0.0
 inst env PATH="$T/notmux" sh "$T/repo/install.sh" --uninstall; rc=$?
 check "uninstall doesn't need tmux" "((rc == 0)) && said 'uninstalled'"

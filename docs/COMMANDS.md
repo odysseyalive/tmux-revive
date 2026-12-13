@@ -46,7 +46,7 @@ Installer options go after `sh -s --`:
 |---|---|
 | `--uninstall` | remove tmux-revive |
 | `--purge` | uninstall and delete your saves too |
-| `--no-config` | don't touch tmux.conf, shell rc files, or Claude Code / Codex settings |
+| `--no-config` | don't touch tmux.conf, shell rc files, or the settings for Claude Code, Codex or OpenCode |
 
 For example:
 
@@ -71,7 +71,7 @@ There's nothing new to learn. Work in tmux the way you always have, detach or
 close the terminal, shut down, and when you come back, type `tmux`. Everything
 reopens: sessions, windows, splits, the programs running in them, and your AI
 agents in the exact conversation they were in. That covers Claude Code (Remote
-Control link and all) and Codex.
+Control link and all), Codex and OpenCode.
 
 The installer adds a small `tmux` wrapper to your shell. A bare `tmux` outside
 tmux, and `tmux attach`, go to `tmux-revive open`. Every other tmux command
@@ -249,7 +249,7 @@ there, so a question on that computer can't pull you away from what you're doing
 
 `agent-say` lets an agent in one tmux pane send a message to an agent in another
 pane, and the answer finds its way back on its own. It works across accounts, and
-across different AI interfaces like Claude Code and Codex.
+across AI tools like Claude Code, Codex and OpenCode.
 
 First, give each pane a name. You only do this once. Press **N** in the panel,
 or in Claude Code, type this into its prompt:
@@ -271,7 +271,7 @@ Then just ask your agent in plain words:
 
 | Command | What it does |
 |---|---|
-| `agent-say name [name]` | name this pane. It also renames its window and the agent's session (Claude Code, Codex). With no name, it uses the agent session's own name |
+| `agent-say name [name]` | name this pane. It also renames the window and the agent's session in Claude Code, Codex or OpenCode. With no name, it uses the name the session already has |
 | `agent-say list` | every pane and its name |
 | `agent-say <to> <message...>` | send. `<to>` is a name, a `%pane-id`, or `name@ssh-host` |
 | `agent-say <to> -` | send the message read from stdin |

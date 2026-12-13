@@ -451,6 +451,8 @@ panes X
 sleep 0.5
 out=$(cd "$T/cx" && TMUX_PANE=$A bash -c 'exec -a "codex app-server" bash -c "\"\$0\" name delta; true" '"$ROOT/bin/agent-say" 2>&1)
 check "from inside codex's server, the codex pane in this directory is found ($out)" "[[ \$(tmux display -p -t $X '#{@agent}') == delta ]] && [[ \$(tmux display -p -t $A '#{@agent}') != delta ]]"
+out=$(cd "$T/cx" && TMUX_PANE=$A bash -c 'exec -a "codex app-server" bash -c "source \"\$1\"; if sender_identity; then echo \"\$SENDER_PANE\"; else echo none; fi" _ "$1"' _ "$ROOT/bin/agent-say" 2>&1)
+check "a send relayed on from inside codex's server comes from the codex pane in this directory, not the pane above it ($out)" "[[ \$out == $X ]]"
 sleep 1.5
 check "nothing typed while codex shows it is working" "! typed codex '/rename delta'"
 touch "$T/codex.idle"
@@ -479,6 +481,166 @@ AGENT_SAY_PANE=$A say delta "redraw" >/dev/null 2>&1; sleep 0.5
 out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say delta "cursor far right" 2>&1)
 check "an empty prompt with the cursor far right is not taken for typing ($out)" "[[ '$out' == sent* ]]"
 rm -f "$T/codex.farcursor"; AGENT_SAY_PANE=$A say delta "redraw" >/dev/null 2>&1; sleep 0.3
+
+echo "OpenCode: its prompt box, its working line, and which pane a command of its shared server comes from"
+# A stand-in opencode: as the TUI, a prompt box (rows starting with ┃) that records each line
+# typed, after a working screen ("esc interrupt") while $T/oc.busy is there. As the CLI, the
+# sessions in $T/oc.sessions: session list (those in this folder only, as opencode does),
+# api session.get, and api session.update, which retitles its pane as the TUI does.
+cp "$(command -v bash)" "$T/abin/opencode"
+cat >"$T/bin/opencode" <<EOF
+#!$T/abin/opencode
+case \${1:-} in
+	session) jq --arg d "\$PWD" '[.[] | select(.directory == \$d) | del(.pane)]' $T/oc.sessions; exit ;;
+	api)
+		echo "\$*" >>$T/oc.api
+		id=\${4#sessionID=}
+		case \$2 in
+			session.get) jq -e --arg i "\$id" '.[] | select(.id == \$i) | {data: {id, title, location: {directory}}}' $T/oc.sessions; exit ;;
+			shell.list) # by the folder of their session, as opencode lists them: none with no location
+				l=; [[ \${3:-} == --param && \${4:-} == 'location[directory]='* ]] && l=\${4#*=}
+				jq --arg l "\$l" '{location: {}, data: [.[] | select(\$l != "" and .cwd == \$l)]}' $T/oc.shells; exit ;;
+			session.update)
+				[[ ! -e $T/oc.update-fails ]] || exit 1
+				t=\$(jq -r .title <<<"\$6") || exit 1
+				jq --arg i "\$id" --arg t "\$t" 'map(if .id == \$i then .title = \$t else . end)' $T/oc.sessions >$T/oc.s2 && mv $T/oc.s2 $T/oc.sessions
+				p=\$(jq -r --arg i "\$id" '.[] | select(.id == \$i) | .pane // empty' $T/oc.sessions)
+				[[ -z \$p ]] || tmux select-pane -t "\$p" -T "OC | \$t"
+				exit ;;
+		esac
+		exit 1 ;;
+esac
+if [[ -e $T/oc.busy ]]; then
+	printf '\033[H\033[2J\n  ┃\n  ┃\n  ┃  Build\n   ■■■⬝⬝⬝ esc interrupt\033[3;4H'
+	while [[ -e $T/oc.busy ]]; do sleep 0.2; done
+fi
+while printf '\033[H\033[2J\n  ┃\n  ┃  ' && IFS= read -r line; do echo "\$line" >>$T/opencode.typed; done
+EOF
+chmod +x "$T/bin/opencode"
+# ocpty SID DIR CMD [ENV-SID]: CMD as OpenCode runs a command: in a shell of a stand-in
+# opencode-pty daemon, under a stand-in service ($OCSRV, else opencode serve --service), in DIR,
+# started with OPENCODE_SESSION_ID=ENV-SID (SID when not given, none when empty). The service's
+# record of the shells it runs (oc.shells, its api shell.list) has it for session SID, while it
+# runs (no record when SID is empty).
+echo '[]' >"$T/oc.shells"
+cat >"$T/ocdaemon" <<EOF
+cd "\$2" || exit 1
+(
+	# Started in its session's folder (or DIR, for a session opencode doesn't know); its
+	# command then runs in DIR, as one that cds there first does.
+	d=\$(jq -r --arg s "\$1" 'first(.[] | select(.id == \$s) | .directory) // empty' $T/oc.sessions)
+	[[ -z \$1 ]] || jq --argjson p "\$BASHPID" --arg s "\$1" --arg c "\${d:-\$PWD}" '. + [{pid: \$p, status: "running", cwd: \$c, metadata: {sessionID: \$s}}]' $T/oc.shells >$T/oc.sh2 && mv $T/oc.sh2 $T/oc.shells
+	exec env -u OPENCODE_SESSION_ID \${4:+OPENCODE_SESSION_ID=\$4} bash -c "\$3"
+) & c=\$!
+wait \$c
+jq --argjson p \$c 'map(select(.pid != \$p))' $T/oc.shells >$T/oc.sh2 && mv $T/oc.sh2 $T/oc.shells
+EOF
+printf '%s\n' 'bash -c '\''exec -a "$0" bash "$@"'\'' "$OCPTY" "$OCDAEMON" "$@"; true' >"$T/ocsrv"
+cat >"$T/ocpty" <<EOF
+#!$(command -v bash)
+OCPTY="$T/opencode-pty daemon --runtime-dir $T" OCDAEMON=$T/ocdaemon exec -a "\${OCSRV:-$T/opencode serve --service}" bash $T/ocsrv "\$1" "\$2" "\$3" "\${4-\$1}"
+EOF
+chmod +x "$T/ocpty"
+TR=$(cd "$T" && pwd -P)
+mkdir -p "$TR/oca" "$TR/ocb" "$TR/ocd"
+oc_kinds() {
+	bash -c 'source "$1"
+		for c in opencode /usr/lib/opencode/opencode "opencode --session ses_x" "opencode -c" "opencode /some/dir" "opencode ." "opencode ~/p"; do
+			agent_cmd "$c"; [[ $AK == opencode ]] || { echo "not taken: $c"; exit 1; }
+		done
+		for c in "opencode serve --service" "opencode run fix it" "opencode run ask claude --x" "opencode session list" "/x/opencode-pty daemon --name y" "opencode auth" "opencode mini" "opencode-foo"; do
+			agent_cmd "$c"; [[ -z $AK ]] || { echo "taken: $c ($AK)"; exit 1; }
+		done' _ "$ROOT/bin/agent-say"
+}
+check "only OpenCode's TUI is an agent: opencode, with nothing, a flag or a folder after it; no subcommand, nor opencode-pty" "oc_kinds"
+
+OA=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "$T/bin/opencode")
+OB=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/ocb" "$T/bin/opencode")
+OC=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "$T/bin/opencode")
+touch "$T/oc.busy"
+OD=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/ocd" "$T/bin/opencode")
+panes OA OB OC OD
+tmux select-pane -t "$OA" -T "OC | alpha-work"; tmux select-pane -t "$OB" -T "OC | beta work"
+tmux select-pane -t "$OC" -T "OC | gamma work"; tmux select-pane -t "$OD" -T "OC | delta"
+jq -n --arg a "$TR/oca" --arg b "$TR/ocb" --arg d "$TR/ocd" --arg pa "$OA" --arg pb "$OB" --arg pc "$OC" --arg pd "$OD" '[
+	{id: "ses_a", title: "alpha-work", directory: $a, pane: $pa}, {id: "ses_b", title: "beta work", directory: $b, pane: $pb},
+	{id: "ses_c", title: "gamma work", directory: $a, pane: $pc}, {id: "ses_d", title: "delta", directory: $d, pane: $pd},
+	{id: "ses_run", title: "headless run", directory: $b}]' >"$T/oc.sessions"
+sleep 0.5
+# ocpane SID DIR self|sa: the pane self_pane, or sending_agent, finds for a command OpenCode
+# runs, with TMUX_PANE (the pane that started its daemon) another pane, and the command itself
+# exporting another session's id.
+# ocpane SID DIR self|sa exec: the command is the shell's only one, setting another session's id
+# for itself, which the shell runs in its own process (as zsh does with a command's last part).
+# ocpane SID DIR self|sa [ENV-SID]: with the shell's environment saying ENV-SID.
+ocpane() {
+	local f='self_pane'
+	[[ $3 == sa ]] && f='if sending_agent; then echo "$AGENT_PANE"; else echo none; fi'
+	if [[ ${4:-} == exec ]]; then
+		env -u AGENT_SAY_PANE TMUX_PANE="$OA" "$T/ocpty" "$1" "$2" "OPENCODE_SESSION_ID=ses_a exec bash -c 'source $ROOT/bin/agent-say && { $f; }'" 2>/dev/null
+	else
+		env -u AGENT_SAY_PANE TMUX_PANE="$OA" "$T/ocpty" "$1" "$2" "export OPENCODE_SESSION_ID=ses_a; bash -c 'source $ROOT/bin/agent-say && { $f; }'; true" ${4+"$4"} 2>/dev/null
+	fi
+}
+# ocserve DIR self|sa: the same, run by OpenCode's service itself, in no shell of its daemon.
+ocserve() {
+	local f='self_pane'
+	[[ $2 == sa ]] && f='if sending_agent; then echo "$AGENT_PANE"; else echo none; fi'
+	env -u AGENT_SAY_PANE TMUX_PANE="$OA" bash -c 'exec -a "$1 serve --service" bash -c "cd \"\$0\" && bash -c \"\$1\"; true" "$2" "$3"' _ "$T/opencode" "$1" "source $ROOT/bin/agent-say && { $f; }" 2>/dev/null
+}
+check "from OpenCode's daemon, the pane is the one showing the shell's session, in its folder, though the command is in another" "[[ \$(ocpane ses_b $TR/oca self) == $OB ]]"
+check "and it is who sends, not the pane that started the daemon nor the session the command exports" "[[ \$(ocpane ses_b $TR/oca sa) == $OB ]]"
+check "a command that cds out of its session's folder first: still its session's pane" "[[ \$(ocpane ses_c $TR self) == $OC && \$(ocpane ses_c $TR sa) == $OC ]]"
+check "two OpenCode panes in one folder: the one titled with the session's title" "[[ \$(ocpane ses_c $TR/oca self) == $OC && \$(ocpane ses_c $TR/oca sa) == $OC ]]"
+check "a session id no pane shows (an opencode run's): no pane, not the one pane in that folder" "[[ -z \$(ocpane ses_run $TR/ocb self) && \$(ocpane ses_run $TR/ocb sa) == none ]]"
+check "a session id opencode doesn't know: no pane" "[[ -z \$(ocpane ses_zzz $TR/ocb self) && \$(ocpane ses_zzz $TR/ocb sa) == none ]]"
+check "a shell whose last command sets another session's id, run in the shell's own process: the service's record decides" "[[ \$(ocpane ses_b $TR/oca self exec) == $OB && \$(ocpane ses_b $TR/oca sa exec) == $OB ]]"
+check "a shell the service has no record of: no pane, whatever its environment says" "[[ -z \$(ocpane '' $TR/ocb self ses_b) && \$(ocpane '' $TR/ocb sa ses_b) == none ]]"
+check "nor one with no session id at all, though one OpenCode pane is in its folder" "[[ -z \$(ocpane '' $TR/ocb self '') ]]"
+check "a daemon under no OpenCode service of this user's: no pane" "[[ -z \$(OCSRV='$T/opencode serve --port 0' ocpane ses_b $TR/ocb self) && \$(OCSRV='$T/opencode serve --port 0' ocpane ses_b $TR/ocb sa) == none ]]"
+check "run by OpenCode's service in no shell of its daemon: the one OpenCode pane in its folder" "[[ \$(ocserve $TR/ocb self) == $OB && \$(ocserve $TR/ocb sa) == $OB ]]"
+check "and with two there, none" "[[ -z \$(ocserve $TR/oca self) && \$(ocserve $TR/oca sa) == none ]]"
+out=$(env -u AGENT_SAY_PANE TMUX_PANE="$OA" "$T/ocpty" ses_b "$TR/oca" "export OPENCODE_SESSION_ID=ses_a; $ROOT/bin/agent-say name bee; true" 2>&1)
+check "name from inside OpenCode names its own pane ($out)" "[[ \$(tmux display -p -t $OB '#{@agent}') == bee && \$(tmux display -p -t $OA '#{@agent}') != bee ]]"
+check "and retitles its session through opencode's API" "grep -qxF 'api session.update --param sessionID=ses_b -d {\"title\":\"bee\"}' $T/oc.api && [[ \$out == *\"opencode session renamed to 'bee'\"* ]]"
+check "after which the pane is found by its new title" "[[ \$(ocpane ses_b $TR/oca self) == $OB ]]"
+out=$(AGENT_SAY_PANE=$OA say name 2>&1)
+check "name with no name takes the session's title ($out)" "[[ \$(tmux display -p -t $OA '#{@agent}') == alpha-work ]] && ! grep -q 'sessionID=ses_a' $T/oc.api"
+touch "$T/oc.update-fails"
+out=$(AGENT_SAY_PANE=$OC say name gee 2>&1)
+check "a retitle that fails names the pane and window only, and says so ($out)" "[[ \$(tmux display -p -t $OC '#{@agent}') == gee && \$out == *\"opencode session couldn't be renamed; only the pane and window were named\"* ]]"
+rm -f "$T/oc.update-fails"
+
+AGENT_SAY_PANE=$OD say name oc-d >/dev/null 2>&1
+ocgot() { for _ in $(seq 60); do grep -qF -- "$1" "$T/opencode.typed" 2>/dev/null && return 0; sleep 0.25; done; return 1; }
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say oc-d "not mid-turn" 2>&1)
+check "nothing is typed while OpenCode shows esc interrupt: queued ($out)" "[[ \$out == *'is working'*'queued'* ]] && ! seen $OD 'not mid-turn'"
+rm -f "$T/oc.busy"
+check "it is typed into the prompt once OpenCode is done" "ocgot 'not mid-turn -- If you answer, run the shell command: agent-say --from oc-d alpha2'"
+sleep 0.5
+AGENT_SAY_PANE=$A say oc-d "hello oc" >/dev/null 2>&1
+check "a message lands in OpenCode's ┃ prompt and is sent" "ocgot '] hello oc -- If you answer, run the shell command: agent-say --from oc-d alpha2 \"<your reply>\"'"
+sleep 0.3
+tmux send-keys -t "$OD" -l 'half a draft'
+sleep 0.5
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say oc-d "not on the draft" 2>&1)
+check "a draft in OpenCode's prompt is waited for, then the message queued ($out)" "[[ \$out == *'someone is typing'*'queued'* ]]"
+rc=0; bash -c 'source "$1" && REASON="" && deliver_here tmux-revive "$2" "carry on, from the restore"' _ "$ROOT/bin/agent-say" "$OD" >/dev/null 2>&1 || rc=$?
+check "nor is a restore's carry-on typed over it (busy, $rc)" "[[ $rc == 75 ]] && ! seen $OD 'carry on, from the restore'"
+tmux send-keys -t "$OD" C-u
+check "once the prompt is empty the message goes in" "ocgot 'not on the draft'"
+check "and the draft was never sent" "! grep -q 'half a draft' $T/opencode.typed"
+# OpenCode's prompt as it draws it: its "Ask anything…" on an empty one, and a draft of two
+# lines whose cursor is on the empty row after the first.
+printf '\n\n    \033[38;2;118;153;254m┃\033[0m\n    \033[38;2;118;153;254m┃\033[38;2;255;255;255m\033[48;2;32;32;32m  \033[38;2;128;128;128mAsk anything… "Fix broken tests"\033[0m\n    ┃\n    ┃  Build\033[4;7H' >"$T/oc.home"
+printf '\n  ┃\n  ┃  line one\n  ┃\n  ┃\n  ┃  Build\033[4;4H' >"$T/oc.two"
+F1=$(tmux new-window -d -P -F '#{pane_id}' -t s: "cat $T/oc.home; exec sleep 600")
+F2=$(tmux new-window -d -P -F '#{pane_id}' -t s: "cat $T/oc.two; exec sleep 600")
+panes F1 F2
+sleep 0.5
+check "OpenCode's prompt showing only Ask anything… is empty" "bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $F1"
+check "a draft of two lines, the cursor on the empty row after it, is not" "! bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $F2"
+for p in OA OB OC OD F1 F2; do tmux kill-pane -t "${!p}"; done
 
 echo "a link to a machine you ssh into"
 # A second private tmux server stands in for the machine you ssh into, and a fake ssh runs

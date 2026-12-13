@@ -798,6 +798,74 @@ printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"task_started"}}\
 out=$(cframe 160)
 check "a new turn after the limit: no LIMIT or READY" "! grep -q 'codex *◷ \|codex *◆ READY' <<<\"\$out\""
 tm kill-window -t work:cxa
+# OpenCode (v2.4.6): a stand-in TUI (a copy of bash named opencode) showing screens captured
+# from the real one, its session named in its pane's title ("OC | <title>"), and on the PATH a
+# stand-in opencode command answering what the panel asks its server (opencode session list,
+# opencode api), with JSON as the real one gives it.
+ocw=$T/ocw
+mkdir -p "$ocw" "$T/ocbin"
+ocw=$(cd "$ocw" && pwd -P)
+cp "$(command -v bash)" "$T/bin/opencode"
+ocrule=$(printf '▀%.0s' {1..60})
+# Waiting at its prompt (a box, its bottom edge ╹▀▀▀), its last answer asking you something:
+# still waiting, not asking.
+printf '%s\n' '     So: caligula to burn, or the live session? Would you like to run the burn now?' '' \
+	'     Build · DeepSeek V4.1 Flash 1017 · 1m 3s · 134.3 tok/s' '' '  ┃' '  ┃' '  ┃' '  ┃  Build · DeepSeek V4.1 Flash 1017 OpenCode Go' \
+	"  ╹$ocrule" '  ~/Downloads                                   35.7K (4%)  ctrl+p commands    ~/Downloads' >"$T/oc-idle.txt"
+# Working: "esc interrupt" in its footer.
+printf '%s\n' '     The failure is a brittle probe assertion, not a regression.' '' '     ⠦ 2 commands, 1 edit, 3 thoughts, 1 read' '' \
+	'     Press ctrl+b to move running work to the background' '' '  ┃' '  ┃' '  ┃' '  ┃  Build · DeepSeek V4.1 Flash 1017 OpenCode Go' \
+	"  ╹$ocrule" '   ■■⬝⬝⬝⬝⬝⬝ esc interrupt          ↓ 1 shell · 362.6K (36%)  ctrl+p commands    ~/lab/w:main' >"$T/oc-work.txt"
+# Asking: its permission ask over the prompt, no box edge under it.
+printf '%s\n' '  ┃  ⠙ ls' '  ┃' '     Press ctrl+b to move running work to the background' '  ┃' '  ┃  △ Permission required' '  ┃' '  ┃  $ ls' '  ┃' '  ┃' \
+	'  ┃   Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm' '  ┃' >"$T/oc-ask.txt"
+ocstate() { bash -c 'eval "$(grep -E "^(Q_RE|W_RE)=" "$1")"; source <(sed -n "/^lines_state() {/,/^}/p" "$1")
+	mapfile -t SL <"$2"; lines_state SL; echo "$LSTATE"' _ "$ROOT/scripts/panel.sh" "$1"; }
+check "an OpenCode at its prompt, its answer asking you something, is waiting, not asking" "[[ \$(ocstate $T/oc-idle.txt) == waiting ]]"
+check "an OpenCode saying esc interrupt is working" "[[ \$(ocstate $T/oc-work.txt) == working ]]"
+check "an OpenCode's permission ask (Allow once, Always allow, Reject) is asking" "[[ \$(ocstate $T/oc-ask.txt) == asking ]]"
+oclim() { # oclim LIMITED RESET-EPOCH: experimental.usage.limits, its weekly window LIMITED
+	printf '{"location":{"directory":"/h"},"data":{"workspace":{"id":"org_1","name":"Personal","usageURL":"https://opencode.ai/x"},"go":{"rolling":{"percent":6,"limited":false,"resetsAt":%s000},"weekly":{"percent":%s,"limited":%s,"resetsAt":%s000},"monthly":{"percent":37,"limited":false,"resetsAt":%s000}},"budgets":[]}}\n' \
+		$(($2 - 3600)) "$([[ $1 == true ]] && echo 100 || echo 74)" "$1" "$2" $(($2 + 86400)) >"$T/oc-limits.json"
+}
+cat >"$T/ocbin/opencode" <<OCBIN
+#!/usr/bin/env bash
+d=\$(pwd -P)
+echo "\$*" >>"$T/oc-calls.log"
+case "\$*" in
+"session list --format json") printf '[{"id":"ses_fix1","title":"Fix the tests","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw1","title":"Twice","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw2","title":"Twice","updated":1,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_far","title":"Elsewhere","updated":1,"created":1,"projectId":"p","directory":"/elsewhere"}]\n' "\$d" "\$d" "\$d" ;;
+"api experimental.session.contextUsage --param sessionID=ses_fix1") echo '{"data":{"sessionID":"ses_fix1","compacted":false,"window":{"measured":362305,"limit":1000000,"compactionTrigger":850000,"reserve":150000,"model":{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}}}}' ;;
+"api experimental.session.contextUsage --param sessionID="*) echo '{"_tag":"SessionNotFoundError"}'; echo 'HTTP 404 Not Found' >&2; exit 1 ;;
+"api experimental.usage.limits") cat "$T/oc-limits.json" ;;
+*) exit 1 ;;
+esac
+OCBIN
+chmod +x "$T/ocbin/opencode"
+oclim false $(($(date +%s) + 7200))
+for w in idle work ask; do tm new-window -d -t work -n "oc$w" -c "$ocw" "$T/bin/opencode -c 'cat $T/oc-$w.txt; sleep 300; :'"; done
+tm select-pane -t work:ocidle -T 'OC | Fix the tests'; tm select-pane -t work:ocwork -T 'OC | Twice'; tm select-pane -t work:ocask -T 'OC | Elsewhere'
+# Its command starts OpenCode's background service when none runs: a panel asks it nothing
+# then. A ps that hides every service from it (this computer may run a real one).
+mkdir -p "$T/ocps"
+printf '#!/usr/bin/env bash\n%q "$@" | grep -v "opencode serve"\n' "$(command -v ps)" >"$T/ocps/ps"
+chmod +x "$T/ocps/ps"
+sleep 0.5
+ocframe() { tm run-shell "HOME=$H PATH=$T/ocbin:\$PATH REVIVE_PANEL_PEEK=0 COLUMNS=${1:-160} LINES=60 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain; }
+rm -f "$T/oc-calls.log"
+out=$(tm run-shell "HOME=$H PATH=$T/ocps:$T/ocbin:\$PATH REVIVE_PANEL_PROCS=ps REVIVE_PANEL_PEEK=0 COLUMNS=160 LINES=60 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain)
+check "no OpenCode service running: its command isn't run (it would start one), a dash" "[[ ! -e $T/oc-calls.log ]] && grep -q 'opencode *--- *ocw .*    – ║' <<<\"\$out\""
+# A stand-in service: opencode serve --service, as ps shows the real one.
+tm new-window -d -t work -n ocsvc "exec -a 'opencode serve --service' sleep 300"
+sleep 0.3
+out=$(ocframe)
+check "an OpenCode TUI is an agent row: waiting (--- seen once), working and asking as its screen says" "grep -q 'opencode *--- *ocw' <<<\"\$out\" && grep -q 'opencode *. WORKING *ocw' <<<\"\$out\" && grep -q 'opencode *? NEEDS ANSWER *ocw' <<<\"\$out\""
+check "its context left, from its server, the session its pane's title names (362k of 1M: 64%)" "[[ \$(grep -c 'opencode .* 64% ║' <<<\"\$out\") == 1 ]] && grep -q 'opencode *--- *ocw .* 64% ║' <<<\"\$out\""
+check "two sessions of its title in its folder, or none: a dash" "[[ \$(grep -c 'opencode .*·····    – ║' <<<\"\$out\") == 2 ]]"
+check "its account, the workspace its server names, under ACCOUNT" "[[ \$(grep -c ' Personal .* opencode ' <<<\"\$out\") == 3 ]]"
+oclim true $(($(date +%s) + 3 * 86400))
+out=$(ocframe)
+check "its plan's weekly limit holding it, waiting: LIMIT and when it lifts ($(limlabel $(($(date +%s) + 3 * 86400))))" "grep -qE 'opencode *$(limre $(($(date +%s) + 3 * 86400)))' <<<\"\$out\" && grep -q 'opencode *. WORKING ' <<<\"\$out\""
+for w in idle work ask svc; do tm kill-window -t "work:oc$w"; done
 # A `codex resume ID` just started, as a restore after a reboot starts one: its rollout, named
 # for ID, not written since. Waiting since then, the last time it was written: two hours ago
 # is IDLE, though this panel never saw it begin to wait.

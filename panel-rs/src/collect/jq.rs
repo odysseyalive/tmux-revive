@@ -952,3 +952,118 @@ mod tests {
         }
     }
 }
+
+/// opencode_look's session: `[.[]? | objects | select(.title == $t and .directory == $d)] | if
+/// length == 1 then .[0].id | strings else empty end` over `opencode session list --format json`
+pub fn oc_sid(data: &[u8], t: &str, d: &str) -> Option<String> {
+    let v = parse(data)?;
+    let items: Vec<&V> = match &v {
+        V::Array(a) => a.iter().collect(),
+        V::Object(o) => o.values().collect(),
+        _ => Vec::new(),
+    };
+    let s = |x: &V, k: &str| x.get(k).and_then(|y| y.as_str()).map(|y| y.to_string());
+    let m: Vec<&V> = items.into_iter().filter(|x| x.is_object() && s(x, "title").as_deref() == Some(t) && s(x, "directory").as_deref() == Some(d)).collect();
+    if m.len() == 1 {
+        s(m[0], "id")
+    } else {
+        None
+    }
+}
+
+/// jq's floor of a number, printed: -0 as jq prints it
+fn floor_str(f: f64) -> String {
+    let x = f.floor();
+    if x == 0.0 && x.is_sign_negative() {
+        "-0".to_string()
+    } else {
+        (x as i64).to_string()
+    }
+}
+
+/// opencode_look's context: `.data.window | objects | select(measured, limit numbers, measured
+/// >= 0 and < 1e15, limit < 1e15) | "\(.measured | floor) \(.limit | floor)"`
+pub fn oc_window(data: &[u8]) -> Option<String> {
+    let v = parse(data)?;
+    let d = match &v {
+        V::Object(o) => o.get("data")?,
+        _ => return None,
+    };
+    let w = match d {
+        V::Object(o) => o.get("window")?,
+        _ => return None,
+    };
+    let (mm, l) = (as_f(w.get("measured")?)?, as_f(w.get("limit")?)?);
+    if !(w.is_object() && mm >= 0.0 && mm < 1e15 && l < 1e15) {
+        return None;
+    }
+    Some(format!("{} {}", floor_str(mm), floor_str(l)))
+}
+
+/// opencode_look's limits: the workspace's name, when the last of the plan's limits that hold
+/// it lifts (its resetsAt, the latest, in seconds) and the plan (the first key, workspace
+/// aside, holding windows with "limited"), joined by \x1f
+pub fn oc_limits(data: &[u8]) -> Option<String> {
+    let v = parse(data)?;
+    let d = match &v {
+        V::Object(o) => match o.get("data")? {
+            V::Object(d) => d,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let p = d
+        .iter()
+        .find(|(k, x)| *k != "workspace" && x.as_object().is_some_and(|w| w.values().any(|y| y.as_object().is_some_and(|y| y.contains_key("limited")))))
+        .map(|(k, _)| k.clone())
+        .unwrap_or_default();
+    let wins: Vec<&V> = match d.get(&p) {
+        None | Some(V::Null) | Some(V::Bool(false)) => Vec::new(),
+        Some(V::Object(o)) => o.values().collect(),
+        Some(V::Array(a)) => a.iter().collect(),
+        Some(_) => return None,
+    };
+    let r = wins
+        .iter()
+        .filter(|w| w.is_object() && w.get("limited") == Some(&V::Bool(true)))
+        .filter_map(|w| w.get("resetsAt").and_then(as_f))
+        .filter(|x| *x > 0.0 && *x < 1e16)
+        .map(|x| (x / 1000.0).floor() as i64)
+        .max()
+        .map(|x| x.to_string())
+        .unwrap_or_default();
+    let name = d.get("workspace").and_then(|w| w.as_object()).and_then(|w| w.get("name")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    Some([name, r, p].iter().map(|x| gsub_ctrl(x, "")).collect::<Vec<_>>().join("\u{1f}"))
+}
+
+#[cfg(test)]
+mod oc_tests {
+    use super::*;
+
+    /// What jq 1.7 printed for opencode_look's programs over these, by hand on 2026-12-12
+    #[test]
+    fn opencode_programs_as_jq() {
+        let sid = |j: &str| oc_sid(j.as_bytes(), "T", "/d");
+        assert_eq!(sid(r#"[{"id":"ses_a","title":"T","directory":"/d"},{"id":"ses_b","title":"U","directory":"/d"}]"#).as_deref(), Some("ses_a"));
+        assert_eq!(sid(r#"[{"id":"ses_a","title":"T","directory":"/d"},{"id":"ses_b","title":"T","directory":"/d"}]"#), None);
+        assert_eq!(sid(r#"{"x":{"id":"ses_o","title":"T","directory":"/d"}}"#).as_deref(), Some("ses_o"));
+        assert_eq!(sid(r#"[{"id":5,"title":"T","directory":"/d"}]"#), None);
+        assert_eq!(sid("nope"), None);
+        assert_eq!(sid(""), None);
+        let w = |j: &str| oc_window(j.as_bytes());
+        assert_eq!(w(r#"{"data":{"window":{"measured":17288.7,"limit":1000000}}}"#).as_deref(), Some("17288 1000000"));
+        assert_eq!(w(r#"{"data":{"window":{"measured":-1,"limit":5}}}"#), None);
+        assert_eq!(w(r#"{"data":{"window":{"measured":"1","limit":5}}}"#), None);
+        assert_eq!(w(r#"{"data":"x"}"#), None);
+        assert_eq!(w("[1]"), None);
+        assert_eq!(w(r#"{"data":{"window":{"measured":1e14,"limit":2e14}}}"#).as_deref(), Some("100000000000000 200000000000000"));
+        let l = |j: &str| oc_limits(j.as_bytes());
+        assert_eq!(
+            l(r#"{"data":{"workspace":{"name":"Personal"},"go":{"rolling":{"limited":true,"resetsAt":1797149810000},"weekly":{"limited":true,"resetsAt":1797206400999}},"budgets":[]}}"#).as_deref(),
+            Some("Personal\u{1f}1797206400\u{1f}go")
+        );
+        assert_eq!(l(r#"{"data":{"workspace":"x","b":{"w":{"limited":false}},"a":{"w":{"limited":true,"resetsAt":5000}}}}"#).as_deref(), Some("\u{1f}5\u{1f}a"));
+        assert_eq!(l(r#"{"data":{"workspace":{"name":"a\tb"}}}"#).as_deref(), Some("ab\u{1f}\u{1f}"));
+        assert_eq!(l(r#"{"data":[]}"#), None);
+    }
+}

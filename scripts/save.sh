@@ -381,6 +381,62 @@ detect_gemini() {
 	CWD_OVERRIDE=$(proc_cwd "$pid")
 }
 
+# --------------------------------------------------------------- opencode
+# The TUI only: `opencode`, a path to it, or with a flag, a path or `.` first. Never a
+# subcommand (`opencode serve` is its shared service, `opencode run` one-shot), nor opencode-pty.
+is_opencode() {
+	read_argv "$1"
+	local a0=${ARGV[0]:-}
+	[[ ${a0##*/} == opencode ]] || return 1
+	[[ -z ${ARGV[1]:-} || ${ARGV[1]} == [-/.~]* ]]
+}
+
+# The TUI titles its pane "OC | <session title>". Its session: --session from argv; else the one
+# session in its directory with that title, asked of `opencode session list` with the pane's own
+# HOME and XDG dirs; else the newest there since it started, when it is alone in that directory,
+# marked inexact. A pane of another user, or with an environment that can't be read, is not asked.
+detect_opencode() {
+	local pid=$1 id="" how="" exact=true cwd start want list uid v data cfg prefix="" keep=() f
+	local -a envs=()
+	is_opencode "$pid" || return 1
+	cwd=$(proc_cwd "$pid")
+	start=$(proc_start_epoch "$pid")
+	data=$(proc_env "$pid" XDG_DATA_HOME) || data=""
+	cfg=$(proc_env "$pid" XDG_CONFIG_HOME) || cfg=""
+	if id=$(argv_value --session -s) && [[ -n $id ]]; then
+		how=argv
+	else
+		id=""
+		uid=$(stat -c %u "/proc/$pid" 2>/dev/null || ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ')
+		if [[ -n $cwd && -r /proc/$pid/environ && $uid == "$(id -u)" ]]; then
+			for v in HOME XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME; do
+				f=$(proc_env "$pid" "$v") && [[ -n $f ]] && envs+=("$v=$f")
+			done
+			list=$(cd "$cwd" 2>/dev/null && env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+				${envs[@]+"${envs[@]}"} timeout 5 opencode session list --format json </dev/null 2>/dev/null) || list=""
+			want=${PANE_TITLE:-}
+			if [[ $want == "OC | "* ]]; then
+				id=$(jq -r --arg d "$cwd" --arg t "${want#OC | }" '[.[]? | select(.directory == $d and .title == $t) | .id] | if length == 1 then .[0] else empty end' <<<"$list" 2>/dev/null) && [[ -n $id ]] && how=title
+			fi
+			if [[ -z $id && -n $start ]] && alone_in_cwd "$pid" "$cwd" is_opencode; then
+				id=$(jq -r --arg d "$cwd" --argjson s "$((start * 1000))" '[.[]? | select(.directory == $d and (.updated // 0) >= $s)] | sort_by(-.updated) | .[0].id // empty' <<<"$list" 2>/dev/null) &&
+					[[ -n $id ]] && how=recent-in-project exact=false
+			fi
+		fi
+	fi
+	read_argv "$pid"
+	# The id goes into a command line that restore runs through a shell.
+	[[ $id =~ ^ses_[A-Za-z0-9]+$ ]] || id=""
+	[[ -n $data && $data != "$HOME/.local/share" ]] && prefix+="XDG_DATA_HOME=$(printf '%q' "$data") "
+	[[ -n $cfg && $cfg != "$HOME/.config" ]] && prefix+="XDG_CONFIG_HOME=$(printf '%q' "$cfg") "
+	argv_has --auto && keep+=(--auto)
+	argv_has --standalone && keep+=(--standalone)
+	f=$( ((${#keep[@]})) && quote_argv ${keep[@]+"${keep[@]}"})
+	agent_result "$id" "$how" "${prefix}opencode --session $id${f:+ $f}" "${prefix}opencode --continue${f:+ $f}" "$cwd"
+	# Where its sessions are kept, for restore to tell whether a turn was cut short.
+	DETAIL=$(jq -c --argjson e "$exact" --arg d "${data:-$HOME/.local/share}/opencode" '.exact = (.exact and $e) | . + {dataDir: $d}' <<<"$DETAIL")
+}
+
 # Ordinary programs worth relaunching. ":all:" relaunches anything.
 PROGRAMS=" $(opt @revive-programs 'vim nvim vi man less more tail top htop btop watch ssh mosh journalctl lazygit lazydocker yazi ranger k9s tmux-revive') "
 INTERPRETERS=" sh bash zsh dash ksh python python3 node perl ruby "
@@ -494,17 +550,18 @@ fmt="#{session_name}${S}#{session_attached}${S}#{window_index}${S}#{window_name}
 
 count=0 agents=0
 while IFS=$S read -r sess attached widx wname layout wactive autoren zoomed pidx pid ppid cwd pactive title lastatt agent agentat; do
-	kind=shell CMD="" DETAIL='{}' CWD_OVERRIDE=""
+	kind=shell CMD="" DETAIL='{}' CWD_OVERRIDE="" PANE_TITLE=$title
 	for p in $(descendants "$ppid"); do
 		if detect_claude "$p"; then kind=claude; break; fi
 		if detect_codex "$p"; then kind=codex; break; fi
 		if detect_cursor "$p"; then kind=cursor; break; fi
 		if detect_crush "$p"; then kind=crush; break; fi
 		if detect_gemini "$p"; then kind=gemini; break; fi
+		if detect_opencode "$p"; then kind=opencode; break; fi
 	done
 	PANE_TAG=${pid#%}
 	if [[ $kind == shell ]] && detect_program "$ppid"; then kind=program; fi
-	[[ $kind =~ ^(claude|codex|cursor|crush|gemini)$ ]] && ((agents++))
+	[[ $kind =~ ^(claude|codex|cursor|crush|gemini|opencode)$ ]] && ((agents++))
 	# Agents resume by project directory: start each where its session lives.
 	[[ -n $CWD_OVERRIDE ]] && cwd=$CWD_OVERRIDE
 

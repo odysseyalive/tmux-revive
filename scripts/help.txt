@@ -32,7 +32,7 @@ I'm a vim person, but the arrow keys work everywhere too.
 = Get your agents talking
 .art talk
 
-I like my agents working together. Revive lets any AI session talk to any other, even across different Claude accounts, or different AI interfaces like Claude Code and Codex.
+I like my agents working together. Revive lets any AI session talk to any other, across Claude accounts and between AI tools like Claude Code, Codex and OpenCode.
 1. Select a session's Tmux pane here and [N]ame it, say shop-dev, so other code sessions can reference it.
 2. In any other session, just mention it by name: "Ask shop-dev to run the tests and tell me what fails." Or send it a [M]essage from here.
 3. When one code session requests to talk to another, [G]rant access in the panel.

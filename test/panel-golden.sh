@@ -36,6 +36,20 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-/tmp}/panel-golden.XXXXXX")
 unset TMUX TMUX_PANE XDG_STATE_HOME # never your tmux, nor your state dir
 GOLDEN_A=${GOLDEN_A:-bash $ROOT/scripts/panel.sh}
+# A stand-in opencode on every panel's PATH (the fixtures' OpenCode pane asks its server through
+# it): never the real one, whose server is yours.
+mkdir -p "$T/ocbin"
+cat >"$T/ocbin/opencode" <<OCBIN
+#!/usr/bin/env bash
+case "\$*" in
+"session list --format json") printf '[{"id":"ses_gold1","title":"Golden run","updated":2,"created":1,"projectId":"p","directory":"%s"}]\n' "\$(pwd -P)" ;;
+"api experimental.session.contextUsage --param sessionID=ses_gold1") echo '{"data":{"window":{"measured":17288,"limit":1000000,"compactionTrigger":850000,"reserve":150000}}}' ;;
+"api experimental.usage.limits") echo '{"data":{"workspace":{"name":"Personal"},"go":{"rolling":{"percent":6,"limited":false,"resetsAt":1797149810000},"weekly":{"percent":100,"limited":true,"resetsAt":4102444800000}},"budgets":[]}}' ;;
+*) exit 1 ;;
+esac
+OCBIN
+chmod +x "$T/ocbin/opencode"
+export PATH="$T/ocbin:$PATH"
 RS_BIN=$ROOT/panel-rs/target/release/tmux-revive-panel
 GOLDEN_B=${GOLDEN_B:-$RS_BIN}
 GOLDEN_TWINS_B=${GOLDEN_TWINS_B:-bash $ROOT/scripts/panel.sh}
@@ -125,6 +139,19 @@ SH
 	tmux -S "$s" set-option -p -t work:asker @agent asker
 	tmux -S "$s" new-window -d -t work -n odd -c "$d/work/"$'caf\xe9-\xff' "bash --norc --noprofile"
 	tmux -S "$s" set-option -p -t work:odd @agent "odd-one"
+	# A stand-in OpenCode TUI (a copy of bash named opencode) at its prompt, its session named in
+	# its pane's title, and a stand-in service; the stand-in opencode on PATH (at the top) answers what the
+	# panel asks its server: its context, its account and a limit holding it.
+	# Not in the live twins (FX_OC=0): its two rows move their boxes' titles under the cpu graph's mask.
+	if [[ ${FX_OC:-1} == 1 ]]; then
+		mkdir -p "$d/work/oc"
+		cp "$(command -v bash)" "$d/bin/opencode"
+		printf '%s\n' '     Done. Would you like to run the full suite?' '' '  ┃' '  ┃  Build · DeepSeek V4.1 Flash 1017 OpenCode Go' \
+			"  ╹$(printf '▀%.0s' {1..40})" '  ~/w                       17.4K (2%)  ctrl+p commands' >"$d/oc-idle.txt"
+		tmux -S "$s" new-window -d -t work -n oc -c "$d/work/oc" "$d/bin/opencode -c 'cat $d/oc-idle.txt; sleep 100000; :'"
+		tmux -S "$s" select-pane -t work:oc -T 'OC | Golden run'
+		tmux -S "$s" new-window -d -t work -n ocsvc "exec -a 'opencode serve --service' sleep 100000"
+	fi
 	# Messages: delivered ones, one held, one not delivered; an access request waiting on you.
 	cat >"$st/mailbox.md" <<'MAIL'
 ## [asker@golden -> shop@golden 2026-11-23T09:01:00Z] #m1
@@ -735,7 +762,7 @@ print(bot + 1, left + 1, rows[bot + 1][left + 1:right + 2])
 PY
 twin_up() { # twin_up DIR SOCKET PANEL: the fixture, and PANEL live in a window of its own
 	local d=$1 s=$2
-	fixtures "$d" "$s"
+	FX_OC=0 fixtures "$d" "$s"
 	env_for "$d" "$s"
 	# shellcheck disable=SC2145
 	tmux -S "$s" new-window -d -t work -n panel "env ${ENV[*]} REVIVE_PANEL_REFRESH=60 REVIVE_PANEL_NOW=$RNOW AGENT_SAY_SSH=false $3"

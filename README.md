@@ -3,7 +3,7 @@
 # tmux-revive
 
 Turn your computer off and on, type `tmux`, and it's all back. Your AI agents too.
-Claude Code and Codex pick up right where they left off.
+Claude Code, Codex and OpenCode pick up right where they left off.
 
 ## Install
 
@@ -45,7 +45,7 @@ Press [?] for the help page. It's a good place to start. Turn [P]eek on to previ
 
 ## Get your agents talking
 
-I like my agents working together. Any session can talk to any other, even across Claude accounts, or between Claude Code and Codex.
+I like my agents working together. Any session can talk to any other, across Claude accounts and between Claude Code, Codex and OpenCode.
 
 1. Select a session in the panel and [N]ame it, say shop-dev.
 2. In any other session, mention it by name: "Ask shop-dev to run the tests and tell me what fails."
