@@ -230,10 +230,15 @@ SSH
 	chmod +x "$d/fakeps/ps"
 }
 # env_for DIR SOCKET: the environment a panel on that fixture runs in (an env argument list).
+# The tip under the title held (TIP_SECS 99999, the most both panels take): each panel counts
+# its 30 s from its own start, and twins start apart, so in a scenario longer than 30 s one
+# showed the next tip while the other still showed the last. Its turning is test/panel.sh's
+# (TIP_SECS 1), for both panels. RENV keeps 30: a frame drawn from a snapshot counts from the
+# snapshot's SECONDS, never the clock.
 env_for() {
 	ENV=(HOME="$1/home" USER=golden LC_ALL=C.UTF-8 TZ=UTC TERM=xterm-256color REVIVE_SOCKET="$2" REVIVE_DIR="$1/data"
 		AGENT_SAY_MAILBOX="$1/state/mailbox.md" AGENT_SAY_SSH="$1/bin/fakessh" REVIVE_VERSION_FILE="$1/version"
-		REVIVE_PANEL_SPLASH=0 REVIVE_PANEL_LOADBOX=0 REVIVE_PANEL_OUTSIDE_SSH=0 REVIVE_PANEL_TIP_SECS=30
+		REVIVE_PANEL_SPLASH=0 REVIVE_PANEL_LOADBOX=0 REVIVE_PANEL_OUTSIDE_SSH=0 REVIVE_PANEL_TIP_SECS=99999
 		REVIVE_PANEL_ART=city REVIVE_PANEL_PEEK=1 CODEX_HOME="$1/home/.codex" CLAUDE_CONFIG_DIR="$1/home/.claude")
 }
 # Drawing from a snapshot needs no tmux, no files and no other computer: the socket is one that
@@ -1320,10 +1325,8 @@ SSH
 		env_for "$T/$d" "$s"
 		local cmd="bash $TR/scripts/panel.sh" path=$shim:$PATH
 		[[ $d == lvi ]] && cmd=$TR/panel-rs/target/release/tmux-revive-panel path=$T/lvi-shim:$path
-		# The tip under the title held (TIP_SECS 99999): each panel counts its 30 s from its own
-		# start, and these two start apart, so a step could fall between their changes.
 		# shellcheck disable=SC2145
-		tmux -S "$s" new-window -d -t work -n panel "env ${ENV[*]} REVIVE_PANEL_TIP_SECS=99999 PATH=$path AGENT_SAY_SSH=$T/$d/bin/updssh REVIVE_SOURCE=$T/$d/src REVIVE_PANEL_REFRESH=60 REVIVE_PANEL_NOW=$RNOW REVIVE_PANEL_PEEK=0 AGENT_SAY_KEYSCAN=false AGENT_SAY_KNOWN_HOSTS=$T/$d/kh AGENT_SAY_TEST_NO_LINK_KEY=1 $cmd"
+		tmux -S "$s" new-window -d -t work -n panel "env ${ENV[*]} PATH=$path AGENT_SAY_SSH=$T/$d/bin/updssh REVIVE_SOURCE=$T/$d/src REVIVE_PANEL_REFRESH=60 REVIVE_PANEL_NOW=$RNOW REVIVE_PANEL_PEEK=0 AGENT_SAY_KEYSCAN=false AGENT_SAY_KNOWN_HOSTS=$T/$d/kh AGENT_SAY_TEST_NO_LINK_KEY=1 $cmd"
 	done
 	check "U B G: B is the Rust panel" "for _ in \$(seq 1 25); do [[ \$(lv_cmd $I) == tmux-revive-pan* ]] && break; sleep 0.2; done; [[ \$(lv_cmd $I) == tmux-revive-pan* ]]"
 	settle "$H" far-top && settle "$I" far-top
