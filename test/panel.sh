@@ -2793,7 +2793,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as f:
     f.write('top\x1b]52;c;aGk=\x07\x1b[2Jbottom\x9b31m-end\n')
     f.write('W' * 200000 + '\n')
 PY2
-printf '#!/bin/bash\nif [[ ${!#} == *--peek* ]]; then cat %q; else cat %q; fi\n' "$T/hostilepeek" "$T/hostile" >"$T/hostilessh"
+printf '#!/bin/bash\nif [[ ${!#} == *--peek* ]]; then cat %q; else cat %q; fi\n' "$T/hostilepeek" "$T/hostile" >"$T/hostilessh.new"; chmod +x "$T/hostilessh.new"; mv -f "$T/hostilessh.new" "$T/hostilessh" # by rename, as fassh below
 rm -f "$st/panel/far.example.rows" "$st/panel/far.example.peek-"*
 out=$(farsel "$T/hostilessh" evil@far.example)
 bare=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out")
@@ -2972,7 +2972,7 @@ tm kill-window -t work:vpanel
 rm -f "$st/users/deploy"
 far_tm kill-window -t far:as-deploy
 # A row from the link's names alone: O stays put there too, and asks nothing over there.
-printf '#!/bin/bash\nprintf "%%s\\n" "${!#}" >>%q\nexit 1\n' "$T/ssh.log" >"$T/logssh"; chmod +x "$T/logssh"
+printf '#!/bin/bash\nprintf "%%s\\n" "${!#}" >>%q\nexit 1\n' "$T/ssh.log" >"$T/logssh.new"; chmod +x "$T/logssh.new"; mv -f "$T/logssh.new" "$T/logssh" # by rename: vpanel's ssh may still run the old one
 sleep 0.5; rm -f "$st/panel/far.example.rows"*
 tm new-window -d -t work -n farssh "bash -c 'exec -a \"ssh far.example\" sleep 300'"
 tm new-window -d -t work -n farnames "env AGENT_SAY_SSH=$T/logssh REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX REVIVE_PANEL_REFRESH=1 $PANEL"
@@ -3160,7 +3160,9 @@ tm kill-window -t work:farq 2>/dev/null
 # farans SSH OUT: a fresh question over there (its answer to OUT), and a panel here on the
 # fake ssh SSH, answering it. Each ssh call it makes is in $T/fa.calls.
 farans() {
-	printf '#!/bin/bash\necho "$*" >>%q\nexec %q "$@"\n' "$T/fa.calls" "$1" >"$T/fassh"; chmod +x "$T/fassh"
+	# Swapped in by rename, never written over: an ssh the last panel started can still be
+	# running the old one, and writing a file being run fails with "Text file busy".
+	printf '#!/bin/bash\necho "$*" >>%q\nexec %q "$@"\n' "$T/fa.calls" "$1" >"$T/fassh.new"; chmod +x "$T/fassh.new"; mv -f "$T/fassh.new" "$T/fassh"
 	tmux -L "revive-panel-remote-$$" -f /dev/null respawn-pane -k -t far:ask "$T/bin/codex $T/ask.sh $2"
 	sleep 0.5
 	rm -f "$st/panel/far.example.rows" "$st/panel/"*.peek-* "$T/fa.calls"
