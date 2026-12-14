@@ -126,6 +126,32 @@ $out}" "[[ -z \$out ]]"
 if locale -a 2>/dev/null | grep -qix 'en_US.utf-\{0,1\}8'; then
 	check "names and hosts are ASCII under a UTF-8 locale too (é, B in [a-z])" "LC_ALL=en_US.UTF-8 bash -c 'source \"\$1\" && ! valid_name é && ! valid_host é.example && ! valid_sender é@h && valid_name Ab-1 && [[ B != [a-z] ]]' _ $ROOT/bin/agent-say"
 fi
+# A process that ends while agent-say reads its arguments (here killed and reaped by a DEBUG trap
+# right after the first is read): the next read fails and leaves the last argument as it was,
+# and a loop that went on while it had one added it forever, without a sound (save.sh's twin of
+# it grew to 14.5 GB). It must return, with none, under a 2 GB limit and in 30 s.
+cat >"$T/argvrace" <<'EOF'
+source "$1" || exit 2
+sleep 60 1 2 3 & v=$!
+trap 'kill "$v" 2>/dev/null || :' EXIT
+trap 'exit 1' TERM
+for _ in $(seq 100); do proc_argv "$v" && [[ ${PROC_ARGV[*]} == "sleep 60 1 2 3" ]] && break; sleep 0.05; done
+[[ ${PROC_ARGV[*]-} == "sleep 60 1 2 3" ]] || { echo "its arguments can't be read while it runs"; exit 3; }
+killed=0
+set -T
+trap '[[ $killed == 0 && ${FUNCNAME[0]-} == proc_argv && $BASH_COMMAND == PROC_ARGV+=* ]] && { kill -9 "$v"; wait "$v" || :; killed=1; }' DEBUG
+if proc_argv "$v"; then r=0; else r=1; fi
+trap - DEBUG
+set +T
+[[ $killed == 1 ]] || { echo "not killed while its arguments were read"; exit 4; }
+[[ ! -e /proc/$v ]] || { echo "still running"; exit 5; }
+[[ $r == 1 && ${#PROC_ARGV[@]} == 0 ]] || { echo "returned $r with ${#PROC_ARGV[@]} arguments"; exit 6; }
+proc_args "$v"
+[[ -z $REPLY ]] || { echo "proc_args gave '$REPLY'"; exit 7; }
+echo returned
+EOF
+out=$( (ulimit -v 2097152; timeout 30 bash "$T/argvrace" "$ROOT/bin/agent-say" </dev/null 2>&1); echo "rc=$?")
+check "a process that ends while its arguments are read gives none, and the read returns ($(echo $out))" "[[ \$out == *returned*rc=0 ]]"
 # Stand-in agents: a copy of bash named after an agent (only a pane with an agent in it is
 # typed into), running `cat`, which shows whatever is typed into it the way a prompt would.
 mkdir -p "$T/abin"
@@ -1451,8 +1477,14 @@ mkdir -p "$T/r2state/agent-say/links/devbox" && touch "$T/r2state/agent-say/link
 in2 $DR "$ROOT/bin/agent-say --from dev-root live-root@devbox 'through the hub, not my devbox'" >/dev/null
 check "even when that server has a link by the same host name" "wait_seen1 $LR 'through the hub, not my devbox' && seen1 $LR '[agent-msg from=dev-root@dev.example.com'"
 rm -rf "$T/r2state/agent-say/links/devbox"
-pkill -f " $ROOT/bin/agent-say _poll dev.example.com\$"; sleep 0.3
-touch -d '-2 minutes' "$T/r2state/agent-say/peers/laptop/alive"
+# The hub stops checking in: its poller gone, and its last check-in, should one still be on its
+# way when the poller was killed, over (it would make alive fresh again, as under load it did).
+pkill -f " $ROOT/bin/agent-say _poll dev.example.com\$"
+for _ in $(seq 50); do pgrep -f " $ROOT/bin/agent-say _poll dev.example.com\$" >/dev/null || break; sleep 0.1; done
+for _ in $(seq 10); do
+	touch -d '-2 minutes' "$T/r2state/agent-say/peers/laptop/alive"; sleep 1
+	[[ -n $(find "$T/r2state/agent-say/peers/laptop/alive" -mmin +1) ]] && break
+done
 out=$(in2 $DR "$ROOT/bin/agent-say --from dev-root live-root@devbox 'hub down'" 2>&1)
 check "with the hub not checking in, an answer is refused, not sent another way ($out)" 'grep -qF "reached through laptop, which hasn'\''t checked in for over a minute; not sent" <<<"$out" && ! seen1 '"$LR"' "hub down"' 
 say _resume-links

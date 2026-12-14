@@ -501,20 +501,27 @@ proc_ppid() {
 	proc_stat "$1" 1 && return 0
 	REPLY="$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')"
 }
-# proc_argv PID -> PROC_ARGV: its arguments, as /proc has them. Fails where they can't be read.
-# (Read by read -d '', not mapfile -d '', which bash before 4.4 doesn't have.)
+# proc_argv PID -> PROC_ARGV: its arguments, as /proc has them. Fails where they can't be read,
+# or there are none. (Read by read -d '', not mapfile -d '', which bash before 4.4 doesn't have.)
+# x is emptied before each read: a read that fails (the process ended) leaves it as it was, and
+# the last argument would be added again forever. A process that has ended by the time they are
+# read, so may be cut short, has none.
 proc_argv() {
-	local x
+	local x s=""
 	PROC_ARGV=()
-	{ while IFS= read -r -d '' x || [[ -n $x ]]; do PROC_ARGV+=("$x"); done <"/proc/$1/cmdline"; } 2>/dev/null
+	{ while x=; IFS= read -r -d '' x || [[ -n $x ]]; do PROC_ARGV+=("$x"); done <"/proc/$1/cmdline"; } 2>/dev/null
+	{ IFS= read -r s <"/proc/$1/stat"; } 2>/dev/null || :
+	[[ $s == *") "* && "${s##*) }" == [!ZX]* ]] || PROC_ARGV=()
+	((${#PROC_ARGV[@]}))
 }
-# proc_args PID -> REPLY: its command line, as ps -ww -o args= shows it.
+# proc_args PID -> REPLY: its command line, as ps -ww -o args= shows it. Empty for a process
+# that has ended: none, not a failure, which set -e would take for one.
 proc_args() {
 	REPLY=""
 	if [[ -r /proc/$1/cmdline ]] && proc_argv "$1" && ((${#PROC_ARGV[@]})); then
 		REPLY="${PROC_ARGV[*]-}"
 	else
-		REPLY="$(ps -ww -o args= -p "$1" 2>/dev/null)"
+		REPLY="$(ps -ww -o args= -p "$1" 2>/dev/null)" || REPLY=""
 	fi
 }
 
