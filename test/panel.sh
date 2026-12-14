@@ -834,7 +834,7 @@ cat >"$T/ocbin/opencode" <<OCBIN
 d=\$(pwd -P)
 echo "\$*" >>"$T/oc-calls.log"
 case "\$*" in
-"session list --format json") printf '[{"id":"ses_fix1","title":"Fix the tests","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw1","title":"Twice","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw2","title":"Twice","updated":1,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_far","title":"Elsewhere","updated":1,"created":1,"projectId":"p","directory":"/elsewhere"}]\n' "\$d" "\$d" "\$d" ;;
+"session list --format json") printf '[{"id":"ses_fix1","title":"Fix the tests","updated":%s,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw1","title":"Twice","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw2","title":"Twice","updated":1,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_far","title":"Elsewhere","updated":1,"created":1,"projectId":"p","directory":"/elsewhere"}]\n' "\$(cat "$T/oc-upd")" "\$d" "\$d" "\$d" ;;
 "api experimental.session.contextUsage --param sessionID=ses_fix1") echo '{"data":{"sessionID":"ses_fix1","compacted":false,"window":{"measured":362305,"limit":1000000,"compactionTrigger":850000,"reserve":150000,"model":{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}}}}' ;;
 "api experimental.session.contextUsage --param sessionID="*) echo '{"_tag":"SessionNotFoundError"}'; echo 'HTTP 404 Not Found' >&2; exit 1 ;;
 "api experimental.usage.limits") cat "$T/oc-limits.json" ;;
@@ -843,6 +843,9 @@ esac
 OCBIN
 chmod +x "$T/ocbin/opencode"
 oclim false $(($(date +%s) + 7200))
+# ocupd SECS: the session "Fix the tests" last updated SECS ago, as its server says it (in ms).
+ocupd() { echo $((($(date +%s) - $1) * 1000 + 485)) >"$T/oc-upd"; }
+ocupd 7200
 for w in idle work ask; do tm new-window -d -t work -n "oc$w" -c "$ocw" "$T/bin/opencode -c 'cat $T/oc-$w.txt; sleep 300; :'"; done
 tm select-pane -t work:ocidle -T 'OC | Fix the tests'; tm select-pane -t work:ocwork -T 'OC | Twice'; tm select-pane -t work:ocask -T 'OC | Elsewhere'
 # Its command starts OpenCode's background service when none runs: a panel asks it nothing
@@ -859,14 +862,35 @@ check "no OpenCode service running: its command isn't run (it would start one), 
 tm new-window -d -t work -n ocsvc "exec -a 'opencode serve --service' sleep 300"
 sleep 0.3
 out=$(ocframe)
-check "an OpenCode TUI is an agent row: waiting (--- seen once), working and asking as its screen says" "grep -q 'opencode *--- *ocw' <<<\"\$out\" && grep -q 'opencode *. WORKING *ocw' <<<\"\$out\" && grep -q 'opencode *? NEEDS ANSWER *ocw' <<<\"\$out\""
-check "its context left, from its server, the session its pane's title names (362k of 1M: 64%)" "[[ \$(grep -c 'opencode .* 64% ║' <<<\"\$out\") == 1 ]] && grep -q 'opencode *--- *ocw .* 64% ║' <<<\"\$out\""
+check "an OpenCode TUI is an agent row: waiting, working and asking as its screen says" "grep -q 'opencode *◇ IDLE  *ocw' <<<\"\$out\" && grep -q 'opencode *. WORKING *ocw' <<<\"\$out\" && grep -q 'opencode *? NEEDS ANSWER *ocw' <<<\"\$out\""
+check "its context left, from its server, the session its pane's title names (362k of 1M: 64%)" "[[ \$(grep -c 'opencode .* 64% ║' <<<\"\$out\") == 1 ]] && grep -q 'opencode *◇ IDLE  *ocw .* 64% ║' <<<\"\$out\""
+# Already waiting when the panel starts (it never saw the turn end): since its session was last
+# updated, as its server's session list says. Two hours ago is IDLE, a minute ago WAITING ON YOU,
+# never --- (issue i3).
+check "an OpenCode waiting before the panel started, its session updated two hours ago: IDLE, not ---" "grep -q 'opencode *◇ IDLE  *ocw ' <<<\"\$out\" && ! grep -q 'opencode *--- ' <<<\"\$out\""
+ocupd 60
+out=$(ocframe)
+check "its session updated a minute ago: WAITING ON YOU, not ---" "grep -q 'opencode *◆ WAITING ON YOU *ocw ' <<<\"\$out\" && ! grep -q 'opencode *--- ' <<<\"\$out\""
 check "two sessions of its title in its folder, or none: a dash" "[[ \$(grep -c 'opencode .*·····    – ║' <<<\"\$out\") == 2 ]]"
 check "its account, the workspace its server names, under ACCOUNT" "[[ \$(grep -c ' Personal .* opencode ' <<<\"\$out\") == 3 ]]"
 oclim true $(($(date +%s) + 3 * 86400))
 out=$(ocframe)
 check "its plan's weekly limit holding it, waiting: LIMIT and when it lifts ($(limlabel $(($(date +%s) + 3 * 86400))))" "grep -qE 'opencode *$(limre $(($(date +%s) + 3 * 86400)))' <<<\"\$out\" && grep -q 'opencode *. WORKING ' <<<\"\$out\""
-for w in idle work ask svc; do tm kill-window -t "work:oc$w"; done
+for w in idle work ask; do tm kill-window -t "work:oc$w"; done
+# Seen working, then waiting, inside the 30 s its server's answer is kept for: it began to wait
+# when the panel saw it, not when its session was updated before that turn (two hours ago).
+oclim false $(($(date +%s) + 7200))
+ocupd 7200
+tm new-window -d -t work -n ocflip -c "$ocw" "$T/bin/opencode -c 'cat $T/oc-work.txt; read -r; clear; cat $T/oc-idle.txt; sleep 300; :'"
+tm select-pane -t work:ocflip -T 'OC | Fix the tests'
+tm new-session -d -s oclive -x 160 -y 60 "env HOME=$H PATH=$T/ocbin:\$PATH REVIVE_PANEL_PEEK=0 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL"
+ocls() { tm capture-pane -p -t oclive; }
+wait_oc() { for _ in $(seq 1 40); do ocls | grep -cE -- "$1" >/dev/null && return 0; sleep 0.2; done; return 1; }
+wait_oc 'opencode *. WORKING *ocw' >/dev/null
+tm send-keys -t work:ocflip Enter
+check "an OpenCode the panel saw end its turn: WAITING ON YOU, though its session was updated two hours ago" "wait_oc 'opencode *◆ WAITING ON YOU *ocw' && sleep 2 && ocls | grep -cE 'opencode *◆ WAITING ON YOU *ocw' >/dev/null && ! ocls | grep -c 'opencode *◇ IDLE' >/dev/null"
+tm kill-session -t oclive
+for w in flip svc; do tm kill-window -t "work:oc$w"; done
 # A `codex resume ID` just started, as a restore after a reboot starts one: its rollout, named
 # for ID, not written since. Waiting since then, the last time it was written: two hours ago
 # is IDLE, though this panel never saw it begin to wait.

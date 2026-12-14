@@ -655,7 +655,7 @@ impl G {
         })
     }
 
-    /// opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM for PID
+    /// opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD for PID
     fn opencode_look(&mut self, pid: &[u8], pane: &[u8]) {
         if !(m("^[0-9]+$", pid) && self.t.uid.get(pid).map(|v| v.as_slice()).unwrap_or(b"") == self.uid.as_slice()) {
             return;
@@ -664,7 +664,7 @@ impl G {
             return;
         }
         self.oc_at.insert(pid.to_vec(), sh::seconds());
-        for c in [&mut self.oc_ctx, &mut self.oc_acct, &mut self.oc_lim] {
+        for c in [&mut self.oc_ctx, &mut self.oc_acct, &mut self.oc_lim, &mut self.oc_upd] {
             c.insert(pid.to_vec(), Vec::new());
         }
         // Its command starts the background service when none runs (and waits on it): asked
@@ -676,8 +676,13 @@ impl G {
         let d = sh::cmdsub(&sh::readlink(&sh::path(&[b"/proc/", pid, b"/cwd"])).unwrap_or_default());
         if t.len() > 5 && t.starts_with(b"OC | ") && !d.is_empty() {
             let out = Self::oc_run(pid, &[b"session", b"list", b"--format", b"json"]);
-            let sid = jq::oc_sid(&out, &String::from_utf8_lossy(&t[5..]), &String::from_utf8_lossy(&d)).map(|x| sh::cmdsub(x.as_bytes())).unwrap_or_default();
+            let l = jq::oc_session(&out, &String::from_utf8_lossy(&t[5..]), &String::from_utf8_lossy(&d)).unwrap_or_default();
+            let r = sh::read_ws(l.split('\n').next().unwrap_or("").as_bytes(), 2, b" \t\n");
+            let sid = r[1].clone();
             if m("^ses_[A-Za-z0-9]{1,64}$", &sid) {
+                if m("^[0-9]{1,12}$", &r[0]) {
+                    self.oc_upd.insert(pid.to_vec(), r[0].clone());
+                }
                 let arg = sh::path(&[b"sessionID=", &sid]);
                 let out = Self::oc_run(pid, &[b"api", b"experimental.session.contextUsage", b"--param", &arg]);
                 let l = jq::oc_window(&out).unwrap_or_default();
@@ -1706,6 +1711,16 @@ impl G {
             } else if kind == b"codex" && st == b"waiting" && !self.cx_file.is_empty() {
                 let w = sh::mtime(&self.cx_file).map(|x| x.to_string().into_bytes()).unwrap_or_default();
                 self.p.w_since.insert(i, w);
+            } else if kind == b"opencode" && st == b"waiting" && self.oc_upd.get(&apid).is_some_and(|v| !v.is_empty()) {
+                // OpenCode's server says when its session was last updated: waiting, when its
+                // last turn ended, though the panel started long after. Asked no more than every
+                // 30 s: not when the panel has seen it begin to work since (WW_W0), and then
+                // wait_watch says when it stopped.
+                let u = self.oc_upd[&apid].clone();
+                let w0 = self.ww_w0.get(super::at(&self.p.id, i)).cloned().unwrap_or_default();
+                if w0.is_empty() || n(&u) > n(&w0) {
+                    self.p.w_since.insert(i, u);
+                }
             }
             if !lst.is_empty() {
                 self.p.state[iu] = lst;

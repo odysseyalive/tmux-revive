@@ -1046,8 +1046,8 @@ codex_acct() { # codex_acct PID -> ACCT: its account's name, PLAN: its plan, or 
 # as Codex's), its plan's usage limits and the workspace signed in (opencode api). Only this
 # user's: another user's would be answered by this user's server. Each asked for again no
 # sooner than every 30 s. OC_LIM: "RESET PLAN" while a limit holds it, when the last of its
-# limits held lifts.
-declare -A OC_AT=() OC_CTX=() OC_ACCT=() OC_LIM=()
+# limits held lifts. OC_UPD: when its session was last updated (epoch), from the same list.
+declare -A OC_AT=() OC_CTX=() OC_ACCT=() OC_LIM=() OC_UPD=()
 oc_run() { # oc_run PID ARGS...: opencode ARGS in PID's folder, with its home and XDG folders
 	local e d
 	local -a v=()
@@ -1070,18 +1070,20 @@ oc_served() { # oc_served UID: an OpenCode background service (opencode serve --
 	done
 	return 1
 }
-opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM for PID
-	local t d sid u w r e pl
+opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD for PID
+	local t d sid up u w r e pl
 	[[ $1 =~ ^[0-9]+$ && ${PUID[$1]:-} == "$UID" ]] || return 0
 	[[ -z ${OC_AT[$1]:-} ]] || ((SECONDS - OC_AT[$1] >= 30)) || return 0
-	OC_AT[$1]=$SECONDS OC_CTX[$1]="" OC_ACCT[$1]="" OC_LIM[$1]=""
+	OC_AT[$1]=$SECONDS OC_CTX[$1]="" OC_ACCT[$1]="" OC_LIM[$1]="" OC_UPD[$1]=""
 	oc_served "$UID" || return 0
 	t=$(tm display-message -p -t "$2" '#{pane_title}' 2>/dev/null)
 	d=$(readlink "/proc/$1/cwd" 2>/dev/null)
 	if [[ $t == "OC | "?* && -n $d ]]; then
-		sid=$(oc_run "$1" session list --format json | jq -r --arg t "${t#OC | }" --arg d "$d" \
-			'[.[]? | objects | select(.title == $t and .directory == $d)] | if length == 1 then .[0].id | strings else empty end' 2>/dev/null)
+		read -r up sid < <(oc_run "$1" session list --format json | jq -r --arg t "${t#OC | }" --arg d "$d" \
+			'[.[]? | objects | select(.title == $t and .directory == $d)] | if length == 1 then .[0]
+				| "\([.updated | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor] | first // "-") \(.id | strings)" else empty end' 2>/dev/null)
 		if [[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]]; then
+			[[ $up =~ ^[0-9]{1,12}$ ]] && OC_UPD[$1]=$up
 			read -r u w < <(oc_run "$1" api experimental.session.contextUsage --param "sessionID=$sid" | jq -r '.data.window | objects
 				| select((.measured | type) == "number" and (.limit | type) == "number" and .measured >= 0 and .measured < 1e15 and .limit < 1e15)
 				| "\(.measured | floor) \(.limit | floor)"' 2>/dev/null)
@@ -1213,10 +1215,11 @@ claude_look() { # claude_look PID -> CST: its record's status (busy/idle/waiting
 # ------------------------------------------------------------------ waiting on you
 # How long each pane has waited on you, and who started the turn that ended there: you (u), or
 # a message from another session (a). W_SINCE[row], the time it began to wait, in seconds, and
-# W_FROM[row]: set by agents_look from a Claude Code record, by remote_panes from a linked
-# computer's #wait line, and otherwise by wait_watch from what the panel saw. Neither known,
-# it shows --- (see wait_colour). W_REPLY[row]: 1 when it waits on another session's answer to
-# a message it sent (wait_watch; a linked computer's #reply line).
+# W_FROM[row]: set by agents_look from a Claude Code record (W_SINCE also from a Codex's rollout
+# or OpenCode's server), by remote_panes from a linked computer's #wait line, and otherwise by
+# wait_watch from what the panel saw. Neither known, it shows --- (see wait_colour).
+# W_REPLY[row]: 1 when it waits on another session's answer to a message it sent (wait_watch; a
+# linked computer's #reply line).
 declare -a W_SINCE=() W_FROM=() W_REPLY=()
 declare -A TF_K=() TF_V=() TF_A=() WW_ST=() WW_T0=() WW_W0=() WW_B0=() MAIL_T=() MAIL_S=() MAIL_A=()
 MAIL_STAMP=""
@@ -2033,7 +2036,7 @@ linked() { [[ -f $ASTATE/links/$1/on ]]; }
 # the way they were before.
 declare -A JQ_ST=() JQ_SID=() JQ_SU=() JQ_SA=()
 agents_look() {
-	local i j n=0 kind apid st mark f s sid su
+	local i j n=0 kind apid st mark f s sid su w0
 	local -a cmd=() out=() recs=() ast=() SL=()
 	JQ_ST=() JQ_SID=() JQ_SU=() JQ_SA=()
 	((${#A_AT[@]})) || return 0
@@ -2094,6 +2097,12 @@ agents_look() {
 		# to wait, though the panel started long after.
 		elif [[ $kind == codex && $st == waiting && -n $CX_FILE ]]; then
 			W_SINCE[i]=$(stat -L -c %Y "$CX_FILE" 2>/dev/null || stat -L -f %m "$CX_FILE" 2>/dev/null)
+		# OpenCode's server says when its session was last updated: waiting, when its last turn
+		# ended, though the panel started long after. Asked no more than every 30 s: not when the
+		# panel has seen it begin to work since (WW_W0), and then wait_watch says when it stopped.
+		elif [[ $kind == opencode && $st == waiting && -n ${OC_UPD[$apid]:-} ]]; then
+			w0=${WW_W0[${P_ID[i]}]:-}
+			[[ -n $w0 ]] && ((OC_UPD[$apid] <= w0)) || W_SINCE[i]=${OC_UPD[$apid]}
 		fi
 		[[ -n $LST ]] && P_STATE[i]=$LST
 	done

@@ -953,9 +953,11 @@ mod tests {
     }
 }
 
-/// opencode_look's session: `[.[]? | objects | select(.title == $t and .directory == $d)] | if
-/// length == 1 then .[0].id | strings else empty end` over `opencode session list --format json`
-pub fn oc_sid(data: &[u8], t: &str, d: &str) -> Option<String> {
+/// opencode_look's session, when it was last updated (in seconds) and its id: `[.[]? | objects |
+/// select(.title == $t and .directory == $d)] | if length == 1 then .[0] | "\([.updated | numbers
+/// | select(. > 0 and . < 1e16) | . / 1000 | floor] | first // "-") \(.id | strings)" else empty
+/// end` over `opencode session list --format json`
+pub fn oc_session(data: &[u8], t: &str, d: &str) -> Option<String> {
     let v = parse(data)?;
     let items: Vec<&V> = match &v {
         V::Array(a) => a.iter().collect(),
@@ -964,11 +966,12 @@ pub fn oc_sid(data: &[u8], t: &str, d: &str) -> Option<String> {
     };
     let s = |x: &V, k: &str| x.get(k).and_then(|y| y.as_str()).map(|y| y.to_string());
     let m: Vec<&V> = items.into_iter().filter(|x| x.is_object() && s(x, "title").as_deref() == Some(t) && s(x, "directory").as_deref() == Some(d)).collect();
-    if m.len() == 1 {
-        s(m[0], "id")
-    } else {
-        None
+    if m.len() != 1 {
+        return None;
     }
+    let id = s(m[0], "id")?;
+    let u = m[0].get("updated").and_then(as_f).filter(|x| *x > 0.0 && *x < 1e16).map(|x| floor_str(x / 1000.0)).unwrap_or_else(|| "-".to_string());
+    Some(format!("{} {}", u, id))
 }
 
 /// jq's floor of a number, printed: -0 as jq prints it
@@ -1043,10 +1046,19 @@ mod oc_tests {
     /// What jq 1.7 printed for opencode_look's programs over these, by hand on 2026-12-12
     #[test]
     fn opencode_programs_as_jq() {
-        let sid = |j: &str| oc_sid(j.as_bytes(), "T", "/d");
-        assert_eq!(sid(r#"[{"id":"ses_a","title":"T","directory":"/d"},{"id":"ses_b","title":"U","directory":"/d"}]"#).as_deref(), Some("ses_a"));
+        let sid = |j: &str| oc_session(j.as_bytes(), "T", "/d");
+        assert_eq!(sid(r#"[{"id":"ses_a","title":"T","directory":"/d"},{"id":"ses_b","title":"U","directory":"/d"}]"#).as_deref(), Some("- ses_a"));
         assert_eq!(sid(r#"[{"id":"ses_a","title":"T","directory":"/d"},{"id":"ses_b","title":"T","directory":"/d"}]"#), None);
-        assert_eq!(sid(r#"{"x":{"id":"ses_o","title":"T","directory":"/d"}}"#).as_deref(), Some("ses_o"));
+        assert_eq!(sid(r#"{"x":{"id":"ses_o","title":"T","directory":"/d","updated":3000}}"#).as_deref(), Some("3 ses_o"));
+        // What jq 1.8.2 printed for its updated, by hand on 2026-12-13
+        let up = |u: &str| sid(&format!(r#"[{{"id":"ses_a","title":"T","directory":"/d","updated":{}}}]"#, u));
+        assert_eq!(up("1797043561485").as_deref(), Some("1797043561 ses_a"));
+        assert_eq!(up("1500.9").as_deref(), Some("1 ses_a"));
+        assert_eq!(up("2").as_deref(), Some("0 ses_a"));
+        for u in ["\"5\"", "0", "-5", "1e16", "null"] {
+            assert_eq!(up(u).as_deref(), Some("- ses_a"), "{}", u);
+        }
+        assert_eq!(sid(r#"[{"id":5,"title":"T","directory":"/d","updated":2000}]"#), None);
         assert_eq!(sid(r#"[{"id":5,"title":"T","directory":"/d"}]"#), None);
         assert_eq!(sid("nope"), None);
         assert_eq!(sid(""), None);

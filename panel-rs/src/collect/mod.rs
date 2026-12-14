@@ -121,6 +121,7 @@ pub struct G {
     pub oc_ctx: HashMap<Bytes, Bytes>,
     pub oc_acct: HashMap<Bytes, Bytes>,
     pub oc_lim: HashMap<Bytes, Bytes>,
+    pub oc_upd: HashMap<Bytes, Bytes>,
     pub listens: HashSet<Bytes>,
     pub listen_at: Option<i64>,
     pub jq_st: HashMap<Bytes, (Bytes, Bytes, Bytes, Bytes)>,
