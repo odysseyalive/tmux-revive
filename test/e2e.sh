@@ -17,6 +17,12 @@ export REVIVE_SHELL=$T/sh/bash
 FAKEHOME=$T/home
 mkdir -p "$FAKEHOME/.claude/sessions" "$T/bin" "$T/proj"
 PATH="$T/bin:$PATH"
+# Nor your home or XDG dirs, for anything this test starts: its panel once read your agent-say
+# links there and ran ssh to your servers. An ssh is refused and written down (checked at the end).
+export HOME=$FAKEHOME XDG_CONFIG_HOME=$FAKEHOME/.config XDG_DATA_HOME=$FAKEHOME/.local/share XDG_CACHE_HOME=$FAKEHOME/.cache
+printf '#!/bin/sh\necho "$*" >>%q\necho "e2e: ssh refused" >&2\nexit 255\n' "$T/ssh-attempts" >"$T/bin/ssh"
+chmod +x "$T/bin/ssh"
+export AGENT_SAY_SSH=$T/bin/ssh
 t() { tmux -S "$REVIVE_SOCKET" -f /dev/null "$@"; }
 pass=0 fail=0
 check() {
@@ -203,6 +209,7 @@ sleep 0.5
 cat >"$T/bin/opencode" <<EOF
 #!/usr/bin/env bash
 [[ \$1 == session && \$2 == list ]] && exec cat "\${XDG_DATA_HOME:-\$HOME/.local/share}/opencode/list.json"
+[[ -n \${1:-} && \$1 != [-/.~]* ]] && exit 0 # any other subcommand (api, serve, run): done at once, never a TUI
 echo "\$PWD \$*" >>"$T/opencode-launches"
 exec -a "\$0" bash -c 'while :; do sleep 1; done' "\$0" "\$@"
 EOF
@@ -1247,6 +1254,8 @@ CONF
 	check "bash $obv: no bash error from any of it" "! grep -E ': line [0-9]+: |invalid option|unbound variable' $T/ob.err"
 	gone "$T/sock8"
 fi
+
+check "no ssh was run by anything this test started" "[[ ! -s $T/ssh-attempts ]]"
 
 echo "$pass passed, $fail failed"
 ((fail == 0))
