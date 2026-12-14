@@ -56,7 +56,7 @@ still_ours() {
 }
 cleanup() {
 	[[ $T == */revive-e2e.* ]] || return # never an empty $T: "/" would match everything
-	for k in sock sock2 sock3 sock4 sock5 sock6 sock7 sock8; do gone "$T/$k"; done
+	for k in sock sock2 sock3 sock4 sock5 sock6 sock7 sock8 sock9; do gone "$T/$k"; done
 	# A revive.tmux still running as its server is killed starts that server again with its
 	# next tmux call (list-keys), and a daemon.sh lives as long as its server: round again
 	# until nothing of this run is left.
@@ -1174,6 +1174,29 @@ old_bash_unsafe() {
 unsafe=$(old_bash_unsafe)
 [[ -n $unsafe ]] && printf '    %s\n' "$unsafe"
 check "the shipped bash holds nothing bash 4.2 or 4.3 can't run" "[[ -z \$unsafe ]]"
+
+# His save of 2026-12-13 18:49 (1.2.76): a pane's process ended while save.sh read its command
+# line, the next read of /proc/PID/cmdline failed ("No such process") with the last argument still
+# in hand, and the loop took that for one more argument, for 67 minutes, to 14.5 GB, with no save
+# behind it. The race is made certain: a DEBUG trap (BASH_ENV) kills and waits out the pane's
+# process right after save.sh has read its first argument.
+echo "a pane's process ending while save reads it"
+cat >"$T/argv-race.sh" <<'EOF'
+set -T
+trap '[[ ${FUNCNAME[0]:-} == read_argv && $BASH_COMMAND == ARGV+=* && ${1:-} == "$RACE_VICTIM" && ! -e $RACE_KILLED ]] && { : >"$RACE_KILLED"; kill -9 "$RACE_VICTIM"; n=0; while [[ -e /proc/$RACE_VICTIM ]] && ((n++ < 100)); do sleep 0.05; done; }' DEBUG
+EOF
+(
+	export REVIVE_SOCKET=$T/sock9 REVIVE_DIR=$T/data9
+	t new-session -d -s race -c "$T/proj" "bash --norc -c 'sleep 600 1 2; sleep 600; :'"
+	sleep 0.5
+	victim=$(pgrep -P "$(t list-panes -t race -F '#{pane_pid}')" -x sleep)
+	ulimit -v 2000000
+	RACE_VICTIM=$victim RACE_KILLED=$T/race.killed BASH_ENV=$T/argv-race.sh HOME=$FAKEHOME \
+		timeout 30 bash "$ROOT/scripts/save.sh" auto --quiet 2>/dev/null
+	echo "$?" >"$T/race.rc"
+	gone "$T/sock9"
+)
+check "save finishes when a pane's process ends while it reads its command line, and writes its snapshot" "[[ -e $T/race.killed && \$(cat $T/race.rc) == 0 ]] && jq -e '[.sessions[].windows[].panes[]] | length == 1' $T/data9/last/state.json >/dev/null"
 
 # TEST_OLD_BASH=/path/to/bash-4.2: a save and a restore run under it, tmux's way: revive.tmux loaded by
 # the config (its hooks, the daemon and the restore on start through @revive-bash), and save.sh,

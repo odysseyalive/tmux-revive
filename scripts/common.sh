@@ -105,8 +105,12 @@ read_argv() {
 	ARGV=()
 	if [[ -r /proc/$1/cmdline ]]; then
 		# Not mapfile -d '': bash 4.4 and on only (CentOS 7 has 4.2). A last argument a
-		# process rewrote without its NUL is kept, as mapfile kept it.
-		while IFS= read -r -d '' a || [[ -n $a ]]; do ARGV+=("$a"); done <"/proc/$1/cmdline"
+		# process rewrote without its NUL is kept, as mapfile kept it. `a` is emptied before
+		# each read: a read that fails (the process ended mid-way: "No such process") leaves
+		# it as it was, and the last argument read again and again never ended (14.5 GB).
+		# A process gone by the end reads as nothing, never as a cut-short command line.
+		while a=; IFS= read -r -d '' a || [[ -n $a ]]; do ARGV+=("$a"); done <"/proc/$1/cmdline"
+		[[ -e /proc/$1 ]] || ARGV=()
 	else
 		# shellcheck disable=SC2207
 		ARGV=($(ps -ww -o args= -p "$1" 2>/dev/null))
