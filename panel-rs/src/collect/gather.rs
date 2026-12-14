@@ -178,9 +178,27 @@ impl G {
         Vec::new()
     }
 
+    /// lbox_marks: when tmux started, and the restore's marks (@revive-restoring while it works,
+    /// @revive-done once it is over), at the start of each look while the box may still open:
+    /// read before the panes, so a restore that ends during the look can't pass for done with its
+    /// last panes not in it
+    fn lbox_marks(&mut self) {
+        if self.once || !self.lb_want || sh::env("REVIVE_PANEL_LOADBOX").as_deref() == Some(b"0") {
+            return;
+        }
+        // IFS=: read -r LB_UP LB_RS LB_DN < <(tm display-message -p '...')
+        let v = sh::cmdsub(&sh::tm(&[b"display-message", b"-p", b"#{start_time}:#{@revive-restoring}:#{@revive-done}"]).out);
+        let line = sh::here(&v).into_iter().next().unwrap_or_default();
+        let mut f = line.splitn(3, |&c| c == b':');
+        self.lb_up = f.next().unwrap_or_default().to_vec();
+        self.lb_rs = f.next().unwrap_or_default().to_vec();
+        self.lb_dn = f.next().unwrap_or_default().to_vec();
+    }
+
     /// gather: every pane, its state, CPU, memory and folder, then the agents' (agents_look),
     /// the ssh sessions outside tmux, the linked computers' rows and how long each has waited
     pub fn gather(&mut self) {
+        self.lbox_marks();
         // all=$(ps -ww -eo pid=,ppid=,uid=,rss=,pcpu=,stat=,args=); while read -r pid ppid uid rss pcpu stat args
         self.t = procs::Table::from_rows(&procs::rows());
         self.inpane.clear();

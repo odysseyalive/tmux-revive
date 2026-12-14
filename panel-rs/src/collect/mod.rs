@@ -93,6 +93,12 @@ pub struct G {
     pub a_pid: Vec<Bytes>,
     pub a_tree: Vec<Vec<Bytes>>,
     pub a_load: BTreeMap<i64, Bytes>,
+    /// lbox_marks: read at each look while the loading box may still open (the live panel sets
+    /// it), LB_UP LB_RS LB_DN what it read
+    pub lb_want: bool,
+    pub lb_up: Bytes,
+    pub lb_rs: Bytes,
+    pub lb_dn: Bytes,
     pub x_ssh: Vec<Bytes>,
     pub x_where: Vec<Bytes>,
     pub git: HashMap<Bytes, Bytes>,

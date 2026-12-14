@@ -113,6 +113,13 @@ impl Ui {
         let mut hs: std::collections::HashMap<Bytes, i32> = Default::default();
         let (mut tot, mut done) = (0, 0);
         let secs = self.secs();
+        // The restore still under way: marked so, or not begun in tmux's first 15 s (it starts as
+        // the config loads); never past 3 minutes, as tmux-revive start waits for it.
+        let now = self.now();
+        let (up, rs, dn) = &self.lb;
+        if !up.is_empty() && up.iter().all(|c| c.is_ascii_digit()) && now - num(up) <= 180 && (rs.as_slice() == b"1" || (dn.as_slice() != b"1" && now - num(up) < 15)) {
+            tot += 1;
+        }
         for i in 0..self.p_len() {
             let h = self.pa("P_HOST", i);
             if !h.is_empty() {
@@ -160,9 +167,9 @@ impl Ui {
                 Some(b"0") => return,
                 Some(b"1") => {}
                 _ => {
-                    let up = sh::cmdsub(&sh::tm(&[b"display-message", b"-p", b"#{start_time}"]).out);
+                    let up = &self.lb.0;
                     let now = self.now();
-                    if !(!up.is_empty() && up.iter().all(|c| c.is_ascii_digit()) && now - num(&up) <= 180) {
+                    if !(!up.is_empty() && up.iter().all(|c| c.is_ascii_digit()) && now - num(up) <= 180) {
                         return;
                     }
                 }

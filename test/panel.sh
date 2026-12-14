@@ -65,6 +65,7 @@ cleanup() {
 	tmux -L "revive-panel-detach-$$" -f /dev/null kill-server 2>/dev/null
 	tmux -L "revive-panel-grant-$$" -f /dev/null kill-server 2>/dev/null
 	tmux -L "revive-panel-old-$$" -f /dev/null kill-server 2>/dev/null
+	tmux -L "revive-panel-boot-$$" -f /dev/null kill-server 2>/dev/null
 	[[ -n ${dpid:-} ]] && kill "$dpid" 2>/dev/null
 	((${#POLLERS[@]})) && kill "${POLLERS[@]}" 2>/dev/null
 	rm -rf "$T"
@@ -2347,6 +2348,49 @@ tm new-window -d -t work -n lboxp "env AGENT_SAY_SSH=$T/fakessh REVIVE_DIR=$REVI
 wait_lb 'cl-idle' && sleep 1.5
 check "REVIVE_PANEL_LOADBOX=0 (the tests' default): no box" "! lbs | grep -c '▓ LOADING ▓' >/dev/null"
 tm kill-window -t work:lboxp
+# The boot Francis hit (i2, 1.2.76): the panel starts with tmux, before the restore tmux starts
+# with has made a single pane, and the agents it resumes come up seconds later, each writing a
+# status into its record within seconds. A server of its own, started now, and no
+# REVIVE_PANEL_LOADBOX: the box is up from the panel's first look while the restore is under way
+# (not begun yet, then @revive-restoring, as restore.sh sets them), stays while a resumed
+# agent's record has no status, goes once the restore is done (@revive-done) and every record
+# has one, and doesn't come back.
+B=$T/boot
+mkdir -p "$B/home/.claude/sessions" "$B/data" "$B/mail"
+boot_tm() { tmux -L "revive-panel-boot-$$" -f /dev/null "$@"; }
+bpanel() { printf 'env -u REVIVE_PANEL_LOADBOX %s HOME=%q REVIVE_DIR=%q AGENT_SAY_MAILBOX=%q AGENT_SAY_SSH=%q REVIVE_PANEL_REFRESH=1 %s' "$1" "$B/home" "$B/data" "$B/mail/mailbox.md" "$T/fakessh" "$PANEL"; }
+boot_tm new-session -d -s main -x 120 -y 40 "$(bpanel '')"
+bls() { boot_tm capture-pane -p -t main:0; }
+wait_bl() { for _ in $(seq 1 ${2:-40}); do bls | grep -c -- "$1" >/dev/null && return 0; sleep 0.25; done; return 1; }
+check "booting: the panel up before the restore has made a pane, a LOADING box is up" "wait_bl '▓ LOADING ▓' && ! bls | grep -c 'cl-boot' >/dev/null"
+boot_tm set-option -g @revive-restored 1
+boot_tm set-option -g @revive-restoring 1
+for n in 1 2 3; do
+	boot_tm new-window -d -n "cl-boot$n" -e HOME="$B/home" "$T/bin/claude -c 'sleep 300; :'"
+	boot_tm set-option -p -t "main:cl-boot$n" @agent "cl-boot$n"
+done
+check "the restore's agents up, their records not written yet: still up, the bar counting them" "wait_bl ' 0/4  ║' && bls | grep -c '▓ LOADING ▓' >/dev/null"
+boot_tm set-option -gu @revive-restoring
+boot_tm set-option -g @revive-done 1
+check "the restore done, no record with a status yet: still up" "wait_bl ' 0/3  ║' && bls | grep -c '▓ LOADING ▓' >/dev/null"
+brec() {
+	local p
+	p=$(boot_tm display -p -t "main:cl-boot$1" '#{pane_pid}')
+	printf '{"pid":%s,"sessionId":"s-boot%s","status":"idle","statusUpdatedAt":%s000}\n' "$p" "$1" "$(date +%s)" >"$B/home/.claude/sessions/$p.json"
+}
+brec 1; brec 2
+check "two of the three with a status: still up, at 2/3" "wait_bl ' 2/3  ║' && bls | grep -c '▓ LOADING ▓' >/dev/null"
+brec 3
+check "the last one too: it goes by itself" "for _ in \$(seq 1 40); do bls | grep -c '▓ LOADING ▓' >/dev/null || break; sleep 0.25; done; ! bls | grep -c '▓ LOADING ▓' >/dev/null && bls | grep -c 'cl-boot3' >/dev/null"
+boot_tm set-option -g @revive-restoring 1
+sleep 2.5
+check "and it doesn't come back, not even for another restore" "! bls | grep -c '▓ LOADING ▓' >/dev/null"
+boot_tm kill-server
+for _ in $(seq 1 20); do boot_tm has-session 2>/dev/null || break; sleep 0.1; done
+# A tmux 20 s old that no restore has marked (tmux-revive isn't loaded): none is coming, no box.
+boot_tm new-session -d -s main -x 120 -y 40 "$(bpanel "REVIVE_PANEL_NOW=$(($(date +%s) + 20))")"
+check "tmux 20 s old, no restore under way and no agent starting: no box" "wait_bl 'PANES' && sleep 2 && bls | grep -c 'PANES' >/dev/null && ! bls | grep -c '▓ LOADING ▓' >/dev/null"
+boot_tm kill-server
 for w in cl-typed cl-msg cl-old cl-back cl-back5 cl-asks cl-told cl-held cl-oldask; do far_tm kill-window -t far:$w; done
 # Their CPU and context left, drawn as this computer's own are. A busy pane there; a Claude
 # Code whose record names its transcript; and three with no record to be found, as over a

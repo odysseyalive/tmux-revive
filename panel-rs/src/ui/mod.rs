@@ -132,6 +132,8 @@ pub struct Ui {
     clk: i64,
     lbox: screens::Lbox,
     a_load: BTreeMap<i64, Bytes>,
+    /// LB_UP LB_RS LB_DN, as the last gather read them
+    lb: (Bytes, Bytes, Bytes),
     full_t: i64,
     /// the first look is in: keys are read, frames drawn
     started: bool,
@@ -811,7 +813,9 @@ impl Ui {
             self.c.p.host = v.to_vec();
         }
         self.a_load = g.a_load.clone();
+        self.lb = g.lb.clone();
         self.lbox_check();
+        self.hub.lbox_done.store(self.lbox.armed && !self.lbox.on, std::sync::atomic::Ordering::Relaxed);
         self.started = true;
         self.wait_gen = false;
         // SEL_ID a key left for this gather (bash's main loop looks for it after gather)
@@ -974,6 +978,7 @@ pub fn run(root: &[u8]) -> ! {
         clk: g0.clk,
         lbox: screens::Lbox::default(),
         a_load: BTreeMap::new(),
+        lb: Default::default(),
         full_t: 0,
         started: false,
         wait_gen: true,

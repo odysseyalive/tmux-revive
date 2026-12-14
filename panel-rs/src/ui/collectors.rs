@@ -20,6 +20,7 @@ use crate::collect::{Panes, G};
 use crate::snapshot::Snapshot;
 use std::collections::BTreeMap;
 use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// A collector's doorbell: kicks while it works are kept as one
@@ -51,6 +52,8 @@ pub struct Gen {
     pub x_where: Vec<Bytes>,
     /// A_LOAD: a starting agent's pid by row, for the loading box
     pub a_load: BTreeMap<i64, Bytes>,
+    /// LB_UP LB_RS LB_DN: tmux's start and the restore's marks, read before the panes
+    pub lb: (Bytes, Bytes, Bytes),
 }
 
 /// What draw reads from messages, links_saves and intros_look
@@ -101,6 +104,8 @@ pub struct Hub {
     pub rows_again: Mutex<Vec<Option<Bytes>>>,
     /// VERSION read again (U updated this computer: upd_poll), for the gathers from now on
     pub version: Mutex<Option<Bytes>>,
+    /// the loading box armed and not up: it can't open again, so no look reads its marks
+    pub lbox_done: AtomicBool,
     pub panes_k: Kick,
     pub mail_k: Kick,
     pub peek_k: Kick,
@@ -140,6 +145,7 @@ pub fn start(root: &[u8], hub: &Arc<Hub>, wake: RawFd) {
                 if let Some(v) = h.version.lock().unwrap().take() {
                     g.version = v;
                 }
+                g.lb_want = !h.lbox_done.load(Ordering::Relaxed);
                 g.gather();
                 let gen = Arc::new(Gen {
                     snap: snap_of(&g),
@@ -147,6 +153,7 @@ pub fn start(root: &[u8], hub: &Arc<Hub>, wake: RawFd) {
                     x_ssh: g.x_ssh.clone(),
                     x_where: g.x_where.clone(),
                     a_load: g.a_load.clone(),
+                    lb: (g.lb_up.clone(), g.lb_rs.clone(), g.lb_dn.clone()),
                 });
                 *h.last_gen.lock().unwrap() = Some(gen.clone());
                 *h.gen.lock().unwrap() = Some(gen);

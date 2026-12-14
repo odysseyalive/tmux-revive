@@ -2102,6 +2102,7 @@ agents_look() {
 gather() {
 	local pid ppid rss pcpu stat args id loc ppid0 cmd path name kind apid skind spid st q p tree cpu mem now dt t ssh ctx k all panes
 	local -A tnow=() PSTAT=()
+	lbox_marks
 	PCHILD=() PARGS=() PRSS=() PCPU=() PPAR=() PUID=() INPANE=()
 	# Read from a string, not straight from ps: read takes a pipe a byte at a time, and every
 	# process's whole command line is in there.
@@ -5837,13 +5838,23 @@ lbox_spin() {
 
 # The loading box: right after tmux starts, agents still starting show --- for a while, and a
 # look at every pane is slow on a machine that busy. A box over the panel says it is loading,
-# with a bar of what is ready, until it all is: each Claude Code here has written its record
-# (one that hasn't 2 minutes after it started, or that this user can't look into, never
-# will), and each linked computer has sent its rows (or a minute has gone). No key closes it;
-# q still quits the panel. Once per panel, never again after it closes.
-# REVIVE_PANEL_LOADBOX=1 shows it however long tmux has run, 0 never.
-LBOX=0 LBOX_ARMED=0 LBOX_T0=0 LBOX_AT="" LBOX_SPIN=0 LB_DONE=0 LB_TOT=0
+# with a bar of what is ready, until it all is: the restore tmux starts with is done, each
+# Claude Code here has written its record (one that hasn't 2 minutes after it started, or that
+# this user can't look into, never will), and each linked computer has sent its rows (or a
+# minute has gone). No key closes it; q still quits the panel. Once per panel, never again
+# after it closes. REVIVE_PANEL_LOADBOX=1 shows it however long tmux has run, 0 never.
+LBOX=0 LBOX_ARMED=0 LBOX_T0=0 LBOX_AT="" LBOX_SPIN=0 LB_DONE=0 LB_TOT=0 LB_UP="" LB_RS="" LB_DN=""
 declare -a A_LOAD=()
+# lbox_marks: when tmux started, and the restore's marks (@revive-restoring while it works,
+# @revive-done once it is over), at the start of each look while the box may still open: read
+# before the panes, so a restore that ends during the look can't pass for done with its last
+# panes not in it.
+lbox_marks() {
+	((ONCE || ROWS || PEEKMODE || KEYSMODE || PASTEMODE || SHOWMODE || ASKMODE || RUNMODE)) || [[ ${REVIVE_PANEL_LOADBOX:-} == 0 ]] && return 0
+	((LBOX_ARMED && !LBOX)) && return 0
+	IFS=: read -r LB_UP LB_RS LB_DN < <(tm display-message -p '#{start_time}:#{@revive-restoring}:#{@revive-done}' 2>/dev/null)
+	return 0
+}
 # lbox_young PID: started under 2 minutes ago, and this user can look into it.
 lbox_young() {
 	local st up
@@ -5859,6 +5870,12 @@ lbox_count() { # -> LB_TOT: agents here and linked computers, LB_DONE: those rea
 	local i h
 	local -A hs=()
 	LB_TOT=0 LB_DONE=0
+	# The restore still under way: marked so, or not begun in tmux's first 15 s (it starts as the
+	# config loads); never past 3 minutes, as tmux-revive start waits for it.
+	now_s
+	if [[ $LB_UP =~ ^[0-9]+$ ]] && ((NOW - LB_UP <= 180)); then
+		[[ $LB_RS == 1 ]] || { [[ $LB_DN != 1 ]] && ((NOW - LB_UP < 15)); } && ((++LB_TOT))
+	fi
 	for i in "${!P_ID[@]}"; do
 		h=${P_HOST[i]:-}
 		if [[ -n $h ]]; then
@@ -5876,16 +5893,14 @@ lbox_count() { # -> LB_TOT: agents here and linked computers, LB_DONE: those rea
 lbox_off() { ((LBOX)) || return 0; LBOX=0 LBOX_AT="" PREV=(); }
 # lbox_check: after each look. Arms the box at the first, then closes it once all is ready.
 lbox_check() {
-	local up
 	if ((!LBOX_ARMED)); then
 		LBOX_ARMED=1 LBOX_T0=$SECONDS
 		case ${REVIVE_PANEL_LOADBOX:-} in
 		0) return 0 ;;
 		1) ;;
 		*)
-			up=$(tm display-message -p '#{start_time}' 2>/dev/null)
 			now_s
-			[[ $up =~ ^[0-9]+$ ]] && ((NOW - up <= 180)) || return 0 ;;
+			[[ $LB_UP =~ ^[0-9]+$ ]] && ((NOW - LB_UP <= 180)) || return 0 ;;
 		esac
 		lbox_count
 		((LB_DONE < LB_TOT)) && LBOX=1
