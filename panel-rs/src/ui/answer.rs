@@ -152,9 +152,9 @@ fn dec(n: &[u8]) -> i64 {
 /// screen that comes after the key replaces it (look). Only from one numbered choice to the
 /// next, where the cursor's column is blank; otherwise nothing is moved (false).
 pub fn q_predict(q: &mut Q, down: bool) -> bool {
-    let cur_re = re("^[[:space:]│]*❯");
-    let curn_re = re(r"^([[:space:]│]*)❯[[:space:]]*([0-9]{1,3})\.");
-    let num_re = re(r"^[[:space:]│]*([0-9]{1,3})\.");
+    let cur_re = re("^[[:space:]│┃]*❯");
+    let curn_re = re(r"^([[:space:]│┃]*)❯[[:space:]]*([0-9]{1,3})\.");
+    let num_re = re(r"^[[:space:]│┃]*([0-9]{1,3})\.");
     let mut cur = None;
     for (i, l) in q.ql.iter().enumerate().rev() {
         if !cur_re.is_match(l) {
@@ -188,13 +188,13 @@ pub fn q_predict(q: &mut Q, down: bool) -> bool {
 /// in newer Claude Code, "3. Type something else", or the last choice in the box an "Ask" header
 /// opens, but not on the review's "Submit answers"), as this look sees it. QFREE, once set, stays.
 pub fn question_free(q: &mut Q) {
-    let ph_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type something(\.| else)?[[:space:]]*$");
-    let chat_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat about this");
-    let num_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.");
-    let cur_re = re("^[[:space:]│]*❯");
-    let curn_re = re(r"^[[:space:]│]*❯[[:space:]]*([0-9]+)\.");
-    let one_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?1\.[[:space:]]");
-    let sub_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?[0-9]+\.[[:space:]]*Submit answers");
+    let ph_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type something(\.| else)?[[:space:]]*$");
+    let chat_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat about this");
+    let num_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.");
+    let cur_re = re("^[[:space:]│┃]*❯");
+    let curn_re = re(r"^[[:space:]│┃]*❯[[:space:]]*([0-9]+)\.");
+    let one_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?1\.[[:space:]]");
+    let sub_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?[0-9]+\.[[:space:]]*Submit answers");
     let (mut cur, mut ph, mut chat): (Option<Bytes>, Bytes, Bytes) = (None, Vec::new(), Vec::new());
     let mut nums: Bytes = b" ".to_vec();
     let (mut last, mut sub, mut ask): (Bytes, bool, bool) = (Vec::new(), false, false);
@@ -259,7 +259,7 @@ pub fn question_free(q: &mut Q) {
     if !q.qhas {
         return;
     }
-    let txt_re = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?(.*[^[:space:]])[[:space:]]*$");
+    let txt_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?(.*[^[:space:]])[[:space:]]*$");
     for l in q.ql.iter().rev() {
         if let Some(g) = txt_re.matches(l) {
             if g[2] == q.qfreen {

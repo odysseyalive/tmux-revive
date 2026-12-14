@@ -890,6 +890,127 @@ wait_oc 'opencode *. WORKING *ocw' >/dev/null
 tm send-keys -t work:ocflip Enter
 check "an OpenCode the panel saw end its turn: WAITING ON YOU, though its session was updated two hours ago" "wait_oc 'opencode *◆ WAITING ON YOU *ocw' && sleep 2 && ocls | grep -cE 'opencode *◆ WAITING ON YOU *ocw' >/dev/null && ! ocls | grep -c 'opencode *◇ IDLE' >/dev/null"
 tm kill-session -t oclive
+# An OpenCode question (issue i5, Francis's oc-dev screen, OpenCode 2.4.6): its dialog in its
+# box's ┃ with no rule over it, its key hints "↑↓ select  enter submit  esc dismiss", and its
+# highlighted choice marked by colour alone: its number in its label's colour (80;163;181), the
+# others' numbers muted (164;164;164) under labels of their own (222;184;141). He saw WAITING
+# ON YOU, and no question in the peek.
+cat >"$T/ocq.txt" <<'OCQ'
+     → Asked 1 question
+  ┃
+  ┃  Questions
+  ┃
+  ┃  Which skill copy do you want checked/converted?
+  ┃
+  ┃  1. apps-odyssey-alive my-voice
+  ┃     The skill literally named my-voice (10 files, 76K). This is the one your message named.
+  ┃  2. oa-work voice
+  ┃     The skill in the oa-work window's repo (odyssey-alive), named voice, 11 files with messaging-brief.md.
+  ┃  3. Both, side by side
+  ┃     Report both, including where the two copies have diverged, before any write.
+  ┃  4. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃                                                     ~/lab/opencode-workforce:main
+OCQ
+# ocq_draw SEL [TYPING [TEXT]]: the same screen in his colours, SEL lit; TYPING, the box of its
+# last choice open (TEXT in it, its key hints "enter submit  esc close").
+cat >"$T/ocq-draw.sh" <<'OCQ'
+ocq_draw() {
+	local W=$'\e[38;2;255;255;255m' M=$'\e[38;2;164;164;164m' T=$'\e[38;2;222;184;141m' F=$'\e[38;2;80;163;181m' i
+	local b=$'\e[49m  \e[38;2;35;53;60m\e[48;2;9;31;45m┃'"$W"
+	local -a lb=("apps-odyssey-alive my-voice" "oa-work voice" "Both, side by side" "${3:-Type your own answer}")
+	local -a ds=("The skill literally named my-voice (10 files, 76K). This is the one your message named."
+		"The skill in the oa-work window's repo (odyssey-alive), named voice, 11 files with messaging-brief.md."
+		"Report both, including where the two copies have diverged, before any write.")
+	printf '%s\n' $'\e[49m     '"$M→$W ${M}Asked 1 question$W" "$b" "$b  ${M}Questions$W" "$b" "$b  ${T}Which skill copy do you want checked/converted?$W" "$b"
+	for i in 1 2 3 4; do
+		if ((i == $1)); then printf '%s\n' "$b  $F$i.$W $F${lb[i - 1]}$W"; else printf '%s\n' "$b  $M$i.$W $T${lb[i - 1]}$W"; fi
+		((i < 4)) && printf '%s\n' "$b     $M${ds[i - 1]}$W"
+	done
+	if [[ -n ${2:-} ]]; then printf '%s\n' "$b" "$b  ${T}enter ${M}submit$W  ${T}esc ${M}close$W"
+	else printf '%s\n' "$b" "$b  ${T}↑↓ ${M}select$W  ${T}enter ${M}submit$W  ${T}esc ${M}dismiss$W"; fi
+	printf '%s\n' "$b                                                     ${M}~/lab/opencode-workforce:main$W"
+}
+OCQ
+source "$T/ocq-draw.sh"
+ocq_draw 1 >"$T/ocq1.ansi"
+ocq_draw 2 >"$T/ocq2.ansi"
+# ocqs FILE: lines_state and question_parts on it, as msq does further on.
+ocqs() { bash -c 'e=$'"'"'\e'"'"' B=B BYEL=Y GRY=g DIM=d MAG=m BWHT=W BCYN=C BGRN=G QBAND=Q
+	eval "$(grep -E "^(Q_RE|W_RE)=" "$1")"
+	source <(sed -n "/^lines_state() {/,/^}/p;/^question_parts() {/,/^}/p" "$1")
+	mapfile -t SL <"$2"; lines_state SL; echo "$LSTATE"; L=("${SL[@]}"); question_parts
+	for i in "${!L[@]}"; do printf "%s|%s\n" "${QSTYLE[i]}" "${L[i]}"; done' _ "$ROOT/scripts/panel.sh" "$1"; }
+# ocqhi ANSI: qhi on its plain lines, the coloured ones its capture -e: each "LINE:START LENGTH".
+ocqhi() { bash -c 'e=$'"'"'\e'"'"'
+	source <(sed -n "/^qhi() {/,/^}/p;/^fg_at() {/,/^}/p" "$1")
+	pane_screen() { mapfile -t "$1" <"$F"; }
+	F=$2; mapfile -t L < <(sed "s/\x1b\[[0-9;]*m//g" "$2"); qhi %0
+	for i in "${!QHI[@]}"; do printf "%s:%s " "$i" "${QHI[i]}"; done' _ "$ROOT/scripts/panel.sh" "$1"; }
+check "his OpenCode question (esc dismiss) is asking, not waiting" "[[ \$(ocstate $T/ocq.txt) == asking ]]"
+check "its question bold yellow, its choices white, their descriptions and its key hints grey" "o=\$(ocqs $T/ocq.txt) && grep -qxF 'BY|  ┃  Which skill copy do you want checked/converted?' <<<\"\$o\" && grep -qxF 'W|  ┃  1. apps-odyssey-alive my-voice' <<<\"\$o\" && grep -qxF 'W|  ┃  4. Type your own answer' <<<\"\$o\" && grep -qxF 'g|  ┃     The skill in the oa-work window'\''s repo (odyssey-alive), named voice, 11 files with messaging-brief.md.' <<<\"\$o\" && grep -qxF 'g|  ┃  ↑↓ select  enter submit  esc dismiss' <<<\"\$o\" && grep -qxF 'gd|     → Asked 1 question' <<<\"\$o\""
+check "the stand-in draws his screen" "[[ \$(sed 's/\x1b\[[0-9;]*m//g' $T/ocq1.ansi) == \"\$(cat $T/ocq.txt)\" ]]"
+check "its highlighted choice, by colour alone, found: 1, then 2; none with no colours" "[[ \$(ocqhi $T/ocq1.ansi) == '6:5 30 ' && \$(ocqhi $T/ocq2.ansi) == '8:5 16 ' && -z \$(ocqhi $T/ocq.txt) ]]"
+# A stand-in OpenCode asking it, his colours, the lit choice under SEL: Up, Down, j and k move
+# it; a digit or Enter picks one; the last, "Type your own answer", opens its box, where keys
+# are typed and Enter submits. Every key it reads goes to OUT.keys, the answer to OUT.
+cat >"$T/ocq.sh" <<'OCQ'
+source "$1"
+out=$2 sel=1 typing="" text=""
+stty -icanon -echo
+show() { clear; for i in $(seq 1 20); do echo "history line $i"; done; ocq_draw "$sel" "$typing" "$text"; }
+while :; do
+	show
+	IFS= read -rsn1 k
+	[[ $k == $'\e' ]] && { IFS= read -rsn2 -t 0.2 r; k+=$r; }
+	printf '%q\n' "$k" >>"$out.keys"
+	if [[ -n $typing ]]; then
+		case $k in
+		"") printf 'custom:%s\n' "$text" >"$out"; break ;;
+		$'\x7f' | $'\b') text=${text%?} ;;
+		$'\e'*) ;;
+		*) text+=$k ;;
+		esac
+		continue
+	fi
+	case $k in
+	$'\e[A' | k) sel=$(((sel + 2) % 4 + 1)) ;;
+	$'\e[B' | j) sel=$((sel % 4 + 1)) ;;
+	[1-3]) printf 'picked:%s\n' "$k" >"$out"; break ;;
+	4) sel=4 typing=1 ;;
+	"") if ((sel == 4)); then typing=1; else printf 'picked:%s\n' "$sel" >"$out"; break; fi ;;
+	esac
+done
+clear; echo "all done"; sleep 300
+OCQ
+tm new-window -d -t work -n ocq -c "$ocw" "$T/bin/opencode $T/ocq.sh $T/ocq-draw.sh $T/ocqa1"
+tm set-option -p -t work:ocq @agent ocq
+tm select-pane -t work:ocq -T 'OC | Elsewhere'
+sleep 0.5
+out=$(ocframe)
+check "an OpenCode asking his question: ? NEEDS ANSWER, and counted in asking" "grep -q 'ocq .*opencode *? NEEDS ANSWER' <<<\"\$out\" && grep -q \"\$(grep -c 'NEEDS ANSWER' <<<\"\$out\") asking\" <<<\"\$out\""
+ocqid=$(tm display -p -t work:ocq '#{pane_id}')
+out=$(tm run-shell "HOME=$H PATH=$T/ocbin:\$PATH REVIVE_PANEL_SEL=$ocqid COLUMNS=160 LINES=60 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once")
+check "its question in the peek, its lit choice on the band, no other" "grep -q 'QUESTION · ocq' <<<\"\$(plain <<<\"\$out\")\" && grep -F '1. apps-odyssey-alive my-voice' <<<\"\$out\" | grep -qF '48;5;31m' && ! grep -F '2. oa-work voice' <<<\"\$out\" | grep -qF '48;5;31m' && grep -q 'Which skill copy do you want checked/converted?' <<<\"\$(plain <<<\"\$out\")\""
+tm new-session -d -s ocqp -x 160 -y 60 "env HOME=$H PATH=$T/ocbin:\$PATH REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX REVIVE_PANEL_REFRESH=1 $PANEL"
+ocqls() { tm capture-pane -p -t ocqp; }
+wait_ocq() { for _ in $(seq 1 ${2:-40}); do ocqls | grep -cF -- "$1" >/dev/null && return 0; sleep 0.2; done; return 1; }
+wait_ocq ' ocq  ' >/dev/null # its row, not the panel's own (ocqp)
+for _ in $(seq 1 20); do ocqls | grep -c '▶ ocq ' >/dev/null && break; tm send-keys -t ocqp Down; sleep 0.3; done
+wait_ocq 'QUESTION · ocq' >/dev/null
+tm send-keys -t ocqp Enter; wait_ocq 'ANSWERING ocq' >/dev/null
+tm send-keys -t ocqp 2
+check "answered from the panel by its number: 2 picked, and the panel says it has its answer" "for _ in \$(seq 1 25); do [[ -s $T/ocqa1 ]] && break; sleep 0.2; done; [[ \$(cat $T/ocqa1 2>/dev/null) == picked:2 && \$(cat $T/ocqa1.keys) == 2 ]] && wait_ocq 'ocq has its answer' 15"
+tm respawn-pane -k -t work:ocq "$T/bin/opencode $T/ocq.sh $T/ocq-draw.sh $T/ocqa2"
+wait_ocq 'QUESTION · ocq' 30 >/dev/null
+tm send-keys -t ocqp Enter; wait_ocq 'ANSWERING ocq' >/dev/null
+tm send-keys -t ocqp 4
+wait_ocq 'enter submit  esc close' 15 >/dev/null
+tm send-keys -t ocqp -l 'both, diff first'; sleep 0.5; tm send-keys -t ocqp Enter
+check "its Type your own answer: 4 opens its box, the answer typed from the panel lands whole" "for _ in \$(seq 1 25); do [[ -s $T/ocqa2 ]] && break; sleep 0.2; done; [[ \$(cat $T/ocqa2 2>/dev/null) == 'custom:both, diff first' ]] && wait_ocq 'ocq has its answer' 15"
+tm kill-session -t ocqp
+tm kill-window -t work:ocq
 for w in flip svc; do tm kill-window -t "work:oc$w"; done
 # A `codex resume ID` just started, as a restore after a reboot starts one: its rollout, named
 # for ID, not written since. Waiting since then, the last time it was written: two hours ago

@@ -888,8 +888,10 @@ shell_job() {
 # submit your answers?" line is gone in newer ones: its "1. Submit answers" choice is still there.
 # Codex's dialogs end in key hints instead: "enter select · esc back", "Enter select, Esc cancel".
 # OpenCode's permission ask: "△ Permission required" over "Allow once   Always allow   Reject".
+# OpenCode's question ends in key hints too: "↑↓ select  enter submit  esc dismiss" (enter
+# confirm with more than one; toggle, edit or done in a multi-select; esc close while typing).
 # Working, OpenCode says "esc interrupt".
-Q_RE='do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\. submit answers|enter (select|confirm|submit|choose)[^[:alnum:]]{1,8}esc (back|cancel|close)|△ permission required'
+Q_RE='do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\. submit answers|enter (select|confirm|submit|choose|toggle|edit|done)[^[:alnum:]]{1,8}esc (back|cancel|close|dismiss)|△ permission required'
 W_RE='esc to interrupt|ctrl\+c to interrupt|esc interrupt'
 # The line a question's dialog starts under: a horizontal rule, or the top of a box.
 
@@ -3207,7 +3209,7 @@ peek_wrap() {
 				cut=${#s} next=${#s}
 			else
 				t=${s:0:r+1} t=${t% *} # up to the last space that fits
-				if [[ $t != "${s:0:r+1}" && -n ${t//[[:space:]│]/} ]] && ((${#t} > r / 2)); then cut=${#t} next=$((cut + 1))
+				if [[ $t != "${s:0:r+1}" && -n ${t//[[:space:]│┃]/} ]] && ((${#t} > r / 2)); then cut=${#t} next=$((cut + 1))
 				else cut=$r next=$r; fi
 			fi
 			PWL[k]=$pad${s:0:cut}
@@ -3220,7 +3222,7 @@ peek_wrap() {
 			fi
 			((next < ${#s})) || break
 			if ((!o)); then
-				[[ $s =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+\.[[:space:]]+)? ]] # a choice's: under its text
+				[[ $s =~ ^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+\.[[:space:]]+)? ]] # a choice's: under its text
 				ind=${#BASH_REMATCH[0]}
 				((ind > w / 2)) && ind=0
 				printf -v pad '%*s' "$ind" ''
@@ -3315,12 +3317,16 @@ draw_question() { # draw_question LINES
 # tab Claude Code highlights, which it marks only by a background colour that the plain
 # capture loses. Read from the pane's coloured capture, SGR codes only; START counts
 # characters of the plain line, which is the same text. Drawn on the QBAND (peek_rows).
+# OpenCode marks its highlighted choice by colour alone too: its number in its label's colour,
+# where the others' numbers are dimmer than their labels. The one choice like that, from its
+# number to its end (none when more are: a screen with no colours).
 qhi() {
-	local i=0 s p c pos st en on # i=0: no lines at all (a pane gone while answered), and set -u holds
+	local i=0 s p c pos st en on n=0 hit=-1 a b t # i=0: no lines at all (a pane gone while answered), and set -u holds
+	local oc='^([[:space:]]*┃[[:space:]]*)([0-9]+\.[[:space:]]+)[^[:space:]]'
 	local -a E=() P=()
 	QHI=()
-	for i in "${!L[@]}"; do [[ ${L[i]} =~ ^[[:space:]]*←.*→[[:space:]]*$ ]] && break; done
-	[[ ${L[i]:-} =~ ^[[:space:]]*←.*→[[:space:]]*$ ]] || return 0
+	for i in "${!L[@]}"; do [[ ${L[i]} =~ ^[[:space:]]*←.*→[[:space:]]*$ || ${L[i]} =~ $oc ]] && break; done
+	[[ ${L[i]:-} =~ ^[[:space:]]*←.*→[[:space:]]*$ || ${L[i]:-} =~ $oc ]] || return 0
 	pane_screen E "$1" -e
 	for i in "${!L[@]}"; do
 		[[ ${L[i]} =~ ^[[:space:]]*←.*→[[:space:]]*$ ]] || continue
@@ -3347,6 +3353,48 @@ qhi() {
 		done
 		((st >= 0 && en >= st)) && QHI[i]="$st $((en - st + 1))"
 	done
+	for i in "${!L[@]}"; do
+		[[ ${L[i]} =~ $oc ]] || continue
+		a=${#BASH_REMATCH[1]} b=$((${#BASH_REMATCH[1]} + ${#BASH_REMATCH[2]}))
+		fg_at "${E[i]:-}" "$a" "$b"
+		[[ $FGA == "$FGB" ]] && n=$((n + 1)) hit=$i
+	done
+	((n == 1)) || return 0
+	[[ ${L[hit]} =~ $oc ]]
+	a=${#BASH_REMATCH[1]} t=${L[hit]%"${L[hit]##*[![:space:]]}"}
+	QHI[hit]="$a $((${#t} - a))"
+}
+# fg_at COLOURED-LINE A B -> FGA, FGB: the text colour (its SGR codes, empty for the default) at
+# characters A and B of the line's text; FGA "?" and FGB "!" when the text is shorter.
+fg_at() {
+	local s=$1 pos=0 fg="" c p
+	local -a P=()
+	FGA="?" FGB="!"
+	while [[ -n $s ]] && ((pos <= $3)); do
+		if [[ $s =~ ^$e\[([0-9\;:]*)m ]]; then
+			s=${s:${#BASH_REMATCH[0]}}
+			IFS=';' read -ra P <<<"${BASH_REMATCH[1]:-0}"
+			((${#P[@]})) || P=(0)
+			for ((c = 0; c < ${#P[@]}; c++)); do
+				p=${P[c]}
+				case $p in
+				"" | 0 | 39) fg="" ;;
+				3[0-7] | 9[0-7] | 38:*) fg=$p ;;
+				38)
+					if [[ ${P[c + 1]:-} == 5 ]]; then fg="38;5;${P[c + 2]:-}" c=$((c + 2))
+					elif [[ ${P[c + 1]:-} == 2 ]]; then fg="38;2;${P[c + 2]:-};${P[c + 3]:-};${P[c + 4]:-}" c=$((c + 4)); fi ;;
+				48 | 58)
+					if [[ ${P[c + 1]:-} == 5 ]]; then c=$((c + 2))
+					elif [[ ${P[c + 1]:-} == 2 ]]; then c=$((c + 4)); fi ;;
+				esac
+			done
+		else
+			[[ ${s:0:1} == "$e" ]] && { s=${s:1}; continue; } # any other escape: not text
+			((pos == $2)) && FGA=$fg
+			((pos == $3)) && FGB=$fg
+			s=${s:1} pos=$((pos + 1))
+		fi
+	done
 }
 
 # question_parts: a colour for each line of L by what it is, so the question stands out:
@@ -3361,11 +3409,15 @@ question_parts() {
 	QSTYLE=()
 	# The first choice: "1." (or "❯ 1.") nearest the bottom that starts a run of choices.
 	for ((i = ${#L[@]} - 1; i >= 0; i--)); do
-		[[ ${L[i]} =~ ^[[:space:]│]*([❯›][[:space:]]*)?1\.[[:space:]] ]] && { first=$i; break; }
+		[[ ${L[i]} =~ ^[[:space:]│┃]*([❯›][[:space:]]*)?1\.[[:space:]] ]] && { first=$i; break; }
 	done
 	((first < 0)) && return 0
+	# OpenCode's dialog has no rule over it: its box's ┃ runs down its left side from the top.
+	if [[ ${L[first]} =~ ^[[:space:]]*┃ ]]; then
+		for ((top = first; top > 0; top--)); do [[ ${L[top - 1]} =~ ^[[:space:]]*┃ ]] || break; done
+	fi
 	# The dialog's top: the nearest rule above the first choice, else the blank-line gap.
-	for ((i = first - 1; i >= 0 && i >= first - 20; i--)); do
+	for ((i = first - 1; top < 0 && i >= 0 && i >= first - 20; i--)); do
 		[[ ${L[i]} =~ ^[[:space:]]*[─━═╌]{8,} ]] && { top=$i; break; }
 	done
 	# No rule: above the question, past the blank lines under it, two blank lines in a row.
@@ -3380,7 +3432,7 @@ question_parts() {
 	((top < 0)) && top=$((first > 6 ? first - 6 : 0))
 	# The footer: "Enter to select", "Esc to cancel" and the like, after the choices.
 	for ((i = ${#L[@]} - 1; i > first; i--)); do
-		[[ ${L[i]} =~ (Esc to|Enter to|to navigate|to cancel|[Ee]nter (select|confirm|submit|choose)|[Ee]sc (back|cancel|close)) ]] && { last=$i; break; }
+		[[ ${L[i]} =~ (Esc to|Enter to|to navigate|to cancel|[Ee]nter (select|confirm|submit|choose|toggle|edit|done)|[Ee]sc (back|cancel|close|dismiss)) ]] && { last=$i; break; }
 	done
 	for ((i = 0; i < ${#L[@]}; i++)); do
 		if ((i < top)); then QSTYLE[i]=$GRY$DIM                          # history above it
@@ -3388,13 +3440,13 @@ question_parts() {
 		elif ((i < first)); then QSTYLE[i]=$B$BYEL                         # the question
 		elif ((last >= 0 && i >= last)); then QSTYLE[i]=$GRY                # the footer
 		# The highlighted choice brighter than the rest, on the QBAND.
-		elif [[ ${L[i]} =~ ^[[:space:]│]*[❯›].*\[[^[:space:]]\] ]]; then QSTYLE[i]=$QBAND$B$BGRN # highlighted, and ticked
-		elif [[ ${L[i]} =~ ^[[:space:]│]*[❯›] ]]; then QSTYLE[i]=$QBAND$B$BWHT # the highlighted choice
-		elif [[ ${L[i]} =~ ^[[:space:]│]*[0-9]+\.[[:space:]]*\[[^[:space:]]\] ]]; then QSTYLE[i]=$B$BGRN # a ticked choice ([✔], as Claude Code greens it)
-		elif [[ ${L[i]} =~ ^[[:space:]│]*(\[.\][[:space:]]*)?[0-9]+\. ]]; then QSTYLE[i]=$BWHT # a choice
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*[❯›].*\[[^[:space:]]\] ]]; then QSTYLE[i]=$QBAND$B$BGRN # highlighted, and ticked
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*[❯›] ]]; then QSTYLE[i]=$QBAND$B$BWHT # the highlighted choice
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*[0-9]+\.[[:space:]]*\[[^[:space:]]\] ]]; then QSTYLE[i]=$B$BGRN # a ticked choice ([✔], as Claude Code greens it)
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*(\[.\][[:space:]]*)?[0-9]+\. ]]; then QSTYLE[i]=$BWHT # a choice
 		# A multi-select's Next or Submit, a choice too though it has no number: white like
 		# them, not grey like a description, which read as not to be used.
-		elif [[ ${L[i]} =~ ^[[:space:]│]*(Next|Submit)[[:space:]]*$ ]]; then QSTYLE[i]=$BWHT
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*(Next|Submit)[[:space:]]*$ ]]; then QSTYLE[i]=$BWHT
 		else QSTYLE[i]=$GRY; fi                                               # a choice's description
 	done
 }
@@ -4611,8 +4663,8 @@ QPL=() QPSHOT="" QPBASE=""
 q_predict() {
 	local i c=-1 t=-1 col n m
 	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
-		[[ ${QL[i]} =~ ^[[:space:]│]*❯ ]] || continue
-		[[ ${QL[i]} =~ ^([[:space:]│]*)❯[[:space:]]*([0-9]{1,3})\. ]] || return 1
+		[[ ${QL[i]} =~ ^[[:space:]│┃]*❯ ]] || continue
+		[[ ${QL[i]} =~ ^([[:space:]│┃]*)❯[[:space:]]*([0-9]{1,3})\. ]] || return 1
 		c=$i col=${#BASH_REMATCH[1]} n=$((10#${BASH_REMATCH[2]}))
 		break
 	done
@@ -4620,12 +4672,12 @@ q_predict() {
 	if [[ $1 == Down ]]; then
 		m=$((n + 1))
 		for ((i = c + 1; i < ${#QL[@]}; i++)); do
-			[[ ${QL[i]} =~ ^[[:space:]│]*([0-9]{1,3})\. ]] && ((10#${BASH_REMATCH[1]} == m)) && { t=$i; break; }
+			[[ ${QL[i]} =~ ^[[:space:]│┃]*([0-9]{1,3})\. ]] && ((10#${BASH_REMATCH[1]} == m)) && { t=$i; break; }
 		done
 	else
 		m=$((n - 1))
 		for ((i = c - 1; i >= 0; i--)); do
-			[[ ${QL[i]} =~ ^[[:space:]│]*([0-9]{1,3})\. ]] && ((10#${BASH_REMATCH[1]} == m)) && { t=$i; break; }
+			[[ ${QL[i]} =~ ^[[:space:]│┃]*([0-9]{1,3})\. ]] && ((10#${BASH_REMATCH[1]} == m)) && { t=$i; break; }
 		done
 	fi
 	((t >= 0 && m >= 1)) && [[ ${QL[t]:col:1} == " " ]] || return 1
@@ -4767,21 +4819,21 @@ question_look() {
 question_free() {
 	local i cur="" ph="" chat="" nums=" " last="" sub=0 ask=0
 	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
-		if [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type\ something(\.|\ else)?[[:space:]]*$ ]]; then
+		if [[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type\ something(\.|\ else)?[[:space:]]*$ ]]; then
 			ph=${BASH_REMATCH[2]}
-		elif [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat\ about\ this ]]; then
+		elif [[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat\ about\ this ]]; then
 			chat=${BASH_REMATCH[2]}
 		fi
-		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?[0-9]+\.[[:space:]]*Submit\ answers ]] && sub=1
-		if [[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\. ]]; then
+		[[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?[0-9]+\.[[:space:]]*Submit\ answers ]] && sub=1
+		if [[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\. ]]; then
 			nums+="${BASH_REMATCH[2]} "
 			[[ -z $last ]] && last=${BASH_REMATCH[2]}
 		fi
-		if [[ -z $cur && ${QL[i]} =~ ^[[:space:]│]*❯ ]]; then
+		if [[ -z $cur && ${QL[i]} =~ ^[[:space:]│┃]*❯ ]]; then
 			cur=x
-			[[ ${QL[i]} =~ ^[[:space:]│]*❯[[:space:]]*([0-9]+)\. ]] && cur=${BASH_REMATCH[1]}
+			[[ ${QL[i]} =~ ^[[:space:]│┃]*❯[[:space:]]*([0-9]+)\. ]] && cur=${BASH_REMATCH[1]}
 		fi
-		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?1\.[[:space:]] ]] && break
+		[[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?1\.[[:space:]] ]] && break
 	done
 	# Above the choices, up to the rule over the box: its "Ask · Fruit" or "Ask  Fruit   Color".
 	for ((i--; i >= 0; i--)); do
@@ -4801,7 +4853,7 @@ question_free() {
 	QFTXT=""
 	((QHAS)) || return 0
 	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
-		[[ ${QL[i]} =~ ^[[:space:]│]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?(.*[^[:space:]])[[:space:]]*$ && ${BASH_REMATCH[2]} == "$QFREEN" ]] && { QFTXT=${BASH_REMATCH[4]}; break; }
+		[[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?(.*[^[:space:]])[[:space:]]*$ && ${BASH_REMATCH[2]} == "$QFREEN" ]] && { QFTXT=${BASH_REMATCH[4]}; break; }
 	done
 	[[ $QFTXT =~ ^(.*[^[:space:]])[[:space:]]+✔$ ]] && QFTXT=${BASH_REMATCH[1]}
 	return 0

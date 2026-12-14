@@ -190,7 +190,7 @@ impl Ctx {
                         Some(p) => t0[..p].to_vec(),
                         None => t0.clone(),
                     };
-                    if t != t0 && !blank(&t, "│".as_bytes()) && blen(&t) > r / 2 {
+                    if t != t0 && !blank(&t, "│┃".as_bytes()) && blen(&t) > r / 2 {
                         cut = blen(&t);
                         next = cut + 1;
                     } else {
@@ -220,7 +220,7 @@ impl Ctx {
                 }
                 if o == 0 {
                     // a choice's: under its text
-                    let ind = re(r"^[[:space:]│]*(❯[[:space:]]*)?([0-9]+\.[[:space:]]+)?").matches(&s).map(|m| blen(&m[0])).unwrap_or(0);
+                    let ind = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+\.[[:space:]]+)?").matches(&s).map(|m| blen(&m[0])).unwrap_or(0);
                     let ind = if ind > w / 2 { 0 } else { ind };
                     padv = pad(ind);
                 }

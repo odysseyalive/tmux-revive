@@ -8,6 +8,70 @@ use crate::compat::{blen, clean, itoa, re, read_split, Bytes};
 
 /// The tab bar's line: `^[[:space:]]*←.*→[[:space:]]*$`
 const TABBAR: &str = "^[[:space:]]*←.*→[[:space:]]*$";
+/// An OpenCode choice, in its box's ┃: qhi's `oc`
+const OC_CHOICE: &str = r"^([[:space:]]*┃[[:space:]]*)([0-9]+\.[[:space:]]+)[^[:space:]]";
+
+/// fg_at COLOURED-LINE A B -> (FGA, FGB): the text colour (its SGR codes, empty for the default)
+/// at characters A and B of the line's text; "?" and "!" when the text is shorter
+pub fn fg_at(line: &[u8], a: i64, b: i64) -> (Bytes, Bytes) {
+    let sgr = re("^\x1b\\[([0-9;:]*)m");
+    let mut s: Bytes = line.to_vec();
+    let (mut pos, mut fg) = (0i64, Bytes::new());
+    let (mut fga, mut fgb) = (b"?".to_vec(), b"!".to_vec());
+    while !s.is_empty() && pos <= b {
+        if let Some(m) = sgr.matches(&s) {
+            s = sub(&s, blen(&m[0]), None);
+            let codes: &[u8] = if m[1].is_empty() { b"0" } else { &m[1] };
+            let mut p = read_split(codes, b';');
+            if p.is_empty() {
+                p = vec![b"0".to_vec()];
+            }
+            let at = |c: usize| -> Bytes { p.get(c).cloned().unwrap_or_default() };
+            let mut c = 0usize;
+            while c < p.len() {
+                let pc = p[c].as_slice();
+                match pc {
+                    b"" | b"0" | b"39" => fg.clear(),
+                    b"30" | b"31" | b"32" | b"33" | b"34" | b"35" | b"36" | b"37" | b"90" | b"91" | b"92" | b"93" | b"94" | b"95" | b"96" | b"97" => fg = pc.to_vec(),
+                    _ if pc.starts_with(b"38:") => fg = pc.to_vec(),
+                    b"38" => {
+                        if at(c + 1) == b"5" {
+                            fg = cat(&[b"38;5;", &at(c + 2)]);
+                            c += 2;
+                        } else if at(c + 1) == b"2" {
+                            fg = cat(&[b"38;2;", &at(c + 2), b";", &at(c + 3), b";", &at(c + 4)]);
+                            c += 4;
+                        }
+                    }
+                    b"48" | b"58" => {
+                        if at(c + 1) == b"5" {
+                            c += 2;
+                        } else if at(c + 1) == b"2" {
+                            c += 4;
+                        }
+                    }
+                    _ => {}
+                }
+                c += 1;
+            }
+        } else {
+            let first = sub(&s, 0, Some(1));
+            if first == b"\x1b" {
+                s = sub(&s, 1, None); // any other escape: not text
+                continue;
+            }
+            if pos == a {
+                fga = fg.clone();
+            }
+            if pos == b {
+                fgb = fg.clone();
+            }
+            s = sub(&s, 1, None);
+            pos += 1;
+        }
+    }
+    (fga, fgb)
+}
 
 impl Ctx {
     /// draw_question LINES: only the dialog at the bottom of its screen, bright
@@ -72,9 +136,10 @@ impl Ctx {
     pub fn qhi(&mut self, id: &[u8]) {
         self.p.qhi.clear();
         let tb = re(TABBAR);
+        let oc = re(OC_CHOICE);
         let l = self.p.l.clone();
         // for i in "${!L[@]}"; do ... && break; done; [[ ${L[i]:-} =~ ... ]] || return 0
-        if !l.iter().any(|x| tb.is_match(x)) {
+        if !l.iter().any(|x| tb.is_match(x) || oc.is_match(x)) {
             return;
         }
         let e = self.pane_screen(id, true);
@@ -147,6 +212,25 @@ impl Ctx {
                 self.p.qhi.insert(i as i64, cat(&[&itoa(st), b" ", &itoa(en - st + 1)]));
             }
         }
+        // OpenCode's highlighted choice: its number in its label's colour, the one choice so.
+        let (mut n, mut hit) = (0, 0usize);
+        for (i, line) in l.iter().enumerate() {
+            let Some(m) = oc.matches(line) else { continue };
+            let a = blen(&m[1]);
+            let (fga, fgb) = fg_at(e.get(i).map(|v| v.as_slice()).unwrap_or(b""), a, a + blen(&m[2]));
+            if fga == fgb {
+                n += 1;
+                hit = i;
+            }
+        }
+        if n != 1 {
+            return;
+        }
+        let line = &l[hit];
+        let a = oc.matches(line).map(|m| blen(&m[1])).unwrap_or(0);
+        // ${L[hit]%"${L[hit]##*[![:space:]]}"}
+        let end = line.iter().rposition(|&x| unsafe { libc::isspace(x as libc::c_int) == 0 }).map(|k| k + 1).unwrap_or(0);
+        self.p.qhi.insert(hit as i64, cat(&[&itoa(a), b" ", &itoa(blen(&line[..end]) - a)]));
     }
 
     /// question_parts -> QSTYLE[i]: a colour for each line of L by what it is
@@ -158,7 +242,7 @@ impl Ctx {
         let (mut first, mut top, mut last) = (-1i64, -1i64, -1i64);
         let mut i = n - 1;
         while i >= 0 {
-            if re(r"^[[:space:]│]*([❯›][[:space:]]*)?1\.[[:space:]]").is_match(at(i)) {
+            if re(r"^[[:space:]│┃]*([❯›][[:space:]]*)?1\.[[:space:]]").is_match(at(i)) {
                 first = i;
                 break;
             }
@@ -169,8 +253,16 @@ impl Ctx {
         }
         let rule = re("^[[:space:]]*[─━═╌]{8,}");
         let blank = re("^[[:space:]]*$");
+        // OpenCode's dialog has no rule over it: its box's ┃ runs down its left side from the top.
+        let bar = re("^[[:space:]]*┃");
+        if bar.is_match(at(first)) {
+            top = first;
+            while top > 0 && bar.is_match(at(top - 1)) {
+                top -= 1;
+            }
+        }
         let mut i = first - 1;
-        while i >= 0 && i >= first - 20 {
+        while top < 0 && i >= 0 && i >= first - 20 {
             if rule.is_match(at(i)) {
                 top = i;
                 break;
@@ -196,7 +288,7 @@ impl Ctx {
         }
         let mut i = n - 1;
         while i > first {
-            if re("(Esc to|Enter to|to navigate|to cancel|[Ee]nter (select|confirm|submit|choose)|[Ee]sc (back|cancel|close))").is_match(at(i)) {
+            if re("(Esc to|Enter to|to navigate|to cancel|[Ee]nter (select|confirm|submit|choose|toggle|edit|done)|[Ee]sc (back|cancel|close|dismiss))").is_match(at(i)) {
                 last = i;
                 break;
             }
@@ -213,15 +305,15 @@ impl Ctx {
                 cat(&[B, BYEL])
             } else if last >= 0 && i >= last {
                 GRY.to_vec()
-            } else if re(r"^[[:space:]│]*[❯›].*\[[^[:space:]]\]").is_match(s) {
+            } else if re(r"^[[:space:]│┃]*[❯›].*\[[^[:space:]]\]").is_match(s) {
                 cat(&[QBAND, B, BGRN])
-            } else if re("^[[:space:]│]*[❯›]").is_match(s) {
+            } else if re("^[[:space:]│┃]*[❯›]").is_match(s) {
                 cat(&[QBAND, B, BWHT])
-            } else if re(r"^[[:space:]│]*[0-9]+\.[[:space:]]*\[[^[:space:]]\]").is_match(s) {
+            } else if re(r"^[[:space:]│┃]*[0-9]+\.[[:space:]]*\[[^[:space:]]\]").is_match(s) {
                 cat(&[B, BGRN])
-            } else if re(r"^[[:space:]│]*(\[.\][[:space:]]*)?[0-9]+\.").is_match(s) {
+            } else if re(r"^[[:space:]│┃]*(\[.\][[:space:]]*)?[0-9]+\.").is_match(s) {
                 BWHT.to_vec()
-            } else if re("^[[:space:]│]*(Next|Submit)[[:space:]]*$").is_match(s) {
+            } else if re("^[[:space:]│┃]*(Next|Submit)[[:space:]]*$").is_match(s) {
                 BWHT.to_vec()
             } else {
                 GRY.to_vec()

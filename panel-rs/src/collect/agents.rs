@@ -11,7 +11,7 @@ use super::sh::{self, Bytes};
 use super::{m, n, procs, G};
 use crate::compat::{re, Ere};
 
-pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(y/n\\)|\\[y/n\\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\\. submit answers|enter (select|confirm|submit|choose)[^[:alnum:]]{1,8}esc (back|cancel|close)|△ permission required";
+pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(y/n\\)|\\[y/n\\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\\. submit answers|enter (select|confirm|submit|choose|toggle|edit|done)[^[:alnum:]]{1,8}esc (back|cancel|close|dismiss)|△ permission required";
 pub const W_RE: &str = "esc to interrupt|ctrl\\+c to interrupt|esc interrupt";
 pub const UUID_RE: &str = "/claude-[0-9]+/[^/]+/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)";
 pub const LIM_MON: &[u8] = b" jan feb mar apr may jun jul aug sep oct nov dec";
