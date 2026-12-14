@@ -526,12 +526,39 @@ rm -f "$T/codex.farcursor"; AGENT_SAY_PANE=$A say delta "redraw" >/dev/null 2>&1
 
 echo "OpenCode: its prompt box, its working line, and which pane a command of its shared server comes from"
 # A stand-in opencode: as the TUI, a prompt box (rows starting with ┃) that records each line
-# typed, after a working screen ("esc interrupt") while $T/oc.busy is there. As the CLI, the
-# sessions in $T/oc.sessions: session list (those in this folder only, as opencode does),
-# api session.get, and api session.update, which retitles its pane as the TUI does.
+# typed, after a working screen ("esc interrupt") while $T/oc.busy is there, or a question while
+# $T/oc.asking is. As the CLI, the sessions in $T/oc.sessions: session list (those in this
+# folder only, as opencode does), api session.get, and api session.update, which retitles its
+# pane as the TUI does.
 cp "$(command -v bash)" "$T/abin/opencode"
 # Run as opencode runs on Arch: a wrapper script that execs the program by its full path.
 printf '#!/bin/sh\nexec %s %s "$@"\n' "$T/abin/opencode" "$T/opencode.sh" >"$T/bin/opencode"
+# The question OpenCode 2.4.6 asked in Francis's pane, as tmux showed it (its blank rows left out),
+# drawn with the cursor on its top ┃ row: there it reads as an empty prompt.
+cat >"$T/oc.question" <<'EOF'
+     skills/, byte-identical to what the bridge writes, but a later owf bridge --execute will then report that path as a
+     conflict and leave it alone), a scratch-root run of the bridge followed by copying its output in, or --execute on the
+     whole tree (44 files in apps, 82 in oa-work).
+     Work list (ses_d8e21d72): no open asks for this session.
+     Last juror pass: none seated this session.
+     Next action: waiting on which tree you meant.
+     → Asked 1 question
+  ┃
+  ┃  Questions
+  ┃
+  ┃  Which skill copy do you want checked/converted?
+  ┃
+  ┃  1. apps-odyssey-alive my-voice
+  ┃     The skill literally named my-voice (10 files, 76K). This is the one your message named.
+  ┃  2. oa-work voice
+  ┃     The skill in the oa-work window's repo (odyssey-alive), named voice, 11 files with messaging-brief.md.
+  ┃  3. Both, side by side
+  ┃     Report both, including where the two copies have diverged, before any write.
+  ┃  4. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃                                                                                                                              ~/lab/opencode-workforce:main
+EOF
 cat >"$T/opencode.sh" <<EOF
 case \${1:-} in
 	session) jq --arg d "\$PWD" '[.[] | select(.directory == \$d) | del(.pane)]' $T/oc.sessions; exit ;;
@@ -556,6 +583,10 @@ esac
 if [[ -e $T/oc.busy ]]; then
 	printf '\033[H\033[2J\n  ┃\n  ┃\n  ┃  Build\n   ■■■⬝⬝⬝ esc interrupt\033[3;4H'
 	while [[ -e $T/oc.busy ]]; do sleep 0.2; done
+fi
+if [[ -e $T/oc.asking ]]; then
+	printf '\033[H\033[2J'; cat $T/oc.question; printf '\033[8;4H'
+	while [[ -e $T/oc.asking ]]; do sleep 0.2; done
 fi
 while printf '\033[H\033[2J\n  ┃\n  ┃  ' && IFS= read -r line; do echo "\$line" >>$T/opencode.typed; done
 EOF
@@ -688,17 +719,36 @@ check "nor is a restore's carry-on typed over it (busy, $rc)" "[[ $rc == 75 ]] &
 tmux send-keys -t "$OD" C-u
 check "once the prompt is empty the message goes in" "ocgot 'not on the draft'"
 check "and the draft was never sent" "! grep -q 'half a draft' $T/opencode.typed"
+# A question of OpenCode's (his screen) is waited out as its working is, never typed into.
+touch "$T/oc.asking"
+OE=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/ocd" "$T/bin/opencode")
+panes OE
+sleep 0.5
+AGENT_SAY_PANE=$OE say name oc-e >/dev/null 2>&1
+check "OpenCode asking a question (enter submit, esc dismiss) counts as busy" "bash -c 'source \"\$1\" && opencode_busy \"\$2\"' _ $ROOT/bin/agent-say $OE"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say oc-e "not into the question" 2>&1)
+check "nothing is typed while OpenCode asks a question: queued ($out)" "[[ \$out == *'is working'*'queued'* ]] && ! seen $OE 'not into the question'"
+rm -f "$T/oc.asking"
+check "it is typed into the prompt once the question is answered" "ocgot 'not into the question'"
 # OpenCode's prompt as it draws it: its "Ask anything…" on an empty one, and a draft of two
 # lines whose cursor is on the empty row after the first.
 printf '\n\n    \033[38;2;118;153;254m┃\033[0m\n    \033[38;2;118;153;254m┃\033[38;2;255;255;255m\033[48;2;32;32;32m  \033[38;2;128;128;128mAsk anything… "Fix broken tests"\033[0m\n    ┃\n    ┃  Build\033[4;7H' >"$T/oc.home"
 printf '\n  ┃\n  ┃  line one\n  ┃\n  ┃\n  ┃  Build\033[4;4H' >"$T/oc.two"
+# Its approval and the box for saying why one is turned down, as 2.4.6 draws them (from its
+# source, not a capture): the box has no "Allow once" to go by.
+printf '\n  ┃\n  ┃  △ Permission required\n  ┃\n  ┃    $ bash test/all.sh\n  ┃\n  ┃    Allow once   Always allow   Reject        ctrl+f fullscreen  ⇆ select  enter confirm\033[3;4H' >"$T/oc.perm"
+printf '\n  ┃\n  ┃  △ Reject permission\n  ┃  Tell OpenCode what to do differently\n  ┃\n  ┃\n  ┃\n  ┃  enter confirm  esc cancel\033[6;4H' >"$T/oc.reject"
 F1=$(tmux new-window -d -P -F '#{pane_id}' -t s: "cat $T/oc.home; exec sleep 600")
 F2=$(tmux new-window -d -P -F '#{pane_id}' -t s: "cat $T/oc.two; exec sleep 600")
-panes F1 F2
+F3=$(tmux new-window -d -P -F '#{pane_id}' -t s: "cat $T/oc.perm; exec sleep 600")
+F4=$(tmux new-window -d -P -F '#{pane_id}' -t s: "cat $T/oc.reject; exec sleep 600")
+panes F1 F2 F3 F4
 sleep 0.5
 check "OpenCode's prompt showing only Ask anything… is empty" "bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $F1"
 check "a draft of two lines, the cursor on the empty row after it, is not" "! bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $F2"
-for p in OA OB OC OD F1 F2; do tmux kill-pane -t "${!p}"; done
+check "OpenCode's approval (Allow once) counts as busy" "bash -c 'source \"\$1\" && opencode_busy \"\$2\"' _ $ROOT/bin/agent-say $F3"
+check "and so does its box for saying why it's turned down (enter confirm, esc cancel)" "bash -c 'source \"\$1\" && opencode_busy \"\$2\"' _ $ROOT/bin/agent-say $F4"
+for p in OA OB OC OD OE F1 F2 F3 F4; do tmux kill-pane -t "${!p}"; done
 
 echo "a link to a machine you ssh into"
 # A second private tmux server stands in for the machine you ssh into, and a fake ssh runs

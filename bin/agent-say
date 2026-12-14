@@ -706,9 +706,11 @@ opencode_rename() {
 	[[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]] || return 1
 	timeout 5 opencode api session.update --param "sessionID=$sid" -d "$(jq -nc --arg t "$3" '{title: $t}')" </dev/null >/dev/null 2>&1
 }
-# opencode_busy PANE: does OpenCode show it is working (its "esc interrupt"), or an approval?
+# opencode_busy PANE: does OpenCode show it is working (its "esc interrupt"), an approval, or a
+# question (its footer: "enter submit  esc dismiss", "enter confirm  esc cancel", and the like)?
 opencode_busy() {
-	tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | grep -qiE 'esc interrupt|allow (once|always)'
+	tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | grep -qiE \
+		'esc interrupt|allow (once|always)|enter (submit|confirm|select|choose|toggle|edit|done|continue|open link)[^[:alnum:]]{1,8}esc (dismiss|close|cancel)'
 }
 
 # claude_status PID: what this Claude Code's record says it is doing (idle, busy, waiting), or
