@@ -129,8 +129,9 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
     (hosts, labels, kr, hint)
 }
 
-/// G's list: agents on two linked computers asking to talk through this one (waiting), and
-/// those you let (approved), with the time each has left of TTL by NOW. REMOTE: those waiting
+/// G's list: agents on two linked computers asking to talk through this one (waiting), those
+/// you let (approved) and those you turned away (declined), with the time each has left of TTL
+/// by NOW. REMOTE: those waiting
 /// on a linked computer whose link works (remote_intros), listed after the ones here, by its
 /// name. -> (ids, labels)
 pub fn access_list(astate: &[u8], ttl: i64, now: i64, remote: &[[Bytes; 4]]) -> (Vec<Bytes>, Vec<Bytes>) {
@@ -164,27 +165,43 @@ pub fn access_list(astate: &[u8], ttl: i64, now: i64, remote: &[[Bytes; 4]]) -> 
         labels.push(cat(&[&cut(&name(f), 30), " → ".as_bytes(), &cut(&name(t), 30), b"  on ", rh]));
     }
     let nw = ids.len();
+    let (mut dids, mut dlabels): (Vec<Bytes>, Vec<Bytes>) = (Vec::new(), Vec::new());
     let grants = std::fs::read(sh::os(&sh::path(&[astate, b"/grants"]))).unwrap_or_default();
     for l in sh::lines(&grants) {
         // while read -r g a b f t w _
         let r = sh::read_ws(&l, 7, b" \t\n");
         let (g, a, b, w) = (&r[0], &r[1], &r[2], &r[5]);
-        if !(g == b"allow" && m("^[0-9]{1,12}$", w) && num(w) + ttl > now) {
+        if !((g == b"allow" || g == b"deny") && m("^[0-9]{1,12}$", w) && num(w) + ttl > now) {
             continue;
         }
         let (f, t) = (clean(&r[3]), clean(&r[4]));
         let w = num(w) + ttl - now;
-        if ids.len() <= nw {
-            ids.push(Vec::new());
-            labels.push(cat(&[&[NOTE], b"APPROVED"]));
+        let lab = cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30), " · ".as_bytes(), &itoa(w / 3600), b"h ", &itoa(w % 3600 / 60), b"m left"]);
+        if g == b"allow" {
+            if ids.len() <= nw {
+                ids.push(Vec::new());
+                labels.push(cat(&[&[NOTE], b"APPROVED"]));
+            }
+            ids.push(cat(&[b"g ", a, b" ", b]));
+            labels.push(lab);
+        } else {
+            if dids.is_empty() {
+                dids.push(Vec::new());
+                dlabels.push(cat(&[&[NOTE], b"DECLINED"]));
+            }
+            dids.push(cat(&[b"d ", a, b" ", b]));
+            dlabels.push(lab);
         }
-        ids.push(cat(&[b"g ", a, b" ", b]));
-        labels.push(cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30), " · ".as_bytes(), &itoa(w / 3600), b"h ", &itoa(w % 3600 / 60), b"m left"]));
     }
-    // the approvals; two or more, a last line removes them all
-    if ids.len() as i64 - nw as i64 - 1 > 1 {
+    // The approvals and the declines: two or more approvals, or any decline, a last line
+    // removes them all.
+    let ng = if ids.len() > nw { ids.len() - nw - 1 } else { 0 };
+    let nd = dids.len().saturating_sub(1);
+    ids.extend(dids);
+    labels.extend(dlabels);
+    if ng > 1 || nd > 0 {
         ids.push(b"all".to_vec());
-        labels.push(b"Remove all grants".to_vec());
+        labels.push(if nd > 0 { b"Remove all grants and denies".to_vec() } else { b"Remove all grants".to_vec() });
     }
     (ids, labels)
 }
@@ -291,10 +308,10 @@ pub fn intro_lines(astate: &[u8], d: &[u8], f: &[u8], t: &[u8], txt: &[u8]) -> V
 
 impl Ui {
     /// act's G (and I, the key it had before): access. Agents on two linked computers asking to
-    /// talk through this one (waiting), and those you let (approved). Only here, by a key you
-    /// press, can two of them be let talk. An approval lasts SESSION_TTL (a day) from when it was
-    /// given or refreshed; agent-say clears what has lapsed first. Declined ones aren't listed:
-    /// they lapse on their own.
+    /// talk through this one (waiting), those you let (approved) and those you turned away
+    /// (declined). Only here, by a key you press, can two of them be let talk. An approval or a
+    /// decline lasts SESSION_TTL (a day) from when it was given (or refreshed); agent-say clears
+    /// what has lapsed first. A decline cleared here, the pair's next message asks you again.
     pub(super) fn access(&mut self) {
         let argv = vec![b"timeout".to_vec(), b"10".to_vec(), self.asay(), b"_cull".to_vec()];
         let ttl = self.wait_job(move || {
@@ -317,14 +334,21 @@ impl Ui {
         let mut out: Bytes;
         if g == b"all" {
             // No first, so a bare Enter takes nothing away. Each pair once: revoke takes it both ways.
-            let ng = itoa(ids.iter().filter(|x| x.starts_with(b"g ")).count() as i64);
-            let items = vec![
-                cat(&[&[NOTE], b"Approved agents can't message until you approve them again."]),
-                cat(&[&[NOTE], b"Pending ones stay pending."]),
-                b"No, keep them".to_vec(),
-                cat(&[b"Yes, remove all ", &ng]),
-            ];
-            if !(self.pick(&mut PickOpts::default(), b"REMOVE ALL GRANTS?", &items) && num(&self.picked) == 3) {
+            let ng = ids.iter().filter(|x| x.starts_with(b"g ")).count() as i64;
+            let nd = ids.iter().filter(|x| x.starts_with(b"d ")).count() as i64;
+            let mut items: Vec<Bytes> = Vec::new();
+            if ng > 0 {
+                items.push(cat(&[&[NOTE], b"Approved agents can't message until you approve them again."]));
+            }
+            if nd > 0 {
+                items.push(cat(&[&[NOTE], b"Declined agents can ask again."]));
+            }
+            items.push(cat(&[&[NOTE], b"Pending ones stay pending."]));
+            let yes = items.len() as i64 + 1;
+            items.push(b"No, keep them".to_vec());
+            items.push(if ng + nd > 1 { cat(&[b"Yes, remove all ", &itoa(ng + nd)]) } else { b"Yes, remove it".to_vec() });
+            let title: &[u8] = if nd > 0 { b"REMOVE ALL GRANTS AND DENIES?" } else { b"REMOVE ALL GRANTS?" };
+            if !(self.pick(&mut PickOpts::default(), title, &items) && num(&self.picked) == yes) {
                 self.prev.clear();
                 return;
             }
@@ -333,7 +357,7 @@ impl Ui {
             for x in &ids {
                 let r = sh::read_ws(x, 3, b" \t\n");
                 let (g, a, b) = (r[0].clone(), r[1].clone(), r[2].clone());
-                if !(g == b"g" && !gone.contains(&(a.clone(), b.clone())) && !gone.contains(&(b.clone(), a.clone()))) {
+                if !((g == b"g" || g == b"d") && !gone.contains(&(a.clone(), b.clone())) && !gone.contains(&(b.clone(), a.clone()))) {
                     continue;
                 }
                 gone.insert((a.clone(), b.clone()));
@@ -348,7 +372,13 @@ impl Ui {
                     };
                 }
             }
-            out = if bad.is_empty() { cat(&[b"Removed ", &ng, b" grants"]) } else { bad };
+            out = if !bad.is_empty() {
+                bad
+            } else if nd > 0 {
+                b"Removed all grants and denies".to_vec()
+            } else {
+                cat(&[b"Removed ", &itoa(ng), b" grants"])
+            };
         } else if g == b"r" {
             // Waiting on a linked computer (a is its id, b the computer): the same box, and the
             // same code popup to approve; agent-say answers it there, over the link.
@@ -408,6 +438,29 @@ impl Ui {
             } else {
                 let argv = vec![self.asay(), b"_intro".to_vec(), b"deny".to_vec(), a.clone()];
                 out = last_line(&self.wait_job(move || run_all(&argv, &[]).1));
+            }
+        } else if g == b"d" {
+            // Keep first, so a bare Enter takes nothing away. No code: clearing a decline only
+            // lets the pair ask again.
+            let lab = &labels[picked];
+            // ${labels[PICKED]%% · *}
+            let l = match lab.windows(" · ".len()).position(|w| w == " · ".as_bytes()) {
+                Some(i) => lab[..i].to_vec(),
+                None => lab.clone(),
+            };
+            if !(self.pick(&mut PickOpts::default(), &cut(lab, 60), &[b"Keep".to_vec(), b"Clear".to_vec()]) && num(&self.picked) == 1) {
+                self.prev.clear();
+                return;
+            }
+            let argv = vec![self.asay(), b"revoke".to_vec(), a.clone(), b.clone()];
+            let (st, o) = self.wait_job(move || run_all(&argv, &[]));
+            out = sh::cmdsub(&o);
+            if st == 0 {
+                out = cat(&[b"cleared: ", &l]);
+            }
+            // out=${out##*$'\n'}
+            if let Some(i) = out.iter().rposition(|&c| c == b'\n') {
+                out = out[i + 1..].to_vec();
             }
         } else {
             // Refresh first, so a bare Enter takes nothing away.
@@ -834,8 +887,8 @@ mod tests {
     }
 
     /// G's list and an intro's box against bash's: waiting intros (an odd name cleaned and cut),
-    /// approvals in their time with what's left (lapsed, declined and unfinished lines not), the
-    /// line that removes them all, the why lines (both ways with the earlier first, from how the
+    /// approvals in their time with what's left, then the declines (lapsed and unfinished lines
+    /// not), the line that removes them all, the why lines (both ways with the earlier first, from how the
     /// message opens when there's no why whole, cut at 80), the words in three lines at most, and
     /// the restarted line
     #[test]
@@ -889,7 +942,7 @@ mod tests {
             ours += "--\n";
         }
         let body = format!(
-            "{}\nNOTE=$'\\x1f' ASTATE=$1 now=$2 ttl=86400\nlst() {{ local ids=() labels=() d f t w g a b\n{}\nprintf '%s\\n' \"${{ids[@]}}\" -- \"${{labels[@]}}\" --; }}\nlst\n\
+            "{}\nNOTE=$'\\x1f' ASTATE=$1 now=$2 ttl=86400\nlst() {{ local ids=() labels=() dids=() dlabels=() d f t w g a b\n{}\nprintf '%s\\n' \"${{ids[@]}}\" -- \"${{labels[@]}}\" --; }}\nlst\n\
              one() {{ local labels=() d=$ASTATE/intros/$1 f t txt\nf=$(head -n 1 \"$d/from\") t=$(head -n 1 \"$d/to\") txt=$(head -c 180 \"$d/intro\")\nclean f t txt\n{}\nprintf '%s\\n' \"${{labels[@]}}\" --; }}\none {}; one {}; one {}",
             bash_prims(),
             act_lines("for d in \"$ASTATE\"/intros/*/; do", "ids+=(\"all\")"),

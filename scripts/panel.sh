@@ -3473,7 +3473,7 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 	local -a H=() BS=() WAIT=() ASKS=() OLDM=()
 	local -A asks=() last=() shown=()
 	# Access waiting on you, by its introduction's time: a held message's id starts with it.
-	INTRO_ON=0 # anything for G: access waiting, or approved and not yet lapsed (the key bar offers G)
+	INTRO_ON=0 # anything for G: access waiting, or approved or declined and not yet lapsed (the key bar offers G)
 	for d in "$ASTATE"/intros/*/; do
 		[[ -f $d/from ]] || continue
 		INTRO_ON=1
@@ -3545,7 +3545,9 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 	[[ $ttl =~ ^[1-9][0-9]{0,9}$ ]] || ttl=86400
 	now_s
 	now=$NOW
-	gn=$(awk -v c="$((now - ttl))" '$1 == "allow" && $6 ~ /^[0-9]+$/ && $6 > c {n++} END {print n + 0}' "$ASTATE/grants" 2>/dev/null)
+	# Declined ones too: G lists them, to clear one.
+	read -r gn d <<<"$(awk -v c="$((now - ttl))" '$6 ~ /^[0-9]+$/ && $6 > c {n += $1 == "allow"; d += $1 == "deny"} END {print n + 0, d + 0}' "$ASTATE/grants" 2>/dev/null)"
+	((d)) && INTRO_ON=1
 	((gn)) && INTRO_ON=1 && MSG+=("$BGRN✓$R $GRY$gn approved · $R$BBLU[$B${BYEL}G$R$BBLU]$R$GRY to see$R")
 	# Only ones still being tried: their process rewrites msg.X.err every 2 s, and one a reboot
 	# or logout ended (nothing touched in 5 minutes) is no longer waiting (agent-say queue_waiting).
@@ -5642,11 +5644,12 @@ act() {
 		else flash "${out#agent-say: }"; fi ;;
 	u | U) upd_show ;;
 	g | G | i | I) # I: the key it had before, kept so it still works
-		# Access: agents on two linked computers asking to talk through this one (waiting), and
-		# those you let (approved). Only here, by a key you press, can two of them be let talk.
-		# An approval lasts SESSION_TTL (a day) from when it was given or refreshed; agent-say
-		# clears what has lapsed first. Declined ones aren't listed: they lapse on their own.
-		local ids=() labels=() d f t txt g a b w ttl now
+		# Access: agents on two linked computers asking to talk through this one (waiting), those
+		# you let (approved) and those you turned away (declined). Only here, by a key you press,
+		# can two of them be let talk. An approval or a decline lasts SESSION_TTL (a day) from
+		# when it was given (or refreshed); agent-say clears what has lapsed first. A decline
+		# cleared here, the pair's next message asks you again.
+		local ids=() labels=() dids=() dlabels=() d f t txt g a b w ttl now
 		ttl=$(timeout 10 "$ASAY" _cull 2>/dev/null)
 		[[ $ttl =~ ^[1-9][0-9]{0,9}$ ]] || ttl=86400
 		now_s
@@ -5669,30 +5672,47 @@ act() {
 		done
 		local nw=${#ids[@]}
 		while read -r g a b f t w _; do
-			[[ $g == allow && $w =~ ^[0-9]{1,12}$ ]] && ((w + ttl > now)) || continue
+			[[ $g =~ ^(allow|deny)$ && $w =~ ^[0-9]{1,12}$ ]] && ((w + ttl > now)) || continue
 			clean f t
 			w=$((w + ttl - now))
-			((${#ids[@]} > nw)) || ids+=("") labels+=("${NOTE}APPROVED")
-			ids+=("g $a $b") labels+=("${f:0:30} → ${t:0:30} · $((w / 3600))h $((w % 3600 / 60))m left")
+			f="${f:0:30} → ${t:0:30} · $((w / 3600))h $((w % 3600 / 60))m left"
+			if [[ $g == allow ]]; then
+				((${#ids[@]} > nw)) || ids+=("") labels+=("${NOTE}APPROVED")
+				ids+=("g $a $b") labels+=("$f")
+			else
+				((${#dids[@]})) || dids+=("") dlabels+=("${NOTE}DECLINED")
+				dids+=("d $a $b") dlabels+=("$f")
+			fi
 		done < <(cat "$ASTATE/grants" 2>/dev/null)
-		local ng=$((${#ids[@]} - nw - 1)) # the approvals; two or more, a last line removes them all
-		((ng > 1)) && ids+=("all") labels+=("Remove all grants")
+		# The approvals and the declines: two or more approvals, or any decline, a last line
+		# removes them all.
+		local ng=$((${#ids[@]} > nw ? ${#ids[@]} - nw - 1 : 0)) nd=$((${#dids[@]} ? ${#dids[@]} - 1 : 0)) ad=""
+		((nd)) && ad=" and denies"
+		ids+=(${dids[@]+"${dids[@]}"}) labels+=(${dlabels[@]+"${dlabels[@]}"})
+		((ng > 1 || nd)) && ids+=("all") labels+=("Remove all grants$ad")
 		((${#ids[@]})) || return
 		pick "LINK AGENTS TOGETHER" ${labels[@]+"${labels[@]}"} || return
 		read -r g a b <<<"${ids[PICKED]}"
 		if [[ $g == all ]]; then
 			# No first, so a bare Enter takes nothing away. Each pair once: revoke takes it both ways.
-			pick "REMOVE ALL GRANTS?" "${NOTE}Approved agents can't message until you approve them again." \
-				"${NOTE}Pending ones stay pending." "No, keep them" "Yes, remove all $ng" && ((PICKED == 3)) || { PREV=(); return; }
+			local -a an=()
+			((ng)) && an+=("${NOTE}Approved agents can't message until you approve them again.")
+			((nd)) && an+=("${NOTE}Declined agents can ask again.")
+			an+=("${NOTE}Pending ones stay pending.")
+			local yes="Yes, remove all $((ng + nd))"
+			((ng + nd > 1)) || yes="Yes, remove it"
+			pick "REMOVE ALL GRANTS${ad^^}?" ${an[@]+"${an[@]}"} "No, keep them" "$yes" && ((PICKED == ${#an[@]} + 1)) || { PREV=(); return; }
 			local x bad=""
 			local -A gone=()
 			for x in ${ids[@]+"${ids[@]}"}; do
 				read -r g a b <<<"$x"
-				[[ $g == g && -z ${gone["$a $b"]:-} && -z ${gone["$b $a"]:-} ]] || continue
+				[[ $g =~ ^[gd]$ && -z ${gone["$a $b"]:-} && -z ${gone["$b $a"]:-} ]] || continue
 				gone["$a $b"]=1
 				out=$("$ASAY" revoke "$a" "$b" 2>&1) || [[ -n $bad ]] || bad=${out##*$'\n'}
 			done
-			out=${bad:-"Removed $ng grants"}
+			out="Removed $ng grants"
+			((nd)) && out="Removed all grants and denies"
+			out=${bad:-$out}
 		elif [[ $g == r ]]; then
 			# Waiting on a linked computer (a is its id, b the computer): the same box, and the
 			# same code popup to approve; agent-say answers it there, over the link.
@@ -5759,6 +5779,13 @@ act() {
 			else
 				out=$("$ASAY" _intro deny "$a" 2>&1 | tail -n 1)
 			fi
+		elif [[ $g == d ]]; then
+			# Keep first, so a bare Enter takes nothing away. No code: clearing a decline only
+			# lets the pair ask again.
+			local l=${labels[PICKED]%% · *}
+			pick "${labels[PICKED]:0:60}" "Keep" "Clear" && ((PICKED == 1)) || { PREV=(); return; }
+			out=$("$ASAY" revoke "$a" "$b" 2>&1) && out="cleared: $l"
+			out=${out##*$'\n'}
 		else
 			# Refresh first, so a bare Enter takes nothing away.
 			local l=${labels[PICKED]%% · *} lt=${labels[PICKED]:0:60}

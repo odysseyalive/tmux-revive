@@ -176,7 +176,7 @@ as root. A report older than 10 minutes is ignored (`REVIVE_CTX_TTL`, in seconds
 | `f` | fold the selected pane's linked computer into one line |
 | `B` | bridge a computer you ssh into, or (`U` on a linked one) unlink it |
 | `U` | update tmux-revive here and on every linked computer at once. `I` on a line marked `[I]` copies the command to run there |
-| `G` | grant access: agents on linked computers waiting to talk, and the ones you approved |
+| `G` | grant access: agents on linked computers waiting to talk, and the ones you approved or declined |
 | `A` | swap the artwork |
 | `S` | save right now |
 | `D` | detach tmux, after you say yes. Everything keeps running and comes back even after a reboot |
@@ -514,7 +514,8 @@ send yourself, from a shell or the panel, needs no permission.
 Approve shows a four-digit code in a popup for you to type back. Then it delivers
 the introduction and anything sent since, in order, and the two can talk both ways.
 If both agents wrote before you answered, one Approve covers both, and each gets
-what the other sent. Deny drops them, and neither agent can write to the other again.
+what the other sent. Deny drops them, and neither agent can write to the other for 24 hours,
+unless you clear the decline in **G**.
 
 An agent can restart while it waits. Approve covers whoever is in those two panes
 now. If the recipient restarted, it still gets what waited. If the sender restarted,
@@ -526,7 +527,7 @@ ends with one line counting them.
 
 Permission is per pair of agent sessions, so a new session in a pane asks again.
 **G** also lists what you've approved. Pick one to Refresh it for another 24 hours (with a code, as for Approve),
-or to Remove it. With two or more grants, **Remove all grants** removes every one; agents still waiting for approval keep waiting. Esc closes without changing anything. The sending agent is
+or to Remove it. **G** lists what you declined too: pick one and Clear it, and the pair's next message asks you again. With two or more grants, or any decline, **Remove all grants** (or **Remove all grants and denies**) removes every one; agents still waiting for approval keep waiting. A deny you gave for a request waiting on a linked computer is kept on that computer, so clear it from the panel there. Esc closes without changing anything. The sending agent is
 told plainly what happened (`introduction sent`, `held`, `declined`). At most 5
 messages wait per pair, and 3 introductions per server. `agent-say intros` lists
 them from a terminal.

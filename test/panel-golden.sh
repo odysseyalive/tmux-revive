@@ -1404,15 +1404,28 @@ SSH
 	check "G: Approve opened the code popup on both, and Esc in it brought the intro's box back" "grep -q 'display-popup' $T/lvh/state/popup.log && grep -q 'display-popup' $T/lvi/state/popup.log && grep -aq 'to see why it failed' $T/shot.b"
 	lv_step "$H" "$I" 2 "declined" "G, Deny: "
 	check "G, Deny: declined on both" "[[ ! -e $T/lvh/state/intros/9999999999999999aaaaaaaaaaaaaaaa && ! -e $T/lvi/state/intros/9999999999999999aaaaaaaaaaaaaaaa ]]"
-	# Two approved: Remove all grants, last; its box No first, then Yes removes both.
+	# Two approved, and the one just declined under DECLINED: Remove all grants and denies, last;
+	# its box No first. The declined one: Keep first, then Clear takes it away. Then the two
+	# approved alone: Remove all grants, and Yes removes both.
 	flash_out # Deny's "declined"
 	local now
 	now=$(date +%s)
 	for d in lvh lvi; do
 		printf 'allow s:g1@far.example s:h1@golden ann@far.example asker@golden %s\nallow s:g2@far.example s:h2@golden bob@far.example asker@golden %s\n' "$now" "$now" >>"$T/$d/state/grants"
 	done
-	lv_step "$H" "$I" G "Remove all grants" "G, two approved: "
-	lv_step "$H" "$I" 3 "REMOVE ALL GRANTS?" "G, remove all: "
+	lv_step "$H" "$I" G "Remove all grants and denies" "G, two approved, one declined: "
+	lv_step "$H" "$I" 4 "REMOVE ALL GRANTS AND DENIES?" "G, remove all and denies: "
+	lv_step "$H" "$I" Enter "▸ PANES" "G, remove all and denies, No: "
+	check "G, remove all and denies, No: the decline and both approvals still there, on both" "[[ \$(grep -c '^deny ' $T/lvh/state/grants) == 1 && \$(grep -c '^allow ' $T/lvh/state/grants) == 2 && \$(grep -c '^deny ' $T/lvi/state/grants) == 1 && \$(grep -c '^allow ' $T/lvi/state/grants) == 2 ]]"
+	lv_step "$H" "$I" "G 3" "near@far.example → asker@golden" "G, a declined one: "
+	# (Its choices sit over pane columns mask.py blanks: read unmasked, after the screens are compared.)
+	check "G, a declined one: Keep first, then Clear, on both" "tmux -S $H capture-pane -p -t work:panel | grep -qF '1  Keep' && tmux -S $H capture-pane -p -t work:panel | grep -qF '2  Clear' && tmux -S $I capture-pane -p -t work:panel | grep -qF '1  Keep' && tmux -S $I capture-pane -p -t work:panel | grep -qF '2  Clear'"
+	lv_step "$H" "$I" Enter "▸ PANES" "G, a declined one, Keep: "
+	check "G, a declined one, Keep: still declined, on both" "grep -q '^deny ' $T/lvh/state/grants && grep -q '^deny ' $T/lvi/state/grants"
+	lv_step "$H" "$I" "G 3 2" "cleared: near@far.example → asker@golden" "G, a declined one, Clear: "
+	check "G, a declined one, Clear: no decline left, both approvals kept, on both" "! grep -q '^deny ' $T/lvh/state/grants && ! grep -q '^deny ' $T/lvi/state/grants && [[ \$(grep -c '^allow ' $T/lvh/state/grants) == 2 && \$(grep -c '^allow ' $T/lvi/state/grants) == 2 ]]"
+	flash_out # "cleared: …"
+	lv_step "$H" "$I" "G 3" "REMOVE ALL GRANTS?" "G, remove all: "
 	lv_step "$H" "$I" Enter "▸ PANES" "G, remove all, No: "
 	lv_step "$H" "$I" "G 3 2" "Removed 2 grants" "G, remove all, Yes: "
 	check "G, remove all: none approved on both" "! grep -q '^allow ' $T/lvh/state/grants && ! grep -q '^allow ' $T/lvi/state/grants"

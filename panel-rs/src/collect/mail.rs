@@ -224,19 +224,28 @@ impl G {
             ttl = b"86400".to_vec();
         }
         let c = self.now() - n(&ttl);
-        // awk '$1 == "allow" && $6 ~ /^[0-9]+$/ && $6 > c {n++} END {print n + 0}' grants
-        let mut gn = 0i64;
+        // awk '$6 ~ /^[0-9]+$/ && $6 > c {n += $1 == "allow"; d += $1 == "deny"} END {print n + 0, d + 0}' grants
+        // Declined ones too: G lists them, to clear one.
+        let (mut gn, mut dn) = (0i64, 0i64);
         if let Ok(d) = std::fs::read(sh::os(&sh::path(&[&self.astate, b"/grants"]))) {
             for l in sh::split_lines(&d) {
                 let f: Vec<&[u8]> = l.split(|x| *x == b' ' || *x == b'\t').filter(|x| !x.is_empty()).collect();
-                if f.first() == Some(&&b"allow"[..]) {
+                let k = f.first().copied().unwrap_or_default();
+                if k == b"allow" || k == b"deny" {
                     if let Some(s6) = f.get(5) {
                         if m("^[0-9]+$", s6) && std::str::from_utf8(s6).ok().and_then(|x| x.parse::<f64>().ok()).is_some_and(|v| v > c as f64) {
-                            gn += 1;
+                            if k == b"allow" {
+                                gn += 1;
+                            } else {
+                                dn += 1;
+                            }
                         }
                     }
                 }
             }
+        }
+        if dn != 0 {
+            intro_on = b"1".to_vec();
         }
         if gn != 0 {
             intro_on = b"1".to_vec();

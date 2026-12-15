@@ -1206,9 +1206,12 @@ check "an agent waiting for access shows [G]RANT ACCESS in its STATE" "frame 200
 rm -rf "$T/mail/intros/$iid"
 check "and once it's answered, its STATE is back" "! frame 200 50 | grep -cF 'RANT ACCESS' >/dev/null"
 tm set-option -p -u -t work:0.0 @agent
-printf 'deny s:c1@h s:d1@h c@h d@h %s\nallow s:a1@h s:b1@h a@h b@h %s\n' "$(date +%s)" $(($(date +%s) - 90000)) >"$T/mail/grants"
+printf 'allow s:a1@h s:b1@h a@h b@h %s\n' $(($(date +%s) - 90000)) >"$T/mail/grants"
 out=$(frame 200 50)
-check "a declined one, or an approval that has lapsed, isn't offered, and has no approved line" "! grep -qF '[G]rant access' <<<\"\$out\" && ! grep -qF ' approved' <<<\"\$out\""
+check "an approval that has lapsed isn't offered, and has no approved line" "! grep -qF '[G]rant access' <<<\"\$out\" && ! grep -qF ' approved' <<<\"\$out\""
+printf 'deny s:c1@h s:d1@h c@h d@h %s\n' "$(date +%s)" >>"$T/mail/grants"
+out=$(frame 200 50)
+check "a declined one is offered (G clears it), and has no approved line" "grep -qF '[G]rant access' <<<\"\$out\" && ! grep -qF ' approved' <<<\"\$out\""
 printf 'allow s:a1@h s:b1@h a@h b@h %s\n' "$(date +%s)" >>"$T/mail/grants"
 out=$(frame 200 50)
 check "an approved one is, with one summary line in MESSAGES" "grep -qF '[G]rant access' <<<\"\$out\" && [[ \$(grep -cF '✓ 1 approved · [G] to see' <<<\"\$out\") == 1 ]] && ! side <<<\"\$out\" | grep -cF 'approved' >/dev/null"
@@ -1306,9 +1309,9 @@ check "the bar offers [G]rant access" "wait_a '[G]rant access'"
 before=$(state)
 akey g
 check "G opens LINK AGENTS TOGETHER: WAITING, then APPROVED with the time left" "wait_a 'LINK AGENTS TOGETHER' && wait_a 'WAITING' && wait_a 'APPROVED' && wait_a 'ann@far.invalid → bob@near.invalid · 2' && wait_a 'm left'"
-check "each waiting one as FROM → TO, and no declined one" "ascreen | grep -cF '1  live-root@far.invalid → dev-root@near.invalid' >/dev/null && ascreen | grep -cF '2  cx@far.invalid' >/dev/null && ! ascreen | grep -cF 'cat@far.invalid' >/dev/null"
-check "the headings aren't choices" "! ascreen | grep -cE '[0-9] (WAITING|APPROVED)' >/dev/null"
-check "with one approved, no line removes them all" "! ascreen | grep -cF 'Remove all grants' >/dev/null"
+check "each waiting one as FROM → TO, and the declined one under DECLINED, after APPROVED" "ascreen | grep -cF '1  live-root@far.invalid → dev-root@near.invalid' >/dev/null && ascreen | grep -cF '2  cx@far.invalid' >/dev/null && wait_a 'DECLINED' && ascreen | grep -cF '6  cat@far.invalid → dan@near.invalid · ' >/dev/null && ascreen | awk '/APPROVED/ {a = NR} /DECLINED/ {d = NR} END {exit !(a && d > a)}'"
+check "the headings aren't choices" "! ascreen | grep -cE '[0-9] (WAITING|APPROVED|DECLINED)' >/dev/null"
+check "one approved and one declined: a last line removes them all, denies named" "wait_a '7  Remove all grants and denies'"
 akey Escape
 check "Esc closes it, nothing changed" "gone_a 'APPROVED' && [[ \$(state) == '$before' ]]"
 akey i
@@ -1341,7 +1344,7 @@ check "Deny declines it, both ways" "wait_a \"declined: cx@far.invalid and dev-r
 check "with nothing waiting, MESSAGES has no waiting line" "gone_a 'waiting for [G]rant access' && wait_a '✓ 2 approved'"
 before=$(state)
 akey g; wait_a 'APPROVED' >/dev/null
-check "with nothing waiting, LINK AGENTS TOGETHER lists only APPROVED" "! ascreen | grep -cF 'WAITING' >/dev/null && ascreen | grep -cF '1  ann@far.invalid → bob@near.invalid' >/dev/null"
+check "with nothing waiting, LINK AGENTS TOGETHER lists APPROVED and DECLINED only" "! ascreen | grep -cF 'WAITING' >/dev/null && wait_a 'DECLINED' && ascreen | grep -cF '1  ann@far.invalid → bob@near.invalid' >/dev/null"
 akey 1
 check "an approved one offers Refresh or Remove" "wait_a '1  Refresh' && wait_a '2  Remove'"
 akey Escape
@@ -1359,24 +1362,59 @@ check "and logs it" "grep -q ' refresh s:a1@far.invalid s:b1@near.invalid ' $T/m
 akey g; wait_a 'APPROVED' >/dev/null; akey 1; wait_a '2  Remove' >/dev/null; akey 2
 check "Remove takes it away" "wait_a 'removed: ann@far.invalid → bob@near.invalid' && ! grep -q 'ann@far.invalid' $T/mail/grants && grep -q 'live-root@far.invalid' $T/mail/grants"
 # Three approved, two of them one pair both ways (revoke takes a pair both ways), and one
-# waiting: Remove all is a last line, No first, and takes the approved ones only.
+# waiting, and the two declined: Remove all is a last line, No first, and takes the approved
+# and the declined ones, never the waiting one.
 printf 'allow s:to%s@near.invalid s:%s@far.invalid dev-root@near.invalid live-root@far.invalid %s\nallow s:e1@far.invalid s:f1@near.invalid eve@far.invalid fay@near.invalid %s\n' $ia $ia "$(date +%s)" "$(date +%s)" >>"$T/mail/grants"
 intro $ib cx@far.invalid dev-root@near.invalid 'hello'
 before=$(state)
 akey g; wait_a 'APPROVED' >/dev/null
-check "two or more approved: Remove all grants is the last line" "wait_a '5  Remove all grants' && ascreen | grep -cF '4  eve@far.invalid → fay@near.invalid' >/dev/null"
-akey 5
-check "it asks first, No first" "wait_a 'REMOVE ALL GRANTS?' && wait_a \"Approved agents can't message until you approve them again.\" && wait_a 'Pending ones stay pending.' && ascreen | grep -cF '▶ 1  No, keep them' >/dev/null && wait_a '2  Yes, remove all 3'"
+check "two or more approved: Remove all grants and denies is the last line" "wait_a '7  Remove all grants and denies' && ascreen | grep -cF '4  eve@far.invalid → fay@near.invalid' >/dev/null && ascreen | grep -cF '6  cx@far.invalid → dev-root@near.invalid · ' >/dev/null"
+akey 7
+check "it asks first, No first" "wait_a 'REMOVE ALL GRANTS AND DENIES?' && wait_a \"Approved agents can't message until you approve them again.\" && wait_a 'Declined agents can ask again.' && wait_a 'Pending ones stay pending.' && ascreen | grep -cF '▶ 1  No, keep them' >/dev/null && wait_a '2  Yes, remove all 5'"
 akey Enter
-check "Enter there (No) removes nothing, and no box" "gone_a 'REMOVE ALL GRANTS?' && nobox ascreen && [[ \$(state) == '$before' ]]"
-akey g; wait_a 'Remove all grants' >/dev/null; akey 5; wait_a '2  Yes, remove all 3' >/dev/null; akey 2
-check "Yes removes every approved one, says how many, and leaves the waiting one" "wait_a 'Removed 3 grants' && ! grep -q '^allow ' $T/mail/grants && [[ -e $T/mail/intros/$ib ]] && nobox ascreen"
+check "Enter there (No) removes nothing, and no box" "gone_a 'REMOVE ALL GRANTS AND DENIES?' && nobox ascreen && [[ \$(state) == '$before' ]]"
+akey g; wait_a 'Remove all grants and denies' >/dev/null; akey 7; wait_a '2  Yes, remove all 5' >/dev/null; akey 2
+check "Yes removes every approved and declined one, and leaves the waiting one" "wait_a 'Removed all grants and denies' && ! grep -qE '^(allow|deny) ' $T/mail/grants && [[ -e $T/mail/intros/$ib ]] && nobox ascreen"
 check "with none approved, MESSAGES has no approved count" "gone_a ' approved'"
 rm -rf "$T/mail/intros/$ib"
 rm -f "$T/mail/grants"
 check "with nothing left, the bar has no [G]rant access" "gone_a '[G]rant access' && gone_a ' approved'"
 akey g
 check "and G with nothing waiting or approved opens nothing, and no box" "sleep 1.5 && nobox ascreen && ! ascreen | grep -cF 'LINK AGENTS TOGETHER' >/dev/null"
+# One approved alone: no line removes them all.
+printf 'allow s:a1@far.invalid s:b1@near.invalid ann@far.invalid bob@near.invalid %s\n' "$(date +%s)" >"$T/mail/grants"
+akey g; wait_a 'APPROVED' >/dev/null
+check "with one approved alone, no line removes them all" "wait_a '1  ann@far.invalid → bob@near.invalid' && ! ascreen | grep -cF 'Remove all' >/dev/null"
+akey Escape; gone_a 'LINK AGENTS TOGETHER' >/dev/null
+rm -f "$T/mail/grants"; gone_a '[G]rant access' >/dev/null
+# His case: a pair he declined by mistake, and nothing else. G lists it under DECLINED, Keep
+# first; Clear takes it away, so the pair's next message is a new introduction, not declined.
+# gstate A B: agent-say's own grant_state for the pair, on this mailbox's grants.
+gstate() {
+	bash -c 'GRANTS=$1/grants INTROS=$1/intros SESSION_TTL=86400; cull_sessions() { :; }
+		eval "$(sed -n -e "/^pair_id() /p" -e "/^grant_state() /,/^}/p" "$2")"; grant_state "$3" "$4"' _ "$T/mail" "$ROOT/bin/agent-say" "$1" "$2"
+}
+mydeny() { printf 'deny s:k1@far.invalid s:m1@near.invalid kim@far.invalid max@near.invalid %s\n' "$(date +%s)" >"$T/mail/grants"; }
+mydeny
+check "his case: one pair declined, and agent-say holds it declined" "[[ \$(gstate s:k1@far.invalid s:m1@near.invalid) == denied ]]"
+check "the bar offers [G]rant access for it" "wait_a '[G]rant access'"
+before=$(state)
+akey g
+check "G lists it under DECLINED, with the time left" "wait_a 'DECLINED' && wait_a '1  kim@far.invalid → max@near.invalid · 2' && ! ascreen | grep -cE 'WAITING|APPROVED' >/dev/null"
+check "one declined alone: a last line removes it" "wait_a '2  Remove all grants and denies'"
+akey 1
+check "a declined one offers Keep, then Clear" "wait_a '▶ 1  Keep' && wait_a '2  Clear'"
+akey Enter
+check "Enter there (Keep) clears nothing, and no box" "gone_a '2  Clear' && nobox ascreen && [[ \$(state) == '$before' ]]"
+akey g; wait_a 'DECLINED' >/dev/null; akey 1; wait_a '2  Clear' >/dev/null; akey 2
+check "Clear takes it away" "wait_a 'cleared: kim@far.invalid → max@near.invalid' && ! grep -q '^deny ' $T/mail/grants && nobox ascreen"
+check "and agent-say no longer holds the pair declined: its next message asks again" "[[ \$(gstate s:k1@far.invalid s:m1@near.invalid) == none ]]"
+# Remove all, for one decline alone (nothing else to clear it with, before).
+mydeny
+akey g; wait_a '2  Remove all grants and denies' >/dev/null; akey 2
+check "one declined alone: Remove all asks first, No first, for it alone" "wait_a 'REMOVE ALL GRANTS AND DENIES?' && wait_a 'Declined agents can ask again.' && ! ascreen | grep -cF 'Approved agents' >/dev/null && ascreen | grep -cF '▶ 1  No, keep them' >/dev/null && wait_a '2  Yes, remove it'"
+akey 2
+check "and Yes clears it" "wait_a 'Removed all grants and denies' && ! grep -q '^deny ' $T/mail/grants && [[ \$(gstate s:k1@far.invalid s:m1@near.invalid) == none ]] && nobox ascreen"
 akey q
 tm kill-window -t work:acc 2>/dev/null
 rm -rf "$T/mail/intros" "$T/mail/grants"* "$T/popup.log"
