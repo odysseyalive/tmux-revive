@@ -104,7 +104,11 @@ bins=()
 for pt in $PANEL_TARGETS; do
 	tr=${pt%%:*} plat=${pt#*:}
 	echo "building the panel for $plat ($tr)"
-	cargo zigbuild --release --locked --manifest-path "$repo/panel-rs/Cargo.toml" \
+	# Room in the Mach-O header for rcodesign's signature: zig's linker leaves none for
+	# x86_64 ("insufficient room to write code signature load command").
+	CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names" \
+	CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names" \
+		cargo zigbuild --release --locked --manifest-path "$repo/panel-rs/Cargo.toml" \
 		--target-dir "$repo/panel-rs/target" --target "$tr" ||
 		die "the panel didn't build for $tr; no release without every platform's binary"
 	b=tmux-revive-panel-$ver-$plat
