@@ -138,12 +138,22 @@ serve_users() {
 	done
 }
 
+# Your tmux config rewritten without tmux-revive's block: put it back while this server, which
+# still has it loaded, runs, so the next tmux restores too (heal_conf).
+heal() {
+	local c
+	c=$(heal_conf)
+	[[ -z $c ]] || msg "put its line back in $c: something rewrote the file without it, and the next tmux would have started without tmux-revive"
+}
+
 log "daemon up for server $spid"
+heal
 elapsed=0
 tick=${REVIVE_DAEMON_TICK:-5} # tests shorten it
 while same_server; do
 	sleep "$tick" # short ticks so the daemon dies within seconds of its server
 	((elapsed += tick))
+	heal
 	question_alerts
 	done_alerts
 	serve_users

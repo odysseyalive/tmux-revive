@@ -1082,6 +1082,9 @@ main() {
 		)
 		had=0; grep -qxF "$BEGIN" "$conf" 2>/dev/null && had=1
 		if set_block "$conf" "$BEGIN" "$END" "$block"; then told "$conf" "$had"; fi
+		# The file, then its block: something that rewrites the file without it (Omarchy's
+		# Refresh tmux puts its own default in) gets it put back (heal_conf, scripts/common.sh).
+		printf '%s\n%s\n%s\n%s\n' "$conf" "$BEGIN" "$block" "$END" >"$APP/CONF"
 		block=$(
 			printf '%s\n' "# After a reboot, \`tmux attach\` restores your sessions before attaching."
 			printf 'TMUX_REVIVE_BIN=%s\n' "$(sq "$APP/bin/tmux-revive")"

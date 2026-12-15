@@ -37,7 +37,10 @@ source "$ROOT/scripts/common.sh"
 # works, up to 3 minutes (a dozen agents can take a minute). A server already
 # up waits only for a restore under way.
 start_server() {
-	local state v i=150 said=0
+	local state v i=150 said=0 c
+	# A config rewritten without tmux-revive (heal_conf): back in before tmux reads it.
+	c=$(heal_conf)
+	[[ -z $c ]] || { echo "tmux-revive: put its line back in $c (something rewrote the file without it)" >&2; log "put its line back in $c"; }
 	if ! server_alive; then
 		state=$(revive_dir)/last/state.json
 		[[ -f $state && $(jq '.sessions | length' "$state") != 0 ]] || return 0
@@ -532,6 +535,11 @@ doctor)
 	bad() { printf '  \033[31mno\033[0m   %s\n' "$*"; }
 	for c in tmux jq ps; do command -v "$c" >/dev/null && ok "$c" || bad "$c missing (required)"; done
 	for c in systemd-inhibit gdbus; do command -v "$c" >/dev/null && ok "$c" || bad "$c missing: no final save on shutdown, interval saves only"; done
+	if [[ -s $ROOT/CONF ]]; then
+		c=$(head -n 1 "$ROOT/CONF")
+		grep -qF revive.tmux "$c" 2>/dev/null && ok "$c loads tmux-revive" ||
+			bad "$c doesn't load tmux-revive, so a new tmux won't restore: run tmux-revive start to put it back"
+	fi
 	if server_alive; then
 		spid=$(tm display-message -p '#{pid}')
 		pgrep -f "daemon.sh" >/dev/null && ok "daemon running (server $spid)" || bad "daemon not running: is revive.tmux loaded?"

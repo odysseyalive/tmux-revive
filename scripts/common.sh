@@ -52,6 +52,22 @@ msg() {
 	log "$*"
 }
 
+# heal_conf: the installer put tmux-revive's block in your tmux config and wrote down where
+# (CONF: the file, then the block). Something that rewrote that file since without it (Omarchy's
+# Refresh tmux puts its own default in) leaves every tmux started after it without tmux-revive,
+# so nothing comes back: the block goes back at the end, through a symlink as tmux reads it,
+# and the file's name is printed. A file gone, or one that loads revive.tmux anywhere, is left
+# alone; an install with --no-config wrote no CONF.
+heal_conf() {
+	local conf block
+	[[ -s $REVIVE_ROOT/CONF ]] || return 0
+	{ IFS= read -r conf; block=$(cat); } <"$REVIVE_ROOT/CONF"
+	[[ -n $conf && -f $conf && -n $block ]] || return 0
+	grep -qF revive.tmux "$conf" 2>/dev/null && return 0
+	{ [[ -z $(tail -n 1 "$conf") ]] || printf '\n'; printf '%s\n' "$block"; } >>"$conf" || return 0
+	printf '%s' "$conf"
+}
+
 server_alive() { tm display-message -p '#{pid}' >/dev/null 2>&1; }
 
 now_iso() { date +%Y-%m-%dT%H:%M:%S%z; }

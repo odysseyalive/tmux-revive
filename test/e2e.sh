@@ -758,6 +758,20 @@ PATH="$T/ib:$PATH" "$T/tmux-ok" new-session -d -s i
 inst "$T/tmux-ok"; rc=$?
 check "installer loads into the running server" "((rc == 0)) && grep -q 'running tmux server is protected' $T/inst.out && [[ -n \$($T/tmux-ok show -gqv @revive-loaded) ]]"
 check "first install: tells open shells to restart" "grep -q 'exec \\\$SHELL -l' $T/inst.out"
+# His case: ~/.tmux.conf a symlink into his dotfiles, and Omarchy's Refresh tmux wrote its own
+# default over it without tmux-revive's block, so every tmux after started bare, restoring nothing.
+IC=$T/ih/.tmux.conf IAPP=$T/ih/.local/share/tmux-revive/app
+mkdir -p "$T/ih/dots" && mv "$IC" "$T/ih/dots/tmux.conf" && ln -s "$T/ih/dots/tmux.conf" "$IC"
+omarchy() { printf 'set -g prefix C-Space\nset -g mouse on\n' >"$IC"; }
+omarchy
+out=$(env HOME="$T/ih" PATH="$T/ib:$PATH" bash "$IAPP/bin/tmux-revive" start 2>&1)
+check "tmux after a rewrite puts the block back first, through the symlink, and says so" "[[ -L $IC ]] && grep -qF 'set -g mouse on' $IC && grep -qxF '# >>> tmux-revive >>>' $IC && grep -qF \"'$IAPP/revive.tmux'\" $IC && [[ '$out' == *'put its line back in $IC'* ]]"
+cp "$IC" "$T/conf.healed"
+env HOME="$T/ih" PATH="$T/ib:$PATH" bash "$IAPP/bin/tmux-revive" start >/dev/null 2>&1
+check "and a second start leaves it as it is" "cmp -s $IC $T/conf.healed"
+omarchy
+for _ in $(seq 80); do grep -qF revive.tmux "$IC" && break; sleep 0.1; done
+check "the running server's daemon puts it back too, without a tmux started" "grep -qF 'set -g mouse on' $IC && [[ \$(grep -cxF '# >>> tmux-revive >>>' $IC) == 1 ]]"
 inst "$T/tmux-bad"; rc=$?
 check "a failed load is warned about, with tmux's error and the fix" "((rc == 0)) && grep -q 'did NOT load' $T/inst.out && grep -q 'boom: revive.tmux is broken' $T/inst.out && grep -q 'tmux source-file' $T/inst.out && ! grep -q 'is protected' $T/inst.out"
 check "an update: no restart hint, the hand-off picks it up" "! grep -q 'exec \\\$SHELL -l' $T/inst.out"
