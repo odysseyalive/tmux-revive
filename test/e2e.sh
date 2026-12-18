@@ -711,6 +711,17 @@ if command -v zsh >/dev/null; then
 	alive() { [[ $(z display -p -t "keep:$1" '#{pane_dead}') == 0 ]] && z capture-pane -p -t "keep:$1" | grep -q "^still-here-$1"; }
 	check "a program that exits leaves a working shell in its window" "alive ends"
 	check "so does one stopped with Ctrl-C" "alive int"
+	# Saved again, restored ones come back again: with no job control (zsh keeps +m, bash -i
+	# doesn't) pane-init.sh is the foreground job, and the program is the one it runs. Seen as
+	# a bare shell, a restored panel came back after one restart and never after the next.
+	echo "less /etc/hostname" >"$T/pi-less"
+	echo "$ROOT/bin/tmux-revive panel" >"$T/pi-panel"
+	z new-window -t keep: -n rl "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-less"
+	z new-window -t keep: -n rp "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-panel"
+	sleep 2
+	mkdir -p "$T/resave"
+	HOME=$FAKEHOME REVIVE_SOCKET=$T/sock5 REVIVE_DIR=$T/resave bash "$ROOT/scripts/save.sh" manual --quiet
+	check "a restored pager and panel are saved again as programs" "jq -e --arg c \"$ROOT/bin/tmux-revive panel\" '[.. | objects | select(.kind? == \"program\") | .cmd] | (index(\$c) != null) and index(\"less /etc/hostname\") != null' $T/resave/last/state.json >/dev/null"
 	z send-keys -t keep:ends 'exit' Enter
 	sleep 1
 	check "and exit there still closes it" "[[ \$(z display -p -t keep:ends '#{pane_dead}') == 1 ]]"

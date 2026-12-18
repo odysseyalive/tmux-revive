@@ -441,6 +441,27 @@ detect_opencode() {
 PROGRAMS=" $(opt @revive-programs 'vim nvim vi man less more tail top htop btop watch ssh mosh journalctl lazygit lazydocker yazi ranger k9s tmux-revive') "
 INTERPRETERS=" sh bash zsh dash ksh python python3 node perl ruby "
 
+# restored_program PID: the program pane-init.sh (PID) runs, through `SHELL -i +m -c CMD` or as
+# that shell once it has exec'd the command -> its ARGV, and fg (detect_program's) set to it.
+# Only what is in pane-init's own process group: not something the shell's rc files left behind.
+restored_program() {
+	local p i
+	for p in $(descendants "$1"); do
+		[[ $p == "$1" ]] && continue
+		[[ $(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ') == "$1" ]] || continue
+		read_argv "$p"
+		((${#ARGV[@]})) || continue
+		# the shell pane-init runs it through, `SHELL [-f] -i +m -c CMD`, unless that exec'd it
+		for ((i = 1; i + 1 < ${#ARGV[@]}; i++)); do
+			[[ ${ARGV[i]} == +m && ${ARGV[i + 1]} == -c ]] && continue 2
+		done
+		fg=$p
+		return 0
+	done
+	ARGV=()
+	return 1
+}
+
 detect_program() { # foreground job of the pane's tty
 	local shell_pid=$1 fg name
 	fg=$(ps -o tpgid= -p "$shell_pid" 2>/dev/null | tr -d ' ')
@@ -452,6 +473,11 @@ detect_program() { # foreground job of the pane's tty
 	((${#ARGV[@]})) || return 1
 	[[ $fg == "$shell_pid" && " sh bash zsh fish dash ksh tcsh nu " == *" ${COMM[$shell_pid]#-} "* &&
 		(-z ${ARGV[1]:-} || ${ARGV[1]} == -*) ]] && return 1
+	# A pane a restore brought back: pane-init.sh runs its command with no job control, so it
+	# stays the foreground job, and the program is the one it runs.
+	if [[ $INTERPRETERS == *" ${ARGV[0]##*/} "* && ${ARGV[1]:-} == */scripts/pane-init.sh ]]; then
+		restored_program "$fg" || return 1
+	fi
 	name=${ARGV[0]##*/}
 	# A script run through its interpreter goes by the script's name, the way
 	# `tmux-revive panel` runs as `bash .../scripts/panel.sh`.
