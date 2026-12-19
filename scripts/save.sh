@@ -395,8 +395,11 @@ is_opencode() {
 # session in its directory with that title, asked of `opencode session list` with the pane's own
 # HOME and XDG dirs; else the newest there since it started, when it is alone in that directory,
 # marked inexact. A pane of another user, or with an environment that can't be read, is not asked.
+# One krull-opencode started (a launcher for local models: it becomes opencode, the model only in
+# its environment) comes back through it, or its model would be gone. It has its own pid in
+# KRULL_SESSION_OWNER_PID; one that only inherited that from a krull session's shell has another's.
 detect_opencode() {
-	local pid=$1 id="" how="" exact=true cwd start want list uid v data cfg prefix="" keep=() f
+	local pid=$1 id="" how="" exact=true cwd start want list uid v data cfg prefix="" keep=() f bin=opencode
 	local -a envs=()
 	is_opencode "$pid" || return 1
 	cwd=$(proc_cwd "$pid")
@@ -429,10 +432,11 @@ detect_opencode() {
 	[[ $id =~ ^ses_[A-Za-z0-9]+$ ]] || id=""
 	[[ -n $data && $data != "$HOME/.local/share" ]] && prefix+="XDG_DATA_HOME=$(printf '%q' "$data") "
 	[[ -n $cfg && $cfg != "$HOME/.config" ]] && prefix+="XDG_CONFIG_HOME=$(printf '%q' "$cfg") "
+	[[ $(proc_env "$pid" KRULL_SESSION_OWNER_PID) == "$pid" ]] && bin=krull-opencode
 	argv_has --auto && keep+=(--auto)
-	argv_has --standalone && keep+=(--standalone)
+	[[ $bin == opencode ]] && argv_has --standalone && keep+=(--standalone) # krull-opencode adds its own
 	f=$( ((${#keep[@]})) && quote_argv ${keep[@]+"${keep[@]}"})
-	agent_result "$id" "$how" "${prefix}opencode --session $id${f:+ $f}" "${prefix}opencode --continue${f:+ $f}" "$cwd"
+	agent_result "$id" "$how" "${prefix}$bin --session $id${f:+ $f}" "${prefix}$bin --continue${f:+ $f}" "$cwd"
 	# Where its sessions are kept, for restore to tell whether a turn was cut short.
 	DETAIL=$(jq -c --argjson e "$exact" --arg d "${data:-$HOME/.local/share}/opencode" '.exact = (.exact and $e) | . + {dataDir: $d}' <<<"$DETAIL")
 }

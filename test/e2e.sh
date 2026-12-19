@@ -214,11 +214,23 @@ echo "\$PWD \$*" >>"$T/opencode-launches"
 exec -a "\$0" bash -c 'while :; do sleep 1; done' "\$0" "\$@"
 EOF
 chmod +x "$T/bin/opencode"
+# A stand-in krull-opencode, the launcher that runs OpenCode on a local model: as the real one, it
+# becomes opencode (exec) with --standalone first, its model and a key in the environment alone,
+# and leaves a watcher behind. Always found before a real one further down the PATH.
+cat >"$T/bin/krull-opencode" <<EOF
+#!/bin/bash
+echo "\$PWD \$*" >>"$T/krull-launches"
+echo "\$\$" >>"$T/krull-pids"
+export KRULL_SESSION_OWNER_PID=\$\$ OPENCODE_CONFIG_CONTENT='{"providers": {"krull": {"settings": {"apiKey": "sk-e2e-krull"}}}}'
+(while kill -0 \$\$ 2>/dev/null; do sleep 1; done) </dev/null >/dev/null 2>&1 &
+exec opencode --standalone "\$@"
+EOF
+chmod +x "$T/bin/krull-opencode"
 mkdir -p "$T/ocdata/opencode" "$T/ocdir" "$T/ocalone" "$T/ocother"
-oc_pane() { # oc_pane WINDOW DIR TITLE [ARGS]: a stand-in OpenCode in its own window of session oc
+oc_pane() { # [OC_RUN=COMMAND] oc_pane WINDOW DIR TITLE [ARGS]: a stand-in OpenCode in its own window of session oc
 	local w=$1 d=$2 ti=$3; shift 3
-	if t has-session -t oc 2>/dev/null; then t new-window -d -t "oc:$w" -c "$d" "env XDG_DATA_HOME=$T/ocdata opencode $*"
-	else t new-session -d -s oc -c "$d" "env XDG_DATA_HOME=$T/ocdata opencode $*"; fi
+	if t has-session -t oc 2>/dev/null; then t new-window -d -t "oc:$w" -c "$d" "env XDG_DATA_HOME=$T/ocdata ${OC_RUN:-opencode} $*"
+	else t new-session -d -s oc -c "$d" "env XDG_DATA_HOME=$T/ocdata ${OC_RUN:-opencode} $*"; fi
 	[[ -n $ti ]] && t select-pane -t "oc:$w" -T "$ti"
 }
 oc_pane 0 "$T/ocdir" 'OC | Alpha'
@@ -226,6 +238,11 @@ oc_pane 1 "$T/ocdir" 'OC | Beta'
 oc_pane 2 "$T/ocdir" 'OC | Beta' --session ses_fromargv --auto
 oc_pane 3 "$T/ocdir" 'OC | Gamma'
 oc_pane 4 "$T/ocalone" ''
+# Started by krull-opencode, its session known and not; and by hand, with --standalone, from a
+# shell inside a krull session, whose variable it only inherits.
+OC_RUN=krull-opencode oc_pane 5 "$T/ocdir" 'OC | Krull' --auto
+OC_RUN=krull-opencode oc_pane 6 "$T/ocdir" 'OC | Gamma' --auto
+OC_RUN="KRULL_SESSION_OWNER_PID=$$ opencode" oc_pane 7 "$T/ocdir" 'OC | Inherited' --standalone --auto
 sleep 0.5
 ocnow=$(($(date +%s) * 1000))
 jq -n --arg d "$T/ocdir" --arg a "$T/ocalone" --arg o "$T/ocother" --argjson n "$ocnow" '[
@@ -233,6 +250,8 @@ jq -n --arg d "$T/ocdir" --arg a "$T/ocalone" --arg o "$T/ocother" --argjson n "
 	{id: "ses_gamma2", title: "Gamma", updated: ($n + 2000), directory: $d},
 	{id: "ses_alpha", title: "Alpha", updated: ($n + 1000), directory: $d},
 	{id: "ses_beta", title: "Beta", updated: $n, directory: $d},
+	{id: "ses_krull", title: "Krull", updated: $n, directory: $d},
+	{id: "ses_inherited", title: "Inherited", updated: $n, directory: $d},
 	{id: "ses_alphaelsewhere", title: "Alpha", updated: ($n + 9000), directory: $o},
 	{id: "ses_recent", title: "Delta", updated: ($n + 5000), directory: $a},
 	{id: "ses_old", title: "Old", updated: 1000, directory: $a}]' >"$T/ocdata/opencode/list.json"
@@ -271,7 +290,12 @@ check "opencode: --session on its command line: that one, exact, --auto kept" "[
 check "opencode: a title two sessions share, others in its directory: no session guessed" "[[ \$(ocw 3) == 'XDG_DATA_HOME=$T/ocdata '*'opencode --continue' && \$(ocw 3 '.detail.sessionId') == null ]]"
 check "opencode: alone in its directory, untitled: the newest since it started, marked inexact" "[[ \$(ocw 4) == *'opencode --session ses_recent' && \$(ocw 4 '.detail.exact') == false ]]"
 check "opencode: where its sessions are kept is recorded, for restore" "[[ \$(ocw 0 .detail.dataDir) == '$T/ocdata/opencode' ]]"
+check "krull-opencode: saved as itself, its session and --auto kept, without the --standalone it adds ($(ocw 5))" "[[ \$(ocw 5) == 'XDG_DATA_HOME=$T/ocdata '*'krull-opencode --session ses_krull --auto' && \$(ocw 5 '\"\(.kind) \(.detail.exact)\"') == 'opencode true' ]]"
+check "krull-opencode: its session not known: its own --continue ($(ocw 6))" "[[ \$(ocw 6) == 'XDG_DATA_HOME=$T/ocdata '*'krull-opencode --continue --auto' ]]"
+check "opencode with a krull session's variable inherited: plain opencode, --standalone kept" "[[ \$(ocw 7) == 'XDG_DATA_HOME=$T/ocdata '*'opencode --session ses_inherited --auto --standalone' && \$(ocw 7) != *krull* ]]"
+check "krull-opencode: the key in its environment is nowhere in what was saved" "grep -q sk-e2e-krull /proc/\$(head -n 1 $T/krull-pids)/environ && ! grep -rq -e sk-e2e-krull -e OPENCODE_CONFIG -e apiKey $REVIVE_DIR"
 pkill -f "$T/bin/opencode"
+: >"$T/krull-launches"
 
 echo "reboot"
 gone "$T/sock"
@@ -322,6 +346,20 @@ if ((AGENTS)); then
 fi
 
 check "opencode panes relaunched into their sessions" "grep -qx '$T/ocdir --session ses_alpha' $T/opencode-launches && grep -qx '$T/ocdir --session ses_fromargv --auto' $T/opencode-launches && grep -qx '$T/ocdir --continue' $T/opencode-launches"
+check "krull-opencode panes relaunched through it, into their sessions" "grep -qx '$T/ocdir --session ses_krull --auto' $T/krull-launches && grep -qx '$T/ocdir --continue --auto' $T/krull-launches && [[ \$(wc -l <$T/krull-launches) == 2 ]]"
+HOME=$FAKEHOME REVIVE_DIR=$T/ocresave bash "$ROOT/scripts/save.sh" manual --quiet
+kr_again=$(state=$T/ocresave/last/state.json ocw 5)
+check "a restored krull-opencode is saved again as itself ($kr_again)" "[[ \$kr_again == 'XDG_DATA_HOME=$T/ocdata '*'krull-opencode --session ses_krull --auto' ]]"
+# No krull-opencode where the pane's shell looks: never plain opencode instead, which could take a
+# local model's session to a cloud one. On a PATH of its own, which can't reach a real one in your
+# ~/.local/bin.
+mkdir -p "$T/nokrull"
+ln -s "$T/bin/opencode" "$T/nokrull/opencode"
+echo "XDG_DATA_HOME=$T/ocdata krull-opencode --session ses_nokrull --auto" >"$T/pi-nokrull"
+t new-window -d -t oc: -n nokrull -c "$T/ocdir" "PATH=$T/nokrull:/usr/bin:/bin REVIVE_SHELL=$REVIVE_SHELL $ROOT/scripts/pane-init.sh '' $T/pi-nokrull"
+for _ in $(seq 30); do t capture-pane -p -t oc:nokrull | grep -q 'exited 127' && break; sleep 0.2; done
+check "krull-opencode gone at the restore: a shell, its command shown, and no plain opencode" "t capture-pane -p -J -t oc:nokrull | grep -q 'krull-opencode --session ses_nokrull --auto' && t capture-pane -p -t oc:nokrull | grep -q 'exited 127' && ! grep -q ses_nokrull $T/opencode-launches"
+t kill-window -t oc:nokrull
 
 if ((NVIM)); then
 	for _ in $(seq 30); do [[ -n $(nvsock) ]] && break; sleep 0.2; done
@@ -718,10 +756,13 @@ if command -v zsh >/dev/null; then
 	echo "$ROOT/bin/tmux-revive panel" >"$T/pi-panel"
 	z new-window -t keep: -n rl "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-less"
 	z new-window -t keep: -n rp "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-panel"
+	echo "krull-opencode --session ses_zkrull --auto" >"$T/pi-krull"
+	z new-window -t keep: -n rk "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-krull"
 	sleep 2
 	mkdir -p "$T/resave"
 	HOME=$FAKEHOME REVIVE_SOCKET=$T/sock5 REVIVE_DIR=$T/resave bash "$ROOT/scripts/save.sh" manual --quiet
 	check "a restored pager and panel are saved again as programs" "jq -e --arg c \"$ROOT/bin/tmux-revive panel\" '[.. | objects | select(.kind? == \"program\") | .cmd] | (index(\$c) != null) and index(\"less /etc/hostname\") != null' $T/resave/last/state.json >/dev/null"
+	check "and a restored krull-opencode as itself" "[[ \$(jq -r '.. | objects | select(.kind? == \"opencode\") | .cmd' $T/resave/last/state.json) == 'krull-opencode --session ses_zkrull --auto' ]]"
 	z send-keys -t keep:ends 'exit' Enter
 	sleep 1
 	check "and exit there still closes it" "[[ \$(z display -p -t keep:ends '#{pane_dead}') == 1 ]]"
