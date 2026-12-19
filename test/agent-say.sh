@@ -580,6 +580,7 @@ case \${1:-} in
 		esac
 		exit 1 ;;
 esac
+[[ \${1:-} != --standalone ]] || . $T/ocown.start
 if [[ -e $T/oc.busy ]]; then
 	printf '\033[H\033[2J\n  ┃\n  ┃\n  ┃  Build\n   ■■■⬝⬝⬝ esc interrupt\033[3;4H'
 	while [[ -e $T/oc.busy ]]; do sleep 0.2; done
@@ -616,7 +617,7 @@ mkdir -p "${OCPTYBIN%/*}" "$T/sbin" "$T/fake" && cp "$(command -v bash)" "$OCPTY
 # The service: the script serve (found on PATH), run by opencode as opencode serve --service. It
 # runs $OCRUN, or else the daemon with the rest of its arguments.
 cat >"$T/sbin/serve" <<EOF
-[[ \${1:-} == --service ]] && shift
+[[ \${1:-} == --service || \${1:-} == --stdio ]] && shift
 [[ \${1:-} == --port ]] && shift 2
 [[ -z \${OCRUN:-} ]] || { eval "\$OCRUN"; exit; }
 $OCPTYBIN $T/ocdaemon "\$@"
@@ -626,6 +627,25 @@ cat >"$T/ocpty" <<EOF
 PATH=$T/sbin:\$PATH exec $T/abin/opencode serve \${OCSRVFLAG:---service} "\$1" "\$2" "\$3" "\${4-\$1}"
 EOF
 chmod +x "$T/ocpty"
+# opencode --standalone has a private server, opencode serve --stdio: the TUI's own child, in a
+# session of its own, its daemon running what ocown hands it ($T/ocown.d/PANE/cmd, in a shell
+# of its own, its output in out) until that folder is gone. opencode run --standalone, by the
+# script run found on PATH, has the same under no TUI.
+printf '%s\n' "XDG_CACHE_HOME=$XDG_CACHE_HOME $OCPTYBIN $T/ocown.daemon \"\$TMUX_PANE\"" >"$T/ocown.server"
+cat >"$T/ocown.daemon" <<EOF
+d=$T/ocown.d/\${1#%}
+mkdir -p "\$d"; echo \$PPID >"\$d/server"
+while [[ -d \$d ]]; do
+	if [[ -e \$d/cmd ]]; then
+		mv "\$d/cmd" "\$d/run"
+		bash "\$d/run" >"\$d/out.part" 2>&1
+		mv "\$d/out.part" "\$d/out"
+	fi
+	sleep 0.05
+done
+EOF
+printf '%s\n' "PATH=$T/sbin:\$PATH OCRUN='. $T/ocown.server' setsid $T/abin/opencode serve --stdio --port 0 </dev/null >/dev/null 2>&1 &" >"$T/ocown.start"
+printf '%s\n' ". $T/ocown.start" 'sleep 600' >"$T/sbin/run"
 TR=$(cd "$T" && pwd -P)
 mkdir -p "$TR/oca" "$TR/ocb" "$TR/ocd"
 oc_kinds() {
@@ -685,6 +705,70 @@ check "a shell the service has no record of: no pane, whatever its environment s
 check "nor one with no session id at all, though one OpenCode pane is in its folder" "[[ -z \$(ocpane '' $TR/ocb self '') ]]"
 check "a daemon under no OpenCode service of this user's: no pane" "[[ -z \$(OCSRVFLAG='--port 0' ocpane ses_b $TR/ocb self) && \$(OCSRVFLAG='--port 0' ocpane ses_b $TR/ocb sa) == none ]]"
 check "run by OpenCode's service in no shell of its daemon: no pane, though one OpenCode pane is in its folder" "[[ -z \$(ocserve $TR/ocb self) && \$(ocserve $TR/ocb sa) == none ]]"
+# An opencode --standalone (krull-opencode starts it so) has a private server: its commands come
+# from the pane it runs in, whatever its title, and the shared service is asked nothing.
+# ocown PANE CMD: CMD's output, run by the private server of the OpenCode started in PANE, the
+# environment saying another pane and another session.
+ocown() {
+	local d=$T/ocown.d/${1#%}
+	for _ in $(seq 100); do [[ -s $d/server ]] && break; sleep 0.1; done
+	rm -f "$d/out"
+	printf 'cd / && unset AGENT_SAY_PANE && export TMUX_PANE=%s OPENCODE_SESSION_ID=ses_b\n%s\n' "$OB" "$2" >"$d/cmd.part" && mv "$d/cmd.part" "$d/cmd"
+	for _ in $(seq 200); do [[ -e $d/out ]] && break; sleep 0.1; done
+	cat "$d/out"
+}
+# ocwho PANE: what self_pane, then sending_agent, finds for such a command (none: no pane).
+ocwho() { ocown "$1" "bash -c 'source $ROOT/bin/agent-say; p=\$(self_pane); echo \${p:-none}; if sending_agent; then echo \$AGENT_PANE; else echo none; fi'" | paste -sd' '; }
+# OS: under a shell in its pane, as his was, in the folder of two other OpenCode panes, with no
+# title yet. OK: beside another agent, its pane's. ON: started by a command of the shared
+# service, in the pane that started that. OR: an opencode run. OL: ended, its server left
+# behind, with a new OpenCode in its pane.
+printf '%s\n' "$T/bin/opencode --standalone --auto" 'sleep 600' >"$T/os.sh"
+printf '%s\n' "$T/abin/crush -c 'sleep 600; :' &" "$T/bin/opencode --standalone" >"$T/ok.sh"
+printf '%s\n' "$T/ocpty ses_b $TR/oca '$T/bin/opencode --standalone </dev/tty; :'" >"$T/on.sh"
+printf '%s\n' "PATH=$T/sbin:\$PATH $T/abin/opencode run --standalone" >"$T/or.sh"
+printf '%s\n' "$T/bin/opencode --standalone" "$T/bin/opencode" >"$T/ol.sh"
+OS=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "bash $T/os.sh")
+OK=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "bash $T/ok.sh")
+ON=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "bash $T/on.sh")
+OR=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "bash $T/or.sh")
+OL=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$TR/oca" "bash $T/ol.sh")
+panes OS OK ON OR OL
+ocapi=$(cat "$T/oc.api" 2>/dev/null)
+out=$(ocwho "$OS")
+check "a command of an opencode --standalone: the pane it runs in, with no title, beside two OpenCode panes in its folder ($out)" "[[ \$out == '$OS $OS' ]]"
+tmux select-pane -t "$OS" -T "OC | alpha-work"
+out=$(ocwho "$OS")
+check "and with the same title as another OpenCode pane there ($out)" "[[ \$out == '$OS $OS' ]]"
+tmux select-pane -t "$OS" -T "OC | krull work"
+out=$(ocwho "$OS")
+check "and with that title changed ($out)" "[[ \$out == '$OS $OS' ]]"
+out=$(ocown "$OS" "$ROOT/bin/agent-say alpha2 'hello from krull'; echo rc=\$?")
+check "a message it sends is taken as that pane's ($out)" "[[ \$out != *\"can't tell\"* && \$out == *rc=0 ]] && say intros | grep -q '^waiting .*$OS@[^ ]* wants to talk with alpha2@'"
+rm -rf "$T/intros" # its introduction, the only one so far: later checks want none waiting
+check "and the shared service is asked nothing for any of it" "[[ \$(cat $T/oc.api 2>/dev/null) == \"\$ocapi\" ]]"
+out=$(ocwho "$OK")
+check "one beside another agent, its pane's: no pane ($out)" "[[ \$out == 'none none' ]]"
+out=$(ocwho "$ON")
+check "one started by a command of the shared service: no pane, not the one that started the service ($out)" "[[ \$out == 'none none' ]]"
+out=$(ocwho "$OR")
+check "an opencode run's private server: no pane ($out)" "[[ \$out == 'none none' ]]"
+for _ in $(seq 100); do [[ -s $T/ocown.d/${OL#%}/server ]] && break; sleep 0.1; done
+srv=$(cat "$T/ocown.d/${OL#%}/server")
+kill "$(ps -o ppid= -p "$srv" | tr -d ' ')"
+for _ in $(seq 50); do pgrep -P "$(tmux display -p -t "$OL" '#{pane_pid}')" -f "opencode.sh\$" >/dev/null && break; sleep 0.1; done
+out=$(ocwho "$OL")
+check "one left behind by its OpenCode: no pane, though a new OpenCode runs in that one ($out)" "[[ \$out == 'none none' ]] && kill -0 $srv && pgrep -P \$(tmux display -p -t $OL '#{pane_pid}') -f 'opencode.sh\$' >/dev/null"
+check "a server run --stdio by anything but an OpenCode: no pane" "[[ -z \$(OCSRVFLAG='--stdio --port 0' ocpane ses_b $TR/ocb self) && \$(OCSRVFLAG='--stdio --port 0' ocpane ses_b $TR/ocb sa) == none ]]"
+# The service lists its session too (one database for both) and would take a new title, which
+# this pane wouldn't show.
+jq --arg a "$TR/oca" '. + [{id: "ses_s", title: "krull work", directory: $a}]' "$T/oc.sessions" >"$T/oc.s2" && mv "$T/oc.s2" "$T/oc.sessions"
+out=$(AGENT_SAY_PANE=$OS say name krull 2>&1)
+check "name names an opencode --standalone's pane, and doesn't say its session was renamed ($out)" "[[ \$(tmux display -p -t $OS '#{@agent}') == krull && \$out == *\"opencode session couldn't be renamed; only the pane and window were named\"* ]]"
+check "nor is the service asked to" "[[ \$(cat $T/oc.api 2>/dev/null) != *ses_s* ]]"
+jq 'map(select(.id != "ses_s"))' "$T/oc.sessions" >"$T/oc.s2" && mv "$T/oc.s2" "$T/oc.sessions"
+rm -rf "$T/ocown.d" # ends their daemons, and so their servers
+for p in OS OK ON OR OL; do tmux kill-pane -t "${!p}"; done
 # Something else run as opencode serve --service (bash, by a link named opencode), in an
 # OpenCode pane's folder: not OpenCode's service, so the pane it runs in is who sends.
 ln -sf "$(command -v bash)" "$T/fake/opencode"

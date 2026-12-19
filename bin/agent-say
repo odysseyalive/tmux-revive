@@ -363,8 +363,8 @@ HOSTKEY_FILES="${AGENT_SAY_HOSTKEY_FILES:-/etc/ssh/ssh_host_*_key.pub}"
 # $TMUX_PANE belongs to whichever pane started the daemon, so there it would name the
 # wrong pane. Inside that daemon the pane is the one Codex pane working in this directory;
 # with none or several, we return nothing and the caller must pass --from. OpenCode is the
-# same (its shared server, opencode serve, runs every pane's commands), and there the pane
-# is the one showing the command's session (opencode_pane).
+# same (its server, opencode serve, runs the commands, shared by every pane or private to one),
+# and there the pane is the one the command's session is in (opencode_pane).
 self_pane() {
 	if [[ -n "${AGENT_SAY_PANE:-}" ]]; then echo "$AGENT_SAY_PANE"; return; fi
 	local panes pid=$ORIGIN hit
@@ -420,9 +420,10 @@ real_exe() {
 codex_server() {
 	proc_argv "$1" && [[ ${PROC_ARGV[0]##*/} == codex && ${PROC_ARGV[1]:-} == app-server ]] && real_exe "$1" codex
 }
-# opencode_host PID: is PID OpenCode's background service (opencode serve) or the daemon it runs
-# every command's shell in (opencode-pty), the real one? Not just by its command line, which a
-# program can make up for itself.
+# opencode_host PID: is PID an OpenCode server (opencode serve: the background service, or the
+# private one of an opencode --standalone) or the daemon it runs every command's shell in
+# (opencode-pty), the real one? Not just by its command line, which a program can make up for
+# itself.
 opencode_host() {
 	proc_argv "$1" && ((${#PROC_ARGV[@]})) || return 1
 	case ${PROC_ARGV[0]##*/} in
@@ -442,6 +443,8 @@ opencode_host() {
 # ("OC | <title>"). opencode is asked only when that service is this user's (asked with none
 # running, it would start one). No record, no service of this user's, no such pane, or not in
 # a shell of its daemon at all: no pane, so the caller must pass --from.
+# An opencode --standalone has a server of its own (opencode serve --stdio), which the service
+# knows nothing of: there the pane is the one that server's OpenCode runs in (opencode_own_pane).
 opencode_pane() {
 	local host=$1 pid=$ORIGIN sh="" pty="" srv sid="" j title="" dir="" id pp cwd hits=() locs=()
 	# The process whose parent is opencode-pty, on the way up from this one.
@@ -451,10 +454,16 @@ opencode_pane() {
 		pid=$pp
 	done
 	[[ -n $sh ]] || return 0
-	# Its daemon's parent: this user's OpenCode service, the one opencode api asks.
+	# Its daemon's parent: an OpenCode's private server, or this user's OpenCode service, the one
+	# opencode api asks.
 	proc_ppid "$pty"; srv=$REPLY
-	[[ -n $srv ]] && opencode_host "$srv" && [[ ${PROC_ARGV[0]##*/} == opencode && " ${PROC_ARGV[*]-} " == *" --service "* ]] &&
-		command -v opencode >/dev/null && command -v jq >/dev/null || return 0
+	[[ -n $srv ]] && opencode_host "$srv" && [[ ${PROC_ARGV[0]##*/} == opencode ]] || return 0
+	case " ${PROC_ARGV[*]-} " in
+		*" --service "*) ;;
+		*" --stdio "*) opencode_own_pane "$srv"; return 0 ;;
+		*) return 0 ;;
+	esac
+	command -v opencode >/dev/null && command -v jq >/dev/null || return 0
 	# The session the service runs that shell for. It lists its shells by the folder their
 	# session is in, so it is asked in each OpenCode pane's folder (not where this runs: a
 	# command can cd elsewhere first), and the shell must be one of that folder's.
@@ -475,6 +484,28 @@ opencode_pane() {
 		[[ "$(tmux display-message -p -t "$id" '#{pane_title}' 2>/dev/null)" == "OC | $title" ]] && hits+=("$id")
 	done < <(tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_current_path}' 2>/dev/null)
 	((${#hits[@]} == 1)) && echo "${hits[0]}"
+	return 0
+}
+# opencode_own_pane SERVER-PID: the pane of the OpenCode that started this private server
+# (opencode serve --stdio), its parent: OpenCode's TUI, and the agent of the pane it runs in,
+# the one that pane's session goes by (session_id). Nothing is asked of any server. A server
+# left behind by its OpenCode, one of an opencode run, or a TUI that isn't its pane's agent
+# (under another agent's, or beside it): no pane.
+opencode_own_pane() {
+	local tui pid panes id
+	proc_ppid "$1"; tui=$REPLY pid=$REPLY
+	real_exe "$tui" opencode || return 0
+	panes="$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null)" || return 0
+	while [[ -n "$pid" && "$pid" -gt 1 ]]; do
+		if pane_of "$pid" "$panes"; then
+			id=$REPLY
+			[[ "$(pane_agent_pid "$pid")" == "opencode $tui" ]] && echo "$id"
+			return 0
+		fi
+		# Started by a command of a shared server: whatever pane is above started that server.
+		if codex_server "$pid" || opencode_host "$pid"; then return 0; fi
+		proc_ppid "$pid"; pid=$REPLY
+	done
 	return 0
 }
 
@@ -695,9 +726,14 @@ agent_idle() { # agent_idle PANE KIND PID PREVIOUS-SCREEN -> prints the screen; 
 }
 
 # opencode_rename PANE PID NAME: retitle the OpenCode session shown in PANE (its agent PID, run
-# as this user), the one session in the pane's folder with the title its pane shows.
+# as this user), the one session in the pane's folder with the title its pane shows. Not one on
+# another server than the service opencode api asks (--standalone, --server): the service would
+# take the new title, but the pane go on showing the old one, and asked with none running, it
+# would start one.
 opencode_rename() {
 	local t cwd sid
+	proc_args "$2"
+	case " $REPLY" in *" --standalone"* | *" --server"*) return 1 ;; esac
 	[[ "$(ps -o uid= -p "$2" 2>/dev/null | tr -d ' ')" == "$(id -u)" ]] && command -v opencode >/dev/null && command -v jq >/dev/null || return 1
 	t="$(session_name opencode "$2" "$1")" && [[ -n $t ]] || return 1
 	cwd="$(tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null)" && [[ -n $cwd ]] || return 1
@@ -1551,7 +1587,7 @@ sender_identity() { # -> SENDER_PANE SENDER_SID
 			return 0
 		fi
 		if opencode_host "$pid"; then
-			# OpenCode's shared server: the pane showing this command's session (opencode_pane).
+			# OpenCode's server: the pane this command's session is in (opencode_pane).
 			SENDER_PANE="$(opencode_pane "$pid")"
 			[[ -n $SENDER_PANE ]] || return 1
 			[[ -z "${CODEX_THREAD_ID:-}" ]] || return 2
@@ -1726,8 +1762,8 @@ sending_agent() {
 			return 1
 		fi
 		if opencode_host "$pid"; then
-			# OpenCode's shared server, outside any pane or under the one that started it: the
-			# pane showing this command's session (opencode_pane), whichever pane is above.
+			# OpenCode's server, outside any pane or under the one that started it: the pane
+			# this command's session is in (opencode_pane), whichever pane is above.
 			AGENT_PANE="$(opencode_pane "$pid")"
 			[[ -n $AGENT_PANE ]] && AGENT_SID="$(session_id "$AGENT_PANE")" && [[ -n $AGENT_SID ]] && return 0
 			AGENT_PANE=""
@@ -2836,7 +2872,7 @@ case "$cmd" in
 					echo "$kind session will be renamed to '$newname' as soon as it is idle"
 				fi ;;
 			opencode)
-				# By its server's API, at once: nothing is typed into the pane.
+				# By the service's API, at once: nothing is typed into the pane.
 				if [[ "$(session_name opencode "$apid" "$p")" == "$newname" ]]; then
 					: # already its name
 				elif opencode_rename "$p" "$apid" "$newname"; then
