@@ -102,11 +102,24 @@ fi
 
 # Flags worth carrying over to the resumed process. Anything else (a prompt,
 # -p, --continue, an old --resume) is dropped so nothing is re-sent or forked.
-claude_keep_args() {
+# With an argument, so is what krull-claude put before yours, as it does each time it runs: its
+# --settings, when you gave none, and with -p a first --permission-mode.
+KRULL_SETTINGS='{"permissions":{"disableAutoMode":"disable"}}'
+claude_keep_args() { # claude_keep_args [KRULL]
 	local -a out=()
-	local a i=1
+	local a i=1 mode=""
+	[[ -n ${1:-} ]] && argv_has -p --print && mode=acceptEdits
 	while ((i < ${#ARGV[@]})); do
 		a=${ARGV[i]}
+		if [[ -n ${1:-} && $a == --settings && ${ARGV[i + 1]:-} == "$KRULL_SETTINGS" ]]; then
+			((i += 2))
+			continue
+		fi
+		if [[ -n $mode && $a == --permission-mode && ${ARGV[i + 1]:-} == "$mode" ]]; then
+			mode="" # the first only: another is yours
+			((i += 2))
+			continue
+		fi
 		case $a in
 		--model | --permission-mode | --effort | --agent | --add-dir | --settings | --mcp-config | --plugin-dir | --fallback-model | --append-system-prompt)
 			out+=("$a" "${ARGV[i + 1]:-}")
@@ -125,8 +138,11 @@ claude_keep_args() {
 	((${#out[@]})) && quote_argv ${out[@]+"${out[@]}"}
 }
 
+# One krull-claude started (a launcher for local models: it becomes claude, the local address and
+# model only in its environment) comes back through it, or its conversation would go on with your
+# own account. Known as krull-opencode's is, below: by its own pid in KRULL_SESSION_OWNER_PID.
 detect_claude() { # detect_claude PID -> prints JSON detail + sets CMD
-	local pid=$1 rec start want cfg bin args name rc sid
+	local pid=$1 rec start want cfg bin args name rc sid krull=""
 	rec=${CLAUDE[$pid]:-}
 	[[ -z $rec ]] && return 1
 	# The id goes into a command line that restore runs through a shell: a
@@ -152,9 +168,10 @@ detect_claude() { # detect_claude PID -> prints JSON detail + sets CMD
 	# A versioned install path (mise .../2.1.317/claude) would pin an old
 	# release after an upgrade; prefer whatever `claude` resolves to then.
 	[[ $bin == */installs/claude/[0-9]*/claude ]] && bin=claude
+	[[ $(proc_env "$pid" KRULL_SESSION_OWNER_PID) == "$pid" ]] && krull=1 bin=krull-claude
 
 	cfg=$(jq -r '.file | sub("/sessions/[^/]+$"; "")' <<<"$rec")
-	args=$(claude_keep_args)
+	args=$(claude_keep_args "$krull")
 
 	CMD=""
 	[[ $cfg != "$HOME/.claude" ]] && CMD="CLAUDE_CONFIG_DIR=$(printf '%q' "$cfg") "

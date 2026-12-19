@@ -386,6 +386,105 @@ bash "$ROOT/scripts/restore.sh"
 sleep 1
 check "no duplicate claude" "[[ \$(wc -l <$T/claude-launches) -eq 1 ]]"
 
+# Claude Code started by krull-claude, the launcher that runs it on a local model: saved, rebooted
+# and restored on a server and in a home of its own.
+echo "krull-claude"
+mkdir -p "$T/kr" "$T/krhome" "$T/krdir"
+# A stand-in Claude Code that keeps its session's record under its pid, as the real one does, its
+# id the one it resumes or E2E_SID, and is known by its full path, as an installed one is.
+cat >"$T/kr/claude" <<EOF
+#!/bin/bash
+echo "\$PWD \$*" >>"$T/kr/claude-launches"
+id=\${E2E_SID:-} prev=""
+for a in "\$@"; do [[ \$prev == --resume ]] && id=\$a; prev=\$a; done
+cfg=\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}
+mkdir -p "\$cfg/sessions"
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s"}' "\$\$" "\$id" "\$PWD" "\$(awk '{print \$22}' /proc/\$\$/stat)" >"\$cfg/sessions/\$\$.json"
+exec -a "$T/kr/claude" bash -c 'while :; do sleep 1; done' "$T/kr/claude" "\$@"
+EOF
+# And a stand-in krull-claude: as the real one, it becomes claude (exec) with its own flags before
+# yours, the local address and a token in the environment alone, and leaves a watcher behind.
+# Always found before a real one further down the PATH.
+cat >"$T/bin/krull-claude" <<EOF
+#!/bin/bash
+echo "\$PWD \$*" >>"$T/kr/krull-launches"
+echo "\$\$" >>"$T/kr/krull-pids"
+print="" own="" extra=()
+for a in "\$@"; do
+	case \$a in -p | --print) print=1 ;; --settings | --settings=*) own=1 ;; esac
+done
+[[ -n \$print ]] && extra+=(--permission-mode acceptEdits)
+[[ -z \$own ]] && extra+=(--settings '{"permissions":{"disableAutoMode":"disable"}}')
+export KRULL_SESSION_OWNER_PID=\$\$
+(while kill -0 \$\$ 2>/dev/null; do sleep 1; done) </dev/null >/dev/null 2>&1 &
+ANTHROPIC_AUTH_TOKEN=sk-e2e-krullclaude ANTHROPIC_BASE_URL=http://localhost:4000 exec "$T/kr/claude" "\${extra[@]}" "\$@"
+EOF
+chmod +x "$T/kr/claude" "$T/bin/krull-claude"
+k() { env -u CLAUDE_CONFIG_DIR HOME="$T/krhome" "$REAL_TMUX" -S "$T/sock4" -f /dev/null "$@"; }
+kr_run() { # kr_run SCRIPT [ARGS]: one of tmux-revive's scripts on that server, its snapshots in KR_DIR or kr/data
+	env -u CLAUDE_CONFIG_DIR HOME="$T/krhome" REVIVE_SOCKET="$T/sock4" REVIVE_DIR="${KR_DIR:-$T/kr/data}" bash "$ROOT/scripts/$1" "${@:2}"
+}
+kr_boot() { # the server, as a bare \`tmux\` starts it
+	k new-session -d -s 0 "$REVIVE_SHELL"
+	k set-option -g default-shell "$REVIVE_SHELL"
+}
+krs='{"permissions":{"disableAutoMode":"disable"}}' # the --settings it adds
+kr_started() { # kr_started N: wait until that many stand-in Claude Codes have
+	for _ in $(seq 50); do [[ $(wc -l <"$T/kr/claude-launches") -ge $1 ]] && break; sleep 0.2; done 2>/dev/null
+	sleep 0.5
+}
+krid() { echo "$1$1$1$1$1$1$1$1-2222-3333-4444-555555555555"; }
+kr_boot
+k new-session -d -s kr -c "$T/krdir" "E2E_SID=$(krid a) krull-claude --model opus --permission-mode plan 'do not resend this'"
+k new-window -d -t kr:1 -c "$T/krdir" "E2E_SID=$(krid b) krull-claude --settings $T/own.json --permission-mode acceptEdits --verbose"
+k new-window -d -t kr:2 -c "$T/krdir" "E2E_SID=$(krid c) krull-claude -p --permission-mode acceptEdits --effort high 'do not resend this'"
+k new-window -d -t kr:3 -c "$T/krdir" "E2E_SID=$(krid d) CLAUDE_CONFIG_DIR=$T/krhome/.claude-work krull-claude -p 'do not resend this'"
+# By hand, from a shell inside a krull session, whose variable it only inherits; those settings its own.
+k new-window -d -t kr:4 -c "$T/krdir" "E2E_SID=$(krid e) KRULL_SESSION_OWNER_PID=$$ $T/kr/claude --settings '$krs' --verbose"
+kr_started 5
+kr_run save.sh manual --quiet
+krw() { jq -r --argjson w "$1" '.sessions[] | select(.name == "kr") | .windows[] | select(.index == $w) | .panes[0] | "\(.kind) \(.cmd)"' "${KR_DIR:-$T/kr/data}/last/state.json"; }
+kr_all() { for w in 0 1 2 3 4; do krw "$w"; done; }
+kr_saved=$(kr_all)
+kr_flags=(" --model opus --permission-mode plan" " --settings $T/own.json --permission-mode acceptEdits --verbose" " --permission-mode acceptEdits --effort high" "")
+check "krull-claude: saved as itself, its session and your flags kept, without the --settings it adds ($(krw 0))" "[[ \$(krw 0) == 'claude krull-claude --resume $(krid a)${kr_flags[0]}' ]]"
+check "krull-claude: --settings and --permission-mode of your own kept ($(krw 1))" "[[ \$(krw 1) == 'claude krull-claude --resume $(krid b)${kr_flags[1]}' ]]"
+check "krull-claude -p: the --permission-mode it adds dropped, the same one given by you kept ($(krw 2))" "[[ \$(krw 2) == 'claude krull-claude --resume $(krid c)${kr_flags[2]}' ]]"
+check "krull-claude: its CLAUDE_CONFIG_DIR carried over, nothing it adds kept ($(krw 3))" "[[ \$(krw 3) == 'claude CLAUDE_CONFIG_DIR=$T/krhome/.claude-work krull-claude --resume $(krid d)' ]]"
+check "claude with a krull session's variable inherited: plain claude, its --settings kept ($(krw 4))" "[[ \$(krw 4) == 'claude $T/kr/claude --resume $(krid e) --settings '*disableAutoMode*' --verbose' ]]"
+check "krull-claude: the token and address in its environment are nowhere in what was saved" "grep -q sk-e2e-krullclaude /proc/\$(head -n 1 $T/kr/krull-pids)/environ && [[ -f $T/kr/data/last/state.json ]] && ! grep -rq -e sk-e2e-krullclaude -e localhost:4000 -e ANTHROPIC_ -e KRULL_ $T/kr/data"
+kr_reboot() {
+	gone "$T/sock4"
+	: >"$T/kr/claude-launches"
+	: >"$T/kr/krull-launches"
+	kr_boot
+}
+kr_reboot
+kr_run restore.sh --auto
+kr_started 5
+kr_relaunched() { # every krull-claude pane through it once, with its flags, and the plain one not
+	local i n=0 ids=(a b c d)
+	for i in 0 1 2 3; do grep -qxF -e "$T/krdir --resume $(krid "${ids[i]}")${kr_flags[i]}" "$T/kr/krull-launches" && ((n++)); done
+	((n == 4)) && [[ $(wc -l <"$T/kr/krull-launches") == 4 ]]
+}
+check "krull-claude panes relaunched through it, into their sessions" kr_relaunched
+check "what it adds reaches claude once" "grep -qxF -e '$T/krdir --settings $krs --resume $(krid a)${kr_flags[0]}' $T/kr/claude-launches && [[ \$(wc -l <$T/kr/claude-launches) == 5 ]]"
+KR_DIR=$T/kr/again kr_run save.sh manual --quiet
+check "restored ones are saved again as themselves" "[[ \$kr_saved == *krull-claude* && \$(KR_DIR=$T/kr/again kr_all) == \"\$kr_saved\" ]]"
+# No krull-claude where the panes' shells look: never plain claude instead, which would go on with
+# a local model's conversation on your own account. On a PATH of its own, which can't reach a real
+# one in your ~/.local/bin.
+mkdir -p "$T/nokrull"
+ln -sf "$T/kr/claude" "$T/nokrull/claude"
+for c in "$REAL_TMUX" "$(command -v jq)"; do ln -sf "$c" "$T/nokrull/${c##*/}"; done
+kr_reboot
+PATH=$T/nokrull:/usr/bin:/bin kr_run restore.sh --auto
+kr_started 1
+kr_gone() { for w in 0 1 2 3; do k capture-pane -p -t "kr:$w" | grep -q 'exited 127' || return 1; done; }
+for _ in $(seq 30); do kr_gone && break; sleep 0.2; done
+check "krull-claude gone at the restore: a shell, its command shown, and no plain claude ($(wc -l <"$T/kr/claude-launches") started, the plain one)" "k capture-pane -p -J -t kr:0 | grep -q 'krull-claude --resume $(krid a)' && kr_gone && [[ \$(wc -l <$T/kr/claude-launches) == 1 ]] && grep -q $(krid e) $T/kr/claude-launches"
+gone "$T/sock4"
+
 # The everyday flow, end to end, through tmux's own config: close the
 # terminal you are attached from (a plain detach), "reboot", then type
 # `tmux attach` in a new shell. No keys, no tmux-revive commands.
@@ -758,11 +857,14 @@ if command -v zsh >/dev/null; then
 	z new-window -t keep: -n rp "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-panel"
 	echo "krull-opencode --session ses_zkrull --auto" >"$T/pi-krull"
 	z new-window -t keep: -n rk "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-krull"
+	echo "krull-claude --resume $(krid f) --model opus" >"$T/pi-krullc"
+	z new-window -t keep: -n rc "REVIVE_SHELL=$T/sh/zsh $ROOT/scripts/pane-init.sh '' $T/pi-krullc"
 	sleep 2
 	mkdir -p "$T/resave"
 	HOME=$FAKEHOME REVIVE_SOCKET=$T/sock5 REVIVE_DIR=$T/resave bash "$ROOT/scripts/save.sh" manual --quiet
 	check "a restored pager and panel are saved again as programs" "jq -e --arg c \"$ROOT/bin/tmux-revive panel\" '[.. | objects | select(.kind? == \"program\") | .cmd] | (index(\$c) != null) and index(\"less /etc/hostname\") != null' $T/resave/last/state.json >/dev/null"
 	check "and a restored krull-opencode as itself" "[[ \$(jq -r '.. | objects | select(.kind? == \"opencode\") | .cmd' $T/resave/last/state.json) == 'krull-opencode --session ses_zkrull --auto' ]]"
+	check "and a restored krull-claude as itself" "[[ \$(jq -r '.. | objects | select(.kind? == \"claude\") | .cmd' $T/resave/last/state.json) == 'krull-claude --resume $(krid f) --model opus' ]]"
 	z send-keys -t keep:ends 'exit' Enter
 	sleep 1
 	check "and exit there still closes it" "[[ \$(z display -p -t keep:ends '#{pane_dead}') == 1 ]]"
