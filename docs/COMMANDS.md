@@ -150,9 +150,11 @@ panes, so all its rows show `[U]`. **U** updates it over ssh.
 
 **CTX LEFT** shows how much of each agent's context window is still free. It goes
 green, then yellow at 40%, then red at 15%. It reads Claude Code's and Codex's own
-session records, and other agents show a dash. Claude Code doesn't record its
-window size, so the panel assumes a million tokens for models that have one and
-200k otherwise. Set `REVIVE_CLAUDE_WINDOW` to override it.
+session records. An OpenCode started by `krull-opencode` is read from OpenCode's
+database (this needs `sqlite3`), any other from OpenCode's background service while
+one runs. Other agents show a dash. Claude Code doesn't record its window size, so
+the panel assumes a million tokens for models that have one and 200k otherwise. Set
+`REVIVE_CLAUDE_WINDOW` to override it.
 
 Claude Code also reports its own context left after each tool call and each turn,
 through a hook the installer adds (more on that under agent-say below). The panel

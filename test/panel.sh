@@ -890,6 +890,134 @@ wait_oc 'opencode *. WORKING *ocw' >/dev/null
 tm send-keys -t work:ocflip Enter
 check "an OpenCode the panel saw end its turn: WAITING ON YOU, though its session was updated two hours ago" "wait_oc 'opencode *◆ WAITING ON YOU *ocw' && sleep 2 && ocls | grep -cE 'opencode *◆ WAITING ON YOU *ocw' >/dev/null && ! ocls | grep -c 'opencode *◇ IDLE' >/dev/null"
 tm kill-session -t oclive
+# One krull-opencode started (issue i1, Francis's pat-nemo: CTX LEFT a dash): always with
+# --standalone, its own private server its child, so with no shared service to ask, and its
+# provider, model and context window only in its environment (OPENCODE_CONFIG_CONTENT). How full
+# it is comes from OpenCode's database, his figures here. Stand-ins for the TUI (with and
+# without krull's mark, its own pid in KRULL_SESSION_OWNER_PID) over a database made for them.
+if command -v sqlite3 >/dev/null; then
+	tm kill-window -t work:ocflip
+	tm kill-window -t work:ocsvc
+	krw=$T/krw krd=$T/krhome/.local/share/opencode
+	mkdir -p "$krw" "$krd" "$T/krold/opencode"
+	krw=$(cd "$krw" && pwd -P)
+	krms() { echo $((($(date +%s) - $1) * 1000 + 646)); }
+	krsql() { sqlite3 "$krd/opencode.db" "$1"; }
+	krsql "create table session_v2 (id text primary key, parent_id text, title text, directory text not null, time_updated integer not null, time_archived integer);
+		create table session_message (id integer primary key, session_id text not null, type text not null, seq integer not null, data text not null);"
+	# krses ID TITLE [PARENT [ARCHIVED]]; krmsg ID SEQ TYPE DATA; krans ID SEQ INPUT [CACHE-READ CACHE-WRITE]: an answer
+	krses() { krsql "insert into session_v2 values ('$1', ${3:-null}, '${2//"'"/"''"}', '$krw', $(krms 60), ${4:-null})"; }
+	krmsg() { krsql "insert into session_message (session_id, type, seq, data) values ('$1', '$3', $2, '$4')"; }
+	krans() { krmsg "$1" "$2" assistant '{"time":{"created":1},"model":{"id":"claude-sonnet-4-6","providerID":"krull","variant":"default"},"tokens":{"input":'"$3"',"output":5346,"reasoning":0,"cache":{"read":'"${4:-0}"',"write":'"${5:-0}"'}}}'; }
+	# His: the answer still being written has no tokens yet. A subagent's session and an archived
+	# one of its title aren't it (opencode session list gives neither).
+	krses ses_kr1 "Patrician port to web app"
+	krses ses_kr1c "Patrician port to web app" "'ses_kr1'"
+	krses ses_kr1a "Patrician port to web app" null 5
+	krans ses_kr1 3 1000
+	krans ses_kr1 5 68296
+	krmsg ses_kr1 6 assistant '{"time":{"created":1},"model":{"id":"claude-sonnet-4-6","providerID":"krull"}}'
+	krses ses_kr2 "Don't panic; it's 50%"
+	krans ses_kr2 2 1000 260000 1144
+	krses ses_kr3 "Compaction failed"
+	krans ses_kr3 2 524288
+	krmsg ses_kr3 3 compaction '{"status":"failed","tokens":{"input":9}}'
+	krses ses_kr4 "Compaction done"
+	krans ses_kr4 2 524288
+	krmsg ses_kr4 3 compaction '{"status":"completed","tokens":{"input":9}}'
+	krses ses_kr5 "Compaction done, then an answer"
+	krans ses_kr5 2 524288
+	krmsg ses_kr5 3 compaction '{"status":"completed"}'
+	krans ses_kr5 4 104858
+	krses ses_kr6 "Twice"
+	krses ses_kr7 "Twice"
+	krans ses_kr6 2 104858
+	krans ses_kr7 2 104858
+	# OpenCode cuts a title of more than 40 characters in the pane's title: 37 of them and "…".
+	krses ses_kr8 "Patrician 3 reverse engineering and Hanseatic League accuracy"
+	krans ses_kr8 2 209715
+	krses ses_kr9 "Überprüfung der Häfen von Lübeck bis Königsberg"
+	krans ses_kr9 2 314573
+	krses ses_kr10 "Port the harbour screen to the new canvas, first try"
+	krses ses_kr11 "Port the harbour screen to the new canvas, second try"
+	krans ses_kr10 2 104858
+	krans ses_kr11 2 104858
+	krses ses_kr12 "Draw the trade routes between the por…"
+	krses ses_kr13 "Draw the trade routes between the ports of the League"
+	krans ses_kr12 2 419430
+	krans ses_kr13 2 104858
+	krses ses_kr14 "Forty characters is a title shown whole."
+	krans ses_kr14 2 104858
+	printf '%s\n' '{' '  "providers": { "krull": {' '    "options": { "apiKey": "kr-secret" },' \
+		'    "models": { "claude-sonnet-4-6": { "limit": { "context": 1048576, "output": 8192 } } }' '  } }' '}' >"$T/kr.json"
+	sed 's/claude-sonnet-4-6/another-model/' "$T/kr.json" >"$T/kr-other.json"
+	# krull.sh KRULL CONFIG: a TUI at its prompt, its private server under it
+	cat >"$T/krull.sh" <<'KR'
+cat "$3"
+[[ -z $2 ]] || { OPENCODE_CONFIG_CONTENT=$(<"$2"); export OPENCODE_CONFIG_CONTENT; }
+[[ $1 == krull ]] && export KRULL_SESSION_OWNER_PID=$$
+(exec -a 'opencode serve --stdio --port 0' sleep 300) &
+exec -a 'opencode --standalone' sleep 300
+KR
+	# krtui NAME TITLE [KRULL [CONFIG [ENV...]]]
+	krtui() {
+		tm new-window -d -t work -n "$1" -c "$krw" "env -u XDG_DATA_HOME HOME=$T/krhome ${5:-} bash $T/krull.sh '${3:-krull}' '${4-$T/kr.json}' $T/oc-idle.txt"
+		tm select-pane -t "work:$1" -T "$2"
+		tm set-option -p -t "work:$1" @agent "$1"
+	}
+	krtui kr-one 'OC | Patrician port to web app'
+	krtui kr-quote "OC | Don't panic; it's 50%"
+	krtui kr-failed 'OC | Compaction failed'
+	krtui kr-done 'OC | Compaction done'
+	krtui kr-after 'OC | Compaction done, then an answer'
+	krtui kr-twice 'OC | Twice'
+	krtui kr-cut 'OC | Patrician 3 reverse engineering and H…'
+	krtui kr-cutu 'OC | Überprüfung der Häfen von Lübeck bis …'
+	krtui kr-cut2 'OC | Port the harbour screen to the new ca…'
+	krtui kr-cutx 'OC | Draw the trade routes between the por…'
+	krtui kr-forty 'OC | Forty characters is a title shown who…'
+	krtui kr-home 'OpenCode'
+	krtui kr-nodb 'OC | Patrician port to web app' krull "$T/kr.json" "XDG_DATA_HOME=$T/nowhere"
+	# A database of another shape (an older OpenCode's).
+	sqlite3 "$T/krold/opencode/opencode.db" "create table session (id text)"
+	krtui kr-schema 'OC | Patrician port to web app' krull "$T/kr.json" "XDG_DATA_HOME=$T/krold"
+	# Not krull's: the window in its own config is enough; none there, or another model's, isn't.
+	krtui oc-inline 'OC | Patrician port to web app' none
+	krtui oc-plain 'OC | Patrician port to web app' none ''
+	krtui oc-other 'OC | Patrician port to web app' none "$T/kr-other.json"
+	sleep 0.5
+	rm -f "$T/oc-calls.log"
+	krrow() { grep -F " $1 " <<<"$out"; } # krrow NAME: its row in the last frame
+	out=$(tm run-shell "HOME=$H PATH=$T/ocps:$T/ocbin:\$PATH REVIVE_PANEL_PROCS=ps REVIVE_PANEL_PEEK=0 COLUMNS=160 LINES=80 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain)
+	check "a krull OpenCode, no service running: its context left from OpenCode's database (68296 of 1048576: 93%)" "krrow kr-one | grep -q 'opencode .* 93% ║'"
+	check "and since when it waits, from there too (updated a minute ago: WAITING ON YOU)" "krrow kr-one | grep -q 'opencode *◆ WAITING ON YOU '"
+	check "cached tokens count, and a title with quotes in it is found (75%)" "krrow kr-quote | grep -q 'opencode .* 75% ║'"
+	check "a compaction that failed changes nothing (50%)" "krrow kr-failed | grep -q 'opencode .* 50% ║'"
+	check "one completed, no answer since: a dash, not the count from before it" "krrow kr-done | grep -q 'opencode .*    – ║'"
+	check "an answer after it: that answer's (90%)" "krrow kr-after | grep -q 'opencode .* 90% ║'"
+	check "two sessions of its title, or none named: a dash" "krrow kr-twice | grep -q 'opencode .*    – ║' && krrow kr-home | grep -q 'opencode .*    – ║'"
+	check "a title cut by OpenCode (past 40 characters, 37 and …) is found, with letters past ASCII too (80%, 70%)" "krrow kr-cut | grep -q 'opencode .* 80% ║' && krrow kr-cutu | grep -q 'opencode .* 70% ║'"
+	check "two sessions whose titles are cut to the same: a dash" "krrow kr-cut2 | grep -q 'opencode .*    – ║'"
+	check "one whose whole title is that comes before one cut to it (60%)" "krrow kr-cutx | grep -q 'opencode .* 60% ║'"
+	check "a title of 40 characters is never cut: no match, a dash" "krrow kr-forty | grep -q 'opencode .*    – ║'"
+	check "no database, or one of another shape: a dash, nothing said" "krrow kr-nodb | grep -q 'opencode .*    – ║' && krrow kr-schema | grep -q 'opencode .*    – ║' && ! grep -qi 'sqlite\|no such\|unable to open' <<<\"\$out\""
+	check "--standalone with the window in its own config, not krull's: shown too" "krrow oc-inline | grep -q 'opencode .* 93% ║'"
+	check "--standalone with no window there, or only another model's: a dash" "krrow oc-plain | grep -q 'opencode .*    – ║' && krrow oc-other | grep -q 'opencode .*    – ║'"
+	check "the opencode command not run for any of them" "[[ ! -e $T/oc-calls.log ]]"
+	# With the shared service running, which knows neither its model nor its window, and has an
+	# account and a limit holding it that a local model doesn't use.
+	for w in oc-inline oc-plain oc-other kr-cut kr-cutu kr-cut2 kr-cutx kr-forty; do tm kill-window -t "work:$w"; done
+	tm new-window -d -t work -n ocsvc "exec -a 'opencode serve --service' sleep 300"
+	sleep 0.3
+	oclim true $(($(date +%s) + 3 * 86400))
+	out=$(ocframe)
+	check "a krull OpenCode with a service running: still 93%, no account and no limit from it" "krrow kr-one | grep -q 'opencode *◆ WAITING ON YOU .* 93% ║' && ! grep -q ' Personal ' <<<\"\$out\" && ! grep -q 'opencode *◷' <<<\"\$out\""
+	check "nor is the service asked about any krull one, the ones with a dash included" "[[ ! -e $T/oc-calls.log ]] && krrow kr-home | grep -q 'opencode .*    – ║'"
+	oclim false $(($(date +%s) + 7200))
+	for w in one quote failed done after twice home nodb schema; do tm kill-window -t "work:kr-$w"; done
+else
+	echo "  SKIPPED a krull OpenCode's context left (no sqlite3)"
+fi
 # An OpenCode question (issue i5, Francis's oc-dev screen, OpenCode 2.4.6): its dialog in its
 # box's ┃ with no rule over it, its key hints "↑↓ select  enter submit  esc dismiss", and its
 # highlighted choice marked by colour alone: its number in its label's colour (80;163;181), the

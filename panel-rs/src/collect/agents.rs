@@ -655,6 +655,61 @@ impl G {
         })
     }
 
+    /// oc_local PID TITLE FOLDER: OC_CTX and OC_UPD for PID from its own config and the database;
+    /// false: the service is to be asked
+    fn oc_local(&mut self, pid: &[u8], t: &[u8], d: &[u8]) -> bool {
+        let (mut c, mut h, mut x): (Bytes, Bytes, Bytes) = Default::default();
+        let mut krull = false;
+        for e in super::environ(pid).unwrap_or_default() {
+            if let Some(v) = e.strip_prefix(b"OPENCODE_CONFIG_CONTENT=") {
+                c = v.to_vec();
+            } else if e.strip_prefix(b"KRULL_SESSION_OWNER_PID=") == Some(pid) {
+                krull = true;
+            } else if let Some(v) = e.strip_prefix(b"HOME=").filter(|v| v.starts_with(b"/")) {
+                h = v.to_vec();
+            } else if let Some(v) = e.strip_prefix(b"XDG_DATA_HOME=").filter(|v| v.starts_with(b"/")) {
+                x = v.to_vec();
+            }
+        }
+        if c.is_empty() && !krull {
+            return false;
+        }
+        let mut r = vec![Vec::new(); 3];
+        if t.len() > 5 && t.starts_with(b"OC | ") && !d.is_empty() {
+            if x.is_empty() {
+                x = sh::path(&[&h, b"/.local/share"]);
+            }
+            let q = |s: &[u8]| s.split(|&b| b == b'\'').collect::<Vec<_>>().join(&b"''"[..]);
+            let db = sh::path(&[b"file:", &x, b"/opencode/opencode.db?mode=ro"]);
+            let sql = sh::path(&[
+                b"with t as (select '",
+                &q(&t[5..]),
+                b"' as t),
+                c as (select id, time_updated, title = t as same from session_v2, t where directory = '",
+                &q(d),
+                b"' and parent_id is null and time_archived is null
+                    and (title = t or (length(title) > 40 and substr(title, 1, 37) || char(8230) = t))),
+                s as (select id, time_updated from c where same = (select max(same) from c)),
+                a as (select seq, data from session_message where session_id = (select id from s) and type = 'assistant'
+                    and json_type(data, '$.tokens') = 'object' order by seq desc limit 1)
+                select json_object('updated', s.time_updated, 'tokens', json(json_extract(a.data, '$.tokens')), 'model', json(json_extract(a.data, '$.model')),
+                    'compacted', exists (select 1 from session_message c where c.session_id = s.id and c.type = 'compaction' and c.seq > a.seq
+                    and json_extract(c.data, '$.status') = 'completed')) from s left join a where (select count(*) from s) = 1",
+            ]);
+            let mut out = sh::run(&[b"timeout", b"3", b"sqlite3", b"-readonly", &db, &sql]).out;
+            out.extend_from_slice(&c);
+            r = sh::read_ws(jq::oc_local(&out).unwrap_or_default().as_bytes(), 3, b" \t\n");
+        }
+        if !(m("^[0-9]+$", &r[2]) || krull) {
+            return false;
+        }
+        if m("^[0-9]{1,12}$", &r[0]) {
+            self.oc_upd.insert(pid.to_vec(), r[0].clone());
+        }
+        self.oc_ctx.insert(pid.to_vec(), ctx_pct(&r[1], &r[2]));
+        true
+    }
+
     /// opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD for PID
     fn opencode_look(&mut self, pid: &[u8], pane: &[u8]) {
         if !(m("^[0-9]+$", pid) && self.t.uid.get(pid).map(|v| v.as_slice()).unwrap_or(b"") == self.uid.as_slice()) {
@@ -667,13 +722,16 @@ impl G {
         for c in [&mut self.oc_ctx, &mut self.oc_acct, &mut self.oc_lim, &mut self.oc_upd] {
             c.insert(pid.to_vec(), Vec::new());
         }
+        let t = sh::cmdsub(&sh::tm(&[b"display-message", b"-p", b"-t", pane, b"#{pane_title}"]).out);
+        let d = sh::cmdsub(&sh::readlink(&sh::path(&[b"/proc/", pid, b"/cwd"])).unwrap_or_default());
+        if self.oc_local(pid, &t, &d) {
+            return;
+        }
         // Its command starts the background service when none runs (and waits on it): asked
         // only while one does, so a panel never starts one.
         if !self.oc_served(&self.uid.clone()) {
             return;
         }
-        let t = sh::cmdsub(&sh::tm(&[b"display-message", b"-p", b"-t", pane, b"#{pane_title}"]).out);
-        let d = sh::cmdsub(&sh::readlink(&sh::path(&[b"/proc/", pid, b"/cwd"])).unwrap_or_default());
         if t.len() > 5 && t.starts_with(b"OC | ") && !d.is_empty() {
             let out = Self::oc_run(pid, &[b"session", b"list", b"--format", b"json"]);
             let l = jq::oc_session(&out, &String::from_utf8_lossy(&t[5..]), &String::from_utf8_lossy(&d)).unwrap_or_default();

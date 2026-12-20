@@ -1072,14 +1072,59 @@ oc_served() { # oc_served UID: an OpenCode background service (opencode serve --
 	done
 	return 1
 }
+# One krull-opencode started (a launcher for local models: KRULL_SESSION_OWNER_PID is its own pid)
+# has its model and that model's window in its environment alone (OPENCODE_CONFIG_CONTENT), which
+# the shared service never sees. So its last answer's tokens come from OpenCode's database, read
+# only, and the window from that config (it holds a key: never on a command line), as for any
+# OpenCode whose own config gives its model's window. A compaction completed since that answer:
+# not known until the next. krull's has no account and no plan's limit: the service is never asked.
+# The pane's title names the session whole, or, past 40 characters, its first 37 and an ellipsis.
+OC_LOCAL_JQ='def n: numbers | select(. >= 1 and . < 1e15) | floor;
+	input as $s
+	| (($s.updated | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor)? // "-") as $u
+	| (($s | select(.compacted == 0) | .tokens | [.input, .cache.read, .cache.write] | map(numbers) | add | n)? // "-") as $t
+	| ((input | .providers[$s.model.providerID].models[$s.model.id].limit.context | n)? // "-") as $w
+	| "\($u) \($t) \($w)"'
+oc_local() { # oc_local PID TITLE FOLDER: OC_CTX and OC_UPD for PID from its own config and the database; 1: the service is to be asked
+	local e c="" h="" x="" k="" up u w q="'"
+	while IFS= read -r -d '' e; do
+		case $e in
+		OPENCODE_CONFIG_CONTENT=*) c=${e#*=} ;;
+		KRULL_SESSION_OWNER_PID="$1") k=1 ;;
+		HOME=/*) h=${e#*=} ;;
+		XDG_DATA_HOME=/*) x=${e#*=} ;;
+		esac
+	done 2>/dev/null <"/proc/$1/environ"
+	[[ -n $c || -n $k ]] || return 1
+	if [[ $2 == "OC | "?* && -n $3 ]]; then
+		e=${2#OC | }
+		read -r up u w < <({
+			timeout 3 sqlite3 -readonly "file:${x:-$h/.local/share}/opencode/opencode.db?mode=ro" "with t as (select '${e//$q/$q$q}' as t),
+			c as (select id, time_updated, title = t as same from session_v2, t where directory = '${3//$q/$q$q}' and parent_id is null and time_archived is null
+				and (title = t or (length(title) > 40 and substr(title, 1, 37) || char(8230) = t))),
+			s as (select id, time_updated from c where same = (select max(same) from c)),
+			a as (select seq, data from session_message where session_id = (select id from s) and type = 'assistant'
+				and json_type(data, '\$.tokens') = 'object' order by seq desc limit 1)
+			select json_object('updated', s.time_updated, 'tokens', json(json_extract(a.data, '\$.tokens')), 'model', json(json_extract(a.data, '\$.model')),
+				'compacted', exists (select 1 from session_message c where c.session_id = s.id and c.type = 'compaction' and c.seq > a.seq
+				and json_extract(c.data, '\$.status') = 'completed')) from s left join a where (select count(*) from s) = 1" 2>/dev/null
+			printf '%s' "$c"
+		} | jq -nr "$OC_LOCAL_JQ" 2>/dev/null)
+	fi
+	[[ ${w:-} =~ ^[0-9]+$ || -n $k ]] || return 1
+	[[ ${up:-} =~ ^[0-9]{1,12}$ ]] && OC_UPD[$1]=$up
+	OC_CTX[$1]=$(ctx_pct "${u:-}" "${w:-}")
+	return 0
+}
 opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD for PID
 	local t d sid up u w r e pl
 	[[ $1 =~ ^[0-9]+$ && ${PUID[$1]:-} == "$UID" ]] || return 0
 	[[ -z ${OC_AT[$1]:-} ]] || ((SECONDS - OC_AT[$1] >= 30)) || return 0
 	OC_AT[$1]=$SECONDS OC_CTX[$1]="" OC_ACCT[$1]="" OC_LIM[$1]="" OC_UPD[$1]=""
-	oc_served "$UID" || return 0
 	t=$(tm display-message -p -t "$2" '#{pane_title}' 2>/dev/null)
 	d=$(readlink "/proc/$1/cwd" 2>/dev/null)
+	oc_local "$1" "$t" "$d" && return 0
+	oc_served "$UID" || return 0
 	if [[ $t == "OC | "?* && -n $d ]]; then
 		read -r up sid < <(oc_run "$1" session list --format json | jq -r --arg t "${t#OC | }" --arg d "$d" \
 			'[.[]? | objects | select(.title == $t and .directory == $d)] | if length == 1 then .[0]

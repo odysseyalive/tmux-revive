@@ -622,6 +622,27 @@ CX
 	tmux -S "$s" respawn-pane -k -t work:cl-busy -c "$d/work/flt" "env HOME=$h bash $d/claude.sh $h busy cccc-3"
 	tmux -S "$s" new-window -d -t work -n cx-wait -c "$d/work/cx" "env HOME=$h CODEX_HOME=$h/.codex bash $d/codex.sh $h $d/work/cx"
 }
+# krull_addon DIR SOCKET: an OpenCode as krull-opencode starts one (--standalone, its model and
+# window only in its environment, its own pid in KRULL_SESSION_OWNER_PID), its session in a
+# database the panel reads: 93% left. Only where A and B gather for themselves (live-once).
+krull_addon() {
+	local d=$1 s=$2 db=$1/home/.local/share/opencode
+	mkdir -p "$db" "$d/work/kr"
+	sqlite3 "$db/opencode.db" "create table session_v2 (id text, parent_id text, title text, directory text, time_updated integer, time_archived integer);
+		create table session_message (session_id text, type text, seq integer, data text);
+		insert into session_v2 values ('ses_kr', null, 'Krull run', '$(cd "$d/work/kr" && pwd -P)', $((($(date +%s) - 60) * 1000)), null);
+		insert into session_message values ('ses_kr', 'assistant', 1, '{\"model\":{\"id\":\"m\",\"providerID\":\"krull\"},\"tokens\":{\"input\":68296,\"output\":5346,\"cache\":{\"read\":0,\"write\":0}}}');"
+	cat >"$d/krull.sh" <<'KR'
+cat "$1"
+export KRULL_SESSION_OWNER_PID=$$ OPENCODE_CONFIG_CONTENT='{
+  "providers": { "krull": { "models": { "m": { "limit": { "context": 1048576 } } } } }
+}'
+exec -a 'opencode --standalone' sleep 100000
+KR
+	tmux -S "$s" new-window -d -t work -n krull -c "$d/work/kr" "env -u XDG_DATA_HOME HOME=$d/home bash $d/krull.sh $d/oc-idle.txt"
+	tmux -S "$s" select-pane -t work:krull -T 'OC | Krull run'
+	tmux -S "$s" set-option -p -t work:krull @agent krull-run
+}
 # snapdiff.py A B: two snapshots' records, NAME[INDEX], that differ, with what CPU and memory
 # measured over wall time (and SECONDS, SCENE's pick) taken out. Exit 1 when any differ.
 cat >"$T/snapdiff.py" <<'PY'
@@ -654,6 +675,7 @@ liveonce() {
 	fixtures "$T/lx" "$LS" links
 	agents_addon "$T/lx" "$LS"
 	mail_addon "$T/lx"
+	command -v sqlite3 >/dev/null && krull_addon "$T/lx" "$LS"
 	env_for "$T/lx" "$LS"
 	# Access waiting only on linked computers (remote-only's state: the links alone).
 	mkdir -p "$T/lx/ro" && cp -a "$T/lx/state/links" "$T/lx/ro/"
@@ -699,6 +721,14 @@ liveonce() {
 	check "git_info ran no filter of a submodule's own config (neither panel)" "[[ ! -e $T/lx/submodule-filter-ran ]]"
 	check "every scenario: A and B gather the same snapshot (CPU and memory masked)" "((sdiff == 0 && n > 0))"
 	check "remote-only: A and B offer [G]rant access for access waiting on far.example alone" "grep -aqF 'rant access' $T/lo/remote-only.a && grep -aqF 'rant access' $T/lo/remote-only.b"
+	if command -v sqlite3 >/dev/null; then
+		# (More rows than room: the last column before ║ is the list's scroll bar.)
+		for x in a b; do plain <"$T/lo/shell-hidden.$x" | grep 'krull-run .* opencode ' >"$T/lo/krull.$x"; done
+		check "a krull OpenCode's row is in A's frame and in B's" "[[ -s $T/lo/krull.a && -s $T/lo/krull.b ]]"
+		check "and says 93% left in each" "grep -q ' 93% \(▲\|▓\|░\|▼\)║' $T/lo/krull.a && grep -q ' 93% \(▲\|▓\|░\|▼\)║' $T/lo/krull.b"
+	else
+		echo "  SKIPPED a krull OpenCode (no sqlite3)"
+	fi
 	check "every scenario: a plain --once of A and of B draw the same frame (CPU and memory masked)" "((fdiff == 0 && n > 0))"
 }
 

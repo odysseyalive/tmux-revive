@@ -1003,6 +1003,29 @@ pub fn oc_window(data: &[u8]) -> Option<String> {
     Some(format!("{} {}", floor_str(mm), floor_str(l)))
 }
 
+/// OC_LOCAL_JQ: a session as oc_local's query gives it, then its TUI's own config: when it was
+/// last updated (in seconds), its last answer's tokens (none once compacted since) and its
+/// model's window, each "-" when it isn't there
+pub fn oc_local(data: &[u8]) -> Option<String> {
+    let (v, _) = parse_all(data);
+    let s = v.first()?;
+    let num = |f: Option<f64>| f.filter(|x| *x >= 1.0 && *x < 1e15).map(floor_str).unwrap_or_else(|| "-".to_string());
+    let u = path(s, &["updated"]).ok().and_then(as_f).filter(|x| *x > 0.0 && *x < 1e16).map(|x| floor_str(x / 1000.0));
+    let used = || -> R<Option<f64>> {
+        if idx(s, "compacted")?.as_f64() != Some(0.0) {
+            return Ok(None);
+        }
+        let t = idx(s, "tokens")?;
+        let n = [idx(t, "input")?, path(t, &["cache", "read"])?, path(t, &["cache", "write"])?];
+        Ok(n.into_iter().filter_map(as_f).reduce(|a, b| a + b))
+    };
+    let window = || -> Option<f64> {
+        let (p, m) = (path(s, &["model", "providerID"]).ok()?.as_str()?, path(s, &["model", "id"]).ok()?.as_str()?);
+        as_f(path(v.get(1)?, &["providers", p, "models", m, "limit", "context"]).ok()?)
+    };
+    Some(format!("{} {} {}", u.unwrap_or_else(|| "-".to_string()), num(used().ok().flatten()), num(window())))
+}
+
 /// opencode_look's limits: the workspace's name, when the last of the plan's limits that hold
 /// it lifts (its resetsAt, the latest, in seconds) and the plan (the first key, workspace
 /// aside, holding windows with "limited"), joined by \x1f
@@ -1069,6 +1092,29 @@ mod oc_tests {
         assert_eq!(w(r#"{"data":"x"}"#), None);
         assert_eq!(w("[1]"), None);
         assert_eq!(w(r#"{"data":{"window":{"measured":1e14,"limit":2e14}}}"#).as_deref(), Some("100000000000000 200000000000000"));
+        // What jq 1.8.2 printed for OC_LOCAL_JQ, by hand on 2026-12-19
+        let cfg = r#"{"providers":{"k":{"models":{"m":{"limit":{"context":1048576.5}}}}}}"#;
+        let ses = r#"{"updated":1797724187646,"tokens":{"input":68296,"output":5,"cache":{"read":1,"write":0}},"model":{"id":"m","providerID":"k"},"compacted":0}"#;
+        let o = |a: &str, b: &str, c: &str| oc_local(format!("{}\n{}", ses.replace(a, b), c).as_bytes());
+        assert_eq!(o("", "", cfg).as_deref(), Some("1797724187 68297 1048576"));
+        assert_eq!(o("", "", &format!("{} trailing", cfg)).as_deref(), Some("1797724187 68297 1048576"));
+        for c in ["", "{bad", "[1]"] {
+            assert_eq!(o("", "", c).as_deref(), Some("1797724187 68297 -"), "{}", c);
+        }
+        for (a, b, want) in [
+            ("\"compacted\":0", "\"compacted\":1", "1797724187 - 1048576"),
+            ("\"id\":\"m\"", "\"id\":\"z\"", "1797724187 68297 -"),
+            ("{\"read\":1,\"write\":0}", "\"s\"", "1797724187 - 1048576"),
+            ("{\"read\":1,\"write\":0}", "null", "1797724187 68296 1048576"),
+            ("68296", "-5", "1797724187 - 1048576"),
+            ("68296", "1e15", "1797724187 - 1048576"),
+            ("1797724187646", "\"5\"", "- 68297 1048576"),
+        ] {
+            assert_eq!(o(a, b, cfg).as_deref(), Some(want), "{}", b);
+        }
+        assert_eq!(oc_local(format!(r#"{{"updated":1500,"tokens":null,"model":null,"compacted":0}}{}"#, cfg).as_bytes()).as_deref(), Some("1 - -"));
+        assert_eq!(oc_local(cfg.as_bytes()).as_deref(), Some("- - -"));
+        assert_eq!(oc_local(b""), None);
         let l = |j: &str| oc_limits(j.as_bytes());
         assert_eq!(
             l(r#"{"data":{"workspace":{"name":"Personal"},"go":{"rolling":{"limited":true,"resetsAt":1797149810000},"weekly":{"limited":true,"resetsAt":1797206400999}},"budgets":[]}}"#).as_deref(),
