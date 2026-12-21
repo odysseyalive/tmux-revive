@@ -1073,9 +1073,11 @@ oc_served() { # oc_served UID: an OpenCode background service (opencode serve --
 	return 1
 }
 # One krull-opencode started (a launcher for local models: KRULL_SESSION_OWNER_PID is its own pid)
-# has its model and that model's window in its environment alone (OPENCODE_CONFIG_CONTENT), which
-# the shared service never sees. So its last answer's tokens come from OpenCode's database, read
-# only, and the window from that config (it holds a key: never on a command line), as for any
+# has its model and that model's window in its environment (OPENCODE_CONFIG_CONTENT, with
+# --standalone), which the shared service never sees, or in the global config it writes them to
+# (opencode.json, never opencode.jsonc), whose limit the service doesn't give for it either. So
+# its last answer's tokens come from OpenCode's database, read only, and the window from that
+# config, the one in its environment first (they hold keys: never on a command line), as for any
 # OpenCode whose own config gives its model's window. A compaction completed since that answer:
 # not known until the next. krull's has no account and no plan's limit: the service is never asked.
 # The pane's title names the session whole, or, past 40 characters, its first 37 and an ellipsis.
@@ -1083,21 +1085,26 @@ OC_LOCAL_JQ='def n: numbers | select(. >= 1 and . < 1e15) | floor;
 	input as $s
 	| (($s.updated | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor)? // "-") as $u
 	| (($s | select(.compacted == 0) | .tokens | [.input, .cache.read, .cache.write] | map(numbers) | add | n)? // "-") as $t
-	| ((input | .providers[$s.model.providerID].models[$s.model.id].limit.context | n)? // "-") as $w
+	| def win: .providers[$s.model.providerID].models[$s.model.id].limit.context | n;
+	((input | win)? // ($g | fromjson | win)? // "-") as $w
 	| "\($u) \($t) \($w)"'
 oc_local() { # oc_local PID TITLE FOLDER: OC_CTX and OC_UPD for PID from its own config and the database; 1: the service is to be asked
-	local e c="" h="" x="" k="" up u w q="'"
+	local e c="" h="" x="" y="" k="" g up u w q="'"
 	while IFS= read -r -d '' e; do
 		case $e in
 		OPENCODE_CONFIG_CONTENT=*) c=${e#*=} ;;
 		KRULL_SESSION_OWNER_PID="$1") k=1 ;;
 		HOME=/*) h=${e#*=} ;;
 		XDG_DATA_HOME=/*) x=${e#*=} ;;
+		XDG_CONFIG_HOME=/*) y=${e#*=} ;;
 		esac
 	done 2>/dev/null <"/proc/$1/environ"
 	[[ -n $c || -n $k ]] || return 1
 	if [[ $2 == "OC | "?* && -n $3 ]]; then
-		e=${2#OC | }
+		e=${2#OC | } y=${y:-$h/.config}/opencode
+		# Its global config: a file of this user's own, and none beside it with comments.
+		g=(--arg g "")
+		[[ ! -e $y/opencode.jsonc && -f $y/opencode.json && -O $y/opencode.json ]] && g=(--rawfile g "$y/opencode.json")
 		read -r up u w < <({
 			timeout 3 sqlite3 -readonly "file:${x:-$h/.local/share}/opencode/opencode.db?mode=ro" "with t as (select '${e//$q/$q$q}' as t),
 			c as (select id, time_updated, title = t as same from session_v2, t where directory = '${3//$q/$q$q}' and parent_id is null and time_archived is null
@@ -1109,7 +1116,7 @@ oc_local() { # oc_local PID TITLE FOLDER: OC_CTX and OC_UPD for PID from its own
 				'compacted', exists (select 1 from session_message c where c.session_id = s.id and c.type = 'compaction' and c.seq > a.seq
 				and json_extract(c.data, '\$.status') = 'completed')) from s left join a where (select count(*) from s) = 1" 2>/dev/null
 			printf '%s' "$c"
-		} | jq -nr "$OC_LOCAL_JQ" 2>/dev/null)
+		} | jq -nr ${g[@]+"${g[@]}"} "$OC_LOCAL_JQ" 2>/dev/null)
 	fi
 	[[ ${w:-} =~ ^[0-9]+$ || -n $k ]] || return 1
 	[[ ${up:-} =~ ^[0-9]{1,12}$ ]] && OC_UPD[$1]=$up

@@ -632,16 +632,24 @@ krull_addon() {
 		create table session_message (session_id text, type text, seq integer, data text);
 		insert into session_v2 values ('ses_kr', null, 'Krull run', '$(cd "$d/work/kr" && pwd -P)', $((($(date +%s) - 60) * 1000)), null);
 		insert into session_message values ('ses_kr', 'assistant', 1, '{\"model\":{\"id\":\"m\",\"providerID\":\"krull\"},\"tokens\":{\"input\":68296,\"output\":5346,\"cache\":{\"read\":0,\"write\":0}}}');"
+	# And one on the shared service: the window in the global config krull-opencode writes.
+	mkdir -p "$d/home/.config/opencode"
+	printf '{"providers":{"krull":{"models":{"m":{"limit":{"context":2097152}}}}}}\n' >"$d/home/.config/opencode/opencode.json"
 	cat >"$d/krull.sh" <<'KR'
 cat "$1"
-export KRULL_SESSION_OWNER_PID=$$ OPENCODE_CONFIG_CONTENT='{
+export KRULL_SESSION_OWNER_PID=$$
+[[ $2 == cfg ]] && exec -a 'opencode --session ses_kr' sleep 100000
+export OPENCODE_CONFIG_CONTENT='{
   "providers": { "krull": { "models": { "m": { "limit": { "context": 1048576 } } } } }
 }'
 exec -a 'opencode --standalone' sleep 100000
 KR
-	tmux -S "$s" new-window -d -t work -n krull -c "$d/work/kr" "env -u XDG_DATA_HOME HOME=$d/home bash $d/krull.sh $d/oc-idle.txt"
-	tmux -S "$s" select-pane -t work:krull -T 'OC | Krull run'
-	tmux -S "$s" set-option -p -t work:krull @agent krull-run
+	local w
+	for w in run cfg; do
+		tmux -S "$s" new-window -d -t work -n "krull-$w" -c "$d/work/kr" "env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME=$d/home bash $d/krull.sh $d/oc-idle.txt $w"
+		tmux -S "$s" select-pane -t "work:krull-$w" -T 'OC | Krull run'
+		tmux -S "$s" set-option -p -t "work:krull-$w" @agent "krull-$w"
+	done
 }
 # snapdiff.py A B: two snapshots' records, NAME[INDEX], that differ, with what CPU and memory
 # measured over wall time (and SECONDS, SCENE's pick) taken out. Exit 1 when any differ.
@@ -723,9 +731,9 @@ liveonce() {
 	check "remote-only: A and B offer [G]rant access for access waiting on far.example alone" "grep -aqF 'rant access' $T/lo/remote-only.a && grep -aqF 'rant access' $T/lo/remote-only.b"
 	if command -v sqlite3 >/dev/null; then
 		# (More rows than room: the last column before ║ is the list's scroll bar.)
-		for x in a b; do plain <"$T/lo/shell-hidden.$x" | grep 'krull-run .* opencode ' >"$T/lo/krull.$x"; done
-		check "a krull OpenCode's row is in A's frame and in B's" "[[ -s $T/lo/krull.a && -s $T/lo/krull.b ]]"
-		check "and says 93% left in each" "grep -q ' 93% \(▲\|▓\|░\|▼\)║' $T/lo/krull.a && grep -q ' 93% \(▲\|▓\|░\|▼\)║' $T/lo/krull.b"
+		for x in a b; do plain <"$T/lo/shell-hidden.$x" | grep 'krull-\(run\|cfg\) .* opencode ' >"$T/lo/krull.$x"; done
+		check "krull OpenCodes' rows are in A's frame and in B's" "[[ \$(grep -c . $T/lo/krull.a) == 2 && \$(grep -c . $T/lo/krull.b) == 2 ]]"
+		check "and say 93% left (window in its environment) and 97% (in the global config) in each" "grep -q 'krull-run .* 93% \(▲\|▓\|░\|▼\)║' $T/lo/krull.a && grep -q 'krull-run .* 93% \(▲\|▓\|░\|▼\)║' $T/lo/krull.b && grep -q 'krull-cfg .* 97% \(▲\|▓\|░\|▼\)║' $T/lo/krull.a && grep -q 'krull-cfg .* 97% \(▲\|▓\|░\|▼\)║' $T/lo/krull.b"
 	else
 		echo "  SKIPPED a krull OpenCode (no sqlite3)"
 	fi

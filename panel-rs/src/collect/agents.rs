@@ -658,7 +658,7 @@ impl G {
     /// oc_local PID TITLE FOLDER: OC_CTX and OC_UPD for PID from its own config and the database;
     /// false: the service is to be asked
     fn oc_local(&mut self, pid: &[u8], t: &[u8], d: &[u8]) -> bool {
-        let (mut c, mut h, mut x): (Bytes, Bytes, Bytes) = Default::default();
+        let (mut c, mut h, mut x, mut y): (Bytes, Bytes, Bytes, Bytes) = Default::default();
         let mut krull = false;
         for e in super::environ(pid).unwrap_or_default() {
             if let Some(v) = e.strip_prefix(b"OPENCODE_CONFIG_CONTENT=") {
@@ -669,6 +669,8 @@ impl G {
                 h = v.to_vec();
             } else if let Some(v) = e.strip_prefix(b"XDG_DATA_HOME=").filter(|v| v.starts_with(b"/")) {
                 x = v.to_vec();
+            } else if let Some(v) = e.strip_prefix(b"XDG_CONFIG_HOME=").filter(|v| v.starts_with(b"/")) {
+                y = v.to_vec();
             }
         }
         if c.is_empty() && !krull {
@@ -696,9 +698,18 @@ impl G {
                     'compacted', exists (select 1 from session_message c where c.session_id = s.id and c.type = 'compaction' and c.seq > a.seq
                     and json_extract(c.data, '$.status') = 'completed')) from s left join a where (select count(*) from s) = 1",
             ]);
+            // Its global config: a file of this user's own, and none beside it with comments.
+            let y = sh::path(&[if y.is_empty() { sh::path(&[&h, b"/.config"]) } else { y }.as_slice(), b"/opencode"]);
+            let f = sh::path(&[&y, b"/opencode.json"]);
+            let own = std::fs::metadata(sh::os(&f)).is_ok_and(|md| {
+                use std::os::unix::fs::MetadataExt;
+                md.is_file() && md.uid() == unsafe { libc::geteuid() }
+            });
+            let g = if !sh::exists(&sh::path(&[&y, b"/opencode.jsonc"])) && own { std::fs::read(sh::os(&f)).ok() } else { Some(Vec::new()) };
             let mut out = sh::run(&[b"timeout", b"3", b"sqlite3", b"-readonly", &db, &sql]).out;
             out.extend_from_slice(&c);
-            r = sh::read_ws(jq::oc_local(&out).unwrap_or_default().as_bytes(), 3, b" \t\n");
+            // jq --rawfile of a file it can't read: no answer at all
+            r = sh::read_ws(g.and_then(|g| jq::oc_local(&out, &g)).unwrap_or_default().as_bytes(), 3, b" \t\n");
         }
         if !(m("^[0-9]+$", &r[2]) || krull) {
             return false;

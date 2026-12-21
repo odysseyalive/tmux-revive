@@ -961,7 +961,7 @@ exec -a 'opencode --standalone' sleep 300
 KR
 	# krtui NAME TITLE [KRULL [CONFIG [ENV...]]]
 	krtui() {
-		tm new-window -d -t work -n "$1" -c "$krw" "env -u XDG_DATA_HOME HOME=$T/krhome ${5:-} bash $T/krull.sh '${3:-krull}' '${4-$T/kr.json}' $T/oc-idle.txt"
+		tm new-window -d -t work -n "$1" -c "$krw" "env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME=$T/krhome ${5:-} bash $T/krull.sh '${3:-krull}' '${4-$T/kr.json}' $T/oc-idle.txt"
 		tm select-pane -t "work:$1" -T "$2"
 		tm set-option -p -t "work:$1" @agent "$1"
 	}
@@ -981,6 +981,20 @@ KR
 	# A database of another shape (an older OpenCode's).
 	sqlite3 "$T/krold/opencode/opencode.db" "create table session (id text)"
 	krtui kr-schema 'OC | Patrician port to web app' krull "$T/kr.json" "XDG_DATA_HOME=$T/krold"
+	# Since Dec 20 krull-opencode runs on the shared service: krull's model and window in the
+	# global config it writes them to (opencode.json), none in its environment (issue i1 again,
+	# Francis's pat-qwen4 after 1.2.82). Its own config's window comes first; an opencode.jsonc
+	# (comments, which krull-opencode won't write into) isn't read.
+	mkdir -p "$T/krcfg/opencode" "$T/krcfgc/opencode" "$T/krcfgb/opencode"
+	sed 's/1048576/2097152/' "$T/kr.json" >"$T/krcfg/opencode/opencode.json"
+	cp "$T/krcfg/opencode/opencode.json" "$T/krcfgc/opencode/opencode.jsonc"
+	cp "$T/krcfg/opencode/opencode.json" "$T/krcfgb/opencode/opencode.json"
+	cp "$T/krcfg/opencode/opencode.json" "$T/krcfgb/opencode/opencode.jsonc"
+	krtui kr-global 'OC | Patrician port to web app' krull '' "XDG_CONFIG_HOME=$T/krcfg"
+	krtui kr-gboth 'OC | Patrician port to web app' krull "$T/kr.json" "XDG_CONFIG_HOME=$T/krcfg"
+	krtui kr-gjsonc 'OC | Patrician port to web app' krull '' "XDG_CONFIG_HOME=$T/krcfgc"
+	krtui kr-gpair 'OC | Patrician port to web app' krull '' "XDG_CONFIG_HOME=$T/krcfgb"
+	krtui kr-gnone 'OC | Patrician port to web app' krull ''
 	# Not krull's: the window in its own config is enough; none there, or another model's, isn't.
 	krtui oc-inline 'OC | Patrician port to web app' none
 	krtui oc-plain 'OC | Patrician port to web app' none ''
@@ -1000,21 +1014,24 @@ KR
 	check "two sessions whose titles are cut to the same: a dash" "krrow kr-cut2 | grep -q 'opencode .*    – ║'"
 	check "one whose whole title is that comes before one cut to it (60%)" "krrow kr-cutx | grep -q 'opencode .* 60% ║'"
 	check "a title of 40 characters is never cut: no match, a dash" "krrow kr-forty | grep -q 'opencode .*    – ║'"
+	check "a krull OpenCode on the shared service, its window in the global config: shown (68296 of 2097152: 97%)" "krrow kr-global | grep -q 'opencode .* 97% ║'"
+	check "the window in its own environment comes before the global config's (93%)" "krrow kr-gboth | grep -q 'opencode .* 93% ║'"
+	check "an opencode.jsonc alone, or beside opencode.json, or no config at all: a dash" "krrow kr-gjsonc | grep -q 'opencode .*    – ║' && krrow kr-gpair | grep -q 'opencode .*    – ║' && krrow kr-gnone | grep -q 'opencode .*    – ║'"
 	check "no database, or one of another shape: a dash, nothing said" "krrow kr-nodb | grep -q 'opencode .*    – ║' && krrow kr-schema | grep -q 'opencode .*    – ║' && ! grep -qi 'sqlite\|no such\|unable to open' <<<\"\$out\""
 	check "--standalone with the window in its own config, not krull's: shown too" "krrow oc-inline | grep -q 'opencode .* 93% ║'"
 	check "--standalone with no window there, or only another model's: a dash" "krrow oc-plain | grep -q 'opencode .*    – ║' && krrow oc-other | grep -q 'opencode .*    – ║'"
 	check "the opencode command not run for any of them" "[[ ! -e $T/oc-calls.log ]]"
 	# With the shared service running, which knows neither its model nor its window, and has an
 	# account and a limit holding it that a local model doesn't use.
-	for w in oc-inline oc-plain oc-other kr-cut kr-cutu kr-cut2 kr-cutx kr-forty; do tm kill-window -t "work:$w"; done
+	for w in oc-inline oc-plain oc-other kr-cut kr-cutu kr-cut2 kr-cutx kr-forty kr-gboth kr-gjsonc kr-gpair kr-gnone; do tm kill-window -t "work:$w"; done
 	tm new-window -d -t work -n ocsvc "exec -a 'opencode serve --service' sleep 300"
 	sleep 0.3
 	oclim true $(($(date +%s) + 3 * 86400))
 	out=$(ocframe)
-	check "a krull OpenCode with a service running: still 93%, no account and no limit from it" "krrow kr-one | grep -q 'opencode *◆ WAITING ON YOU .* 93% ║' && ! grep -q ' Personal ' <<<\"\$out\" && ! grep -q 'opencode *◷' <<<\"\$out\""
+	check "a krull OpenCode with a service running: still 93%, no account and no limit from it" "krrow kr-one | grep -q 'opencode *◆ WAITING ON YOU .* 93% ║' && krrow kr-global | grep -q 'opencode .* 97% ║' && ! grep -q ' Personal ' <<<\"\$out\" && ! grep -q 'opencode *◷' <<<\"\$out\""
 	check "nor is the service asked about any krull one, the ones with a dash included" "[[ ! -e $T/oc-calls.log ]] && krrow kr-home | grep -q 'opencode .*    – ║'"
 	oclim false $(($(date +%s) + 7200))
-	for w in one quote failed done after twice home nodb schema; do tm kill-window -t "work:kr-$w"; done
+	for w in one quote failed done after twice home nodb schema global; do tm kill-window -t "work:kr-$w"; done
 else
 	echo "  SKIPPED a krull OpenCode's context left (no sqlite3)"
 fi
