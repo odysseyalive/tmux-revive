@@ -1,0 +1,4 @@
+.claude/
+vendor/
+panel-rs/target/
+plan/

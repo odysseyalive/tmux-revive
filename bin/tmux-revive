@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+# tmux-revive command line.
+#   tmux-revive                      wake: start tmux, restore, attach
+#   tmux-revive open [attach ARGS]   the same, with a pick list for several sessions
+#   tmux-revive start                start tmux and restore, don't attach
+#   tmux-revive save                 snapshot now
+#   tmux-revive restore [SNAPSHOT]   restore latest (or a named snapshot)
+#   tmux-revive status [SNAPSHOT]    what a restore would bring back
+#   tmux-revive panel                live control panel for every pane and agent
+#   tmux-revive list                 snapshots, newest first
+#   tmux-revive log                  recent activity
+#   tmux-revive doctor               check the moving parts
+#   tmux-revive update               install the latest signed release (keeps snapshots)
+#   tmux-revive update --version X   install signed release X (pin it)
+#   tmux-revive update --main        follow main instead (not signed)
+#   tmux-revive version              the installed version, and where it came from
+#   tmux-revive uninstall [--purge]  remove (--purge also deletes snapshots)
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2))); then
+	for b in /opt/homebrew/bin/bash /usr/local/bin/bash; do [[ -x $b ]] && exec "$b" "$0" "$@"; done
+	echo "tmux-revive needs bash 4.2+ (macOS: brew install bash)" >&2
+	exit 1
+fi
+set -uo pipefail
+self=${BASH_SOURCE[0]}
+while [[ -L $self ]]; do
+	t=$(readlink "$self")
+	[[ $t == /* ]] && self=$t || self=$(dirname "$self")/$t
+done
+ROOT="$(cd "$(dirname "$self")/.." && pwd)"
+# shellcheck source=../scripts/common.sh
+source "$ROOT/scripts/common.sh"
+
+# start_server: after a reboot, start tmux and wait for the restore, so that
+# a plain `tmux attach` finds every session (see scripts/shell.sh). Nothing
+# saved: nothing to start. The restore says when it is done (@revive-done) and
+# while it works (@revive-restoring): wait 15 s for it to begin, and while it
+# works, up to 3 minutes (a dozen agents can take a minute). A server already
+# up waits only for a restore under way.
+start_server() {
+	local state v i=150 said=0 c
+	# A config rewritten without tmux-revive (heal_conf): back in before tmux reads it.
+	c=$(heal_conf)
+	[[ -z $c ]] || { echo "tmux-revive: put its line back in $c (something rewrote the file without it)" >&2; log "put its line back in $c"; }
+	if ! server_alive; then
+		state=$(revive_dir)/last/state.json
+		[[ -f $state && $(jq '.sessions | length' "$state") != 0 ]] || return 0
+		tm new-session -d || return 1 # loads the config, which restores
+		i=0
+	fi
+	for (( ; i < 1800; i++)); do
+		v=$(tm display-message -p '#{@revive-done}:#{@revive-restoring}' 2>/dev/null) || break
+		[[ $v == 1:* ]] && break
+		if [[ $v == *:1 ]]; then
+			if ((i >= 20 && !said)); then said=1; echo "tmux-revive: bringing your sessions back, one moment..." >&2; fi
+		elif ((i >= 150)); then
+			break
+		fi
+		sleep 0.1
+	done
+}
+
+# attach ID: attach that session. One gone since the list was read (a restore closes
+# the empty session tmux starts with) gives way to the most recently used one now.
+attach() {
+	tm has-session -t "$1" 2>/dev/null && tmx attach-session -t "$1"
+	sessions
+	((${#S_ID[@]})) || tmx new-session -A -s 0
+	tmx attach-session -t "${S_ID[0]}"
+}
+
+# tmx ARGS: become tmux, under the user's own umask: a server started here
+# hands it to every shell.
+tmx() {
+	umask "$REVIVE_UMASK"
+	if [[ -n ${REVIVE_SOCKET:-} ]]; then exec tmux -S "$REVIVE_SOCKET" "$@"; fi
+	exec tmux "$@"
+}
+
+agent_kind() { # agent_kind ARGS -> claude/codex/cursor/crush/gemini/opencode or nothing (as panel.sh does)
+	local w=${1%% *}
+	# OpenCode's TUI, never a subcommand (serve, run...): alone, or a flag, path or . first.
+	if [[ ${w##*/} == opencode ]]; then
+		case " ${1#"$w"} " in "  " | "  -"* | "  /"* | "  ."* | "  ~"*) echo opencode ;; esac
+		return
+	fi
+	case " $1 " in
+	*app-server*) ;;
+	*/claude\ * | " claude "* | *" claude --"*) echo claude ;;
+	*/codex\ * | " codex "*) echo codex ;;
+	*cursor-agent*) echo cursor ;;
+	*/crush\ * | " crush "*) echo crush ;;
+	*/gemini\ * | *" gemini "*) echo gemini ;;
+	esac
+}
+
+# Session names can hold anything a terminal acts on: C0, DEL and C1 controls, bidi
+# overrides and zero-width characters that make one name look like another. NOSHOW is
+# those as UTF-8, for a [...] pattern that drops them before a name is printed.
+NOSHOW=""
+for c in {128..159}; do printf -v c '\\xc2\\x%x' "$c"; printf -v c "$c"; NOSHOW+=$c; done
+for c in 80{8b,8c,8d,8e,8f,aa,ab,ac,ad,ae} 81{a6,a7,a8,a9}; do
+	printf -v c '\\xe2\\x%s\\x%s' "${c:0:2}" "${c:2}"; printf -v c "$c"; NOSHOW+=$c
+done
+
+# sessions: S_ID S_NAME S_SHOW S_WIN S_WHEN S_HOW S_ATT S_AGENTS, most recently used first.
+# S_ID ($N) is the only safe target: tmux splits even an =exact name at : and . so
+# "victim:0" would aim at "victim". S_SHOW is the name made safe to print.
+# Agents come from each pane's process tree, so closing one can say what it ends.
+# The empty session a restore replaces (restore.sh renames it) is never listed.
+sessions() {
+	S_ID=() S_NAME=() S_SHOW=() S_WIN=() S_WHEN=() S_HOW=() S_ATT=() S_AGENTS=()
+	local -A kids args found
+	local pid ppid a sid p q k when how win att name show
+	while read -r pid ppid a; do kids[$ppid]+="$pid " args[$pid]=$a; done < <(ps -ww -eo pid=,ppid=,args= 2>/dev/null)
+	while IFS=$'\t' read -r sid p; do
+		q=("$p")
+		while ((${#q[@]})); do
+			p=${q[0]} q=(${q[@]+"${q[@]:1}"})
+			k=$(agent_kind "${args[$p]:-}")
+			[[ -n $k && " ${found[$sid]:-} " != *" $k "* ]] && found[$sid]=${found[$sid]:+${found[$sid]} }$k
+			# shellcheck disable=SC2206
+			[[ -n ${kids[$p]:-} ]] && q+=(${kids[$p]})
+		done
+	done < <(tm list-panes -a -F $'#{session_id}\t#{pane_pid}' 2>/dev/null)
+	# A tab is whitespace to read, so empty fields would merge: awk fills them first.
+	while IFS=$'\t' read -r when how win att sid name; do
+		[[ $name == _revive_placeholder_* ]] && continue
+		show=${name//[[:cntrl:]]/} show=${show//[$NOSHOW]/}
+		S_ID+=("$sid") S_NAME+=("$name") S_SHOW+=("$show") S_WIN+=("$win") S_ATT+=("$att") S_AGENTS+=("${found[$sid]:-}")
+		S_WHEN+=("$when") S_HOW+=("$how")
+	done < <(tm list-sessions -F $'#{session_last_attached}\t#{session_created}\t#{session_windows}\t#{session_attached}\t#{session_id}\t#{session_name}' 2>/dev/null |
+		awk -F'\t' -v OFS='\t' '{ how = $1 > 0 ? "attached" : "created"; when = $1 > 0 ? $1 : $2; n = $6; for (i = 7; i <= NF; i++) n = n "\t" $i
+			print when, how, $3, $4, $5, n }' | sort -t$'\t' -k1,1nr)
+}
+
+ago() {
+	local s now
+	printf -v now '%(%s)T' -1
+	s=$((now - $1))
+	if ((s < 60)); then echo "just now"
+	elif ((s < 3600)); then echo "$((s / 60))m ago"
+	elif ((s < 86400)); then echo "$((s / 3600))h ago"
+	else echo "$((s / 86400))d ago"; fi
+}
+
+# pick: the pick list. Runs before tmux, in whatever terminal this is, so it
+# keeps to plain ANSI and redraws only its own lines.
+pick() {
+	local sel=0 drawn=0 note="" k r i j m n row w names agents ok list ids was AT
+	local -A mark=()
+	w=$(tput cols 2>/dev/null) || w=80
+	((w > 1)) || w=80
+	# shellcheck disable=SC2329
+	leave() { ((drawn)) && printf '\033[%dA\r\033[J' "$drawn"; printf '\033[?25h'; drawn=0; }
+	# drain: drop keys already waiting (typed after `tmux`, or pasted), so only keys
+	# pressed at the list or a question answer it: a typed-ahead "ay" closes nothing.
+	drain() { while IFS= read -rsn1 -t 0.01 _; do :; done; }
+	# at ID: AT is the row of that session now, if it still exists.
+	at() { for AT in "${!S_ID[@]}"; do [[ ${S_ID[$AT]} == "$1" ]] && return 0; done; return 1; }
+	# fresh: read the sessions again; rows renumber, so marks go.
+	fresh() {
+		mark=()
+		sessions
+		((sel >= ${#S_NAME[@]})) && sel=$((${#S_NAME[@]} - 1))
+		((sel < 0)) && sel=0
+	}
+	trap 'leave; exit 130' INT TERM
+	printf '\033[?25l'
+	draw() {
+		((drawn)) && printf '\033[%dA\r\033[J' "$drawn"
+		drawn=0
+		printf '\033[1mtmux sessions\033[0m\n'; ((drawn++))
+		if ((${#S_NAME[@]} == 0)); then
+			printf '  no sessions left: n or enter starts a new one\n'; ((drawn++))
+		fi
+		for i in "${!S_NAME[@]}"; do
+			m=" "; [[ -n ${mark[$i]:-} ]] && m="*"
+			printf -v row '%s%2d  %-20.20s %3d window%s  %-9s %-9s %s' "$m" $((i + 1)) "${S_SHOW[$i]}" \
+				"${S_WIN[$i]}" "$( ((S_WIN[i] == 1)) || echo s)" "${S_HOW[$i]}" "$(ago "${S_WHEN[$i]}")" \
+				"${S_AGENTS[$i]}$( ((S_ATT[i] > 0)) && echo "${S_AGENTS[$i]:+ }(attached)")"
+			row=${row:0:w-1}
+			if ((i == sel)); then printf '\033[7m%s\033[0m\n' "$row"; else printf '%s\n' "$row"; fi
+			((drawn++))
+		done
+		printf '\033[2m%.*s\033[0m\n' $((w - 1)) "arrows/1-9 choose  enter attach  space mark  x close  a close others  n new  esc/q leave"; ((drawn++))
+		[[ -n $note ]] && { printf '%s\n' "$note"; ((drawn++)); }
+		note=""
+	}
+	# confirm I...: ask before closing these sessions, then set ids to close. One
+	# holding an agent ends that agent's conversation, so then only a typed "yes" will
+	# do. Names are given in full here: the list cuts them to 20 columns.
+	confirm() {
+		names=() agents=() ids=() was=()
+		for i; do
+			ids+=("${S_ID[$i]}") was+=("${S_NAME[$i]}"$'\t'"${S_AGENTS[$i]}")
+			names+=("${S_SHOW[$i]}")
+			[[ -n ${S_AGENTS[$i]} ]] && agents+=("${S_AGENTS[$i]// /, } in ${S_SHOW[$i]}")
+		done
+		list=$(printf '%s, ' ${names[@]+"${names[@]}"})
+		drain
+		if ((${#agents[@]})); then
+			printf '\033[1;33mclose %s?\033[0m that ends %s. type yes to close: ' "${list%, }" "$(printf '%s; ' ${agents[@]+"${agents[@]}"} | sed 's/; $//')"
+			printf '\033[?25h'
+			IFS= read -r ok || ok=""
+			printf '\033[?25l'
+			((drawn++))
+			[[ $ok == yes ]] || return 1
+		else
+			printf '\033[1;33mclose %s?\033[0m [y/N] ' "${list%, }"
+			IFS= read -rsn1 ok || ok=""
+			printf '\n'; ((drawn++))
+			[[ $ok == [yY] ]] || return 1
+		fi
+		# The list may have gone stale while it was open: a session renamed, closed, or
+		# an agent started in it. Close only if each is still what the question named.
+		fresh
+		for j in "${!ids[@]}"; do
+			at "${ids[$j]}" && [[ ${S_NAME[$AT]}$'\t'${S_AGENTS[$AT]} == "${was[$j]}" ]] && continue
+			note="sessions changed while the list was open; nothing closed, here they are now"
+			return 1
+		done
+	}
+	# close: kill the sessions confirm chose, by id; tmux-revive's close hook saves
+	# without them, so they stay closed after a restart.
+	close() {
+		for i in ${ids[@]+"${ids[@]}"}; do tm kill-session -t "$i" 2>/dev/null; done
+		fresh
+	}
+	drain
+	while :; do
+		draw
+		IFS= read -rsn1 k || k=q
+		n=${#S_NAME[@]}
+		case $k in
+		$'\e')
+			r=""
+			IFS= read -rsn2 -t 0.05 r
+			case $r in
+			'[A' | OA) ((sel > 0)) && ((sel--)) ;;
+			'[B' | OB) ((sel < n - 1)) && ((sel++)) ;;
+			'') leave; return 1 ;;
+			esac
+			;;
+		k) ((sel > 0)) && ((sel--)) ;;
+		j) ((sel < n - 1)) && ((sel++)) ;;
+		[1-9]) ((k <= n)) && sel=$((k - 1)) ;;
+		q) leave; return 1 ;;
+		n) leave; tmx new-session ;;
+		'')
+			((n)) || { leave; tmx new-session; }
+			leave
+			attach "${S_ID[$sel]}"
+			;;
+		' ')
+			((n)) || continue
+			if [[ -n ${mark[$sel]:-} ]]; then unset "mark[$sel]"; else mark[$sel]=1; fi
+			((sel < n - 1)) && ((sel++))
+			;;
+		x)
+			((n)) || continue
+			if ((${#mark[@]})); then set -- "${!mark[@]}"; else set -- "$sel"; fi
+			if confirm "$@"; then close; else note=${note:-nothing closed}; fi
+			;;
+		a)
+			((n > 1)) || continue
+			set --
+			for i in "${!S_NAME[@]}"; do ((i == sel)) || set -- "$@" "$i"; done
+			r=${S_ID[$sel]}
+			if confirm "$@" && at "$r"; then
+				close
+				leave
+				tmx attach-session -t "$r"
+			fi
+			note=${note:-nothing closed}
+			;;
+		esac
+	done
+}
+
+# A plain click on a link in the panel opens it in your browser (revive.tmux binds the click to
+# `_open-link PANE X Y`). The panel shows what agents print, so the link is read off the pane's
+# screen here and never passed in: only an http(s) address of plain URL characters, handed to
+# the opener as one argument. Nothing happens without one, without a desktop to open it on, or
+# in root's tmux, which would open it as root.
+LINKC='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!&()*+,;=%'
+LINKB='│║┃▕▏▐▌▲▼░▒▓█' # what the panel draws at a box's edges: its border and scroll bar
+lc() { [[ -n $1 && $LINKC == *"$1"* ]]; } # lc CHAR: a URL character
+lw() {                                     # lw CHAR -> LW: the cells it takes on screen
+	local n
+	printf -v n %d "'$1"
+	if ((n < 0x300)); then LW=1
+	elif ((n <= 0x36f || (n >= 0x200b && n <= 0x200f) || (n >= 0xfe00 && n <= 0xfe0f))); then LW=0
+	elif (((n >= 0x1100 && n <= 0x115f) || (n >= 0x2e80 && n <= 0xa4cf && n != 0x303f) ||
+		(n >= 0xac00 && n <= 0xd7a3) || (n >= 0xf900 && n <= 0xfaff) || (n >= 0xfe30 && n <= 0xfe4f) ||
+		(n >= 0xff00 && n <= 0xff60) || (n >= 0xffe0 && n <= 0xffe6) || (n >= 0x1f300 && n <= 0x1f64f) ||
+		(n >= 0x1f900 && n <= 0x1f9ff) || (n >= 0x20000 && n <= 0x3fffd))); then LW=2
+	else LW=1; fi
+}
+lead() { # lead ROW -> LEAD: where its text starts, past the box's border and any indent
+	local s=$1 k=0
+	while ((k < ${#s})) && [[ ${s:k:1} == [[:space:]] || $LINKB == *"${s:k:1}"* ]]; do ((k++)); done
+	LEAD=$k
+}
+# edge ROW WIDTH -> EDGE: where text running to the row's right edge ends, or -1 when the row
+# doesn't reach it. The panel pads a row to its box, then one blank and the border (a link the
+# panel carried on in the row under it is cut there); a bare row must fill the pane.
+edge() {
+	local s=$1 e=${#1} k c=0
+	while ((e > 0)) && [[ $LINKB == *"${s:e-1:1}"* ]]; do ((e--)); done
+	if ((e == ${#s})); then
+		for ((k = 0; k < e; k++)); do lw "${s:k:1}"; c=$((c + LW)); done
+		((c >= $2)) || { EDGE=-1; return; }
+	elif [[ ${s:e-1:1} == ' ' ]]; then ((e--)); fi
+	EDGE=$e
+}
+open_link() { # open_link PANE X Y
+	local pane=$1 x=$2 y=$3 op h w pid cmd args top bot s i k a b col j o u n st en url
+	local -a R=()
+	[[ $pane =~ ^%[0-9]+$ && $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || return 0
+	[[ $(id -u) == 0 || ${REVIVE_TEST_ROOT:-} == 1 ]] && return 0
+	if [[ $OS == Darwin ]] && command -v open >/dev/null; then op=open
+	elif [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v xdg-open >/dev/null; then op=xdg-open
+	else return 0; fi
+	IFS='|' read -r h w pid cmd < <(tm display-message -p -t "$pane" '#{pane_height}|#{pane_width}|#{@revive-panel}|#{pane_current_command}')
+	[[ $h =~ ^[0-9]+$ && $w =~ ^[0-9]+$ ]] && ((y < h)) || return 0
+	# The panel: the Rust one by its name, the bash one by the mark `tmux-revive panel` left,
+	# while that process is still the panel. A mark it left behind is dropped. A panel a restore
+	# brought back has pane-init.sh's bash in front, so the Rust one goes by its mark there too.
+	if [[ $cmd != tmux-revive-panel ]]; then
+		args=$([[ $pid =~ ^[0-9]+$ ]] && ps -o args= -p "$pid" 2>/dev/null)
+		[[ $args == *bash*/scripts/panel.sh || $args == /*/tmux-revive-panel ]] ||
+			{ tm set-option -p -u -t "$pane" @revive-panel; return 0; }
+	fi
+	# Columns are cells, the text characters: a UTF-8 locale counts each character once.
+	for k in "${LC_ALL:-}" C.UTF-8 C.utf8 en_US.UTF-8; do
+		[[ -n $k ]] || continue
+		LC_ALL=$k s='│'
+		((${#s} == 1)) && break
+	done
+	top=$((y > 6 ? y - 6 : 0)) bot=$((y + 6 < h ? y + 6 : h - 1))
+	mapfile -t R < <(tm capture-pane -p -t "$pane" -S "$top" -E "$bot")
+	j=$((y - top)) s=${R[j]:-} col=0 i=-1
+	for ((k = 0; k < ${#s}; k++)); do
+		lw "${s:k:1}"
+		((x < col + LW)) && { i=$k; break; }
+		col=$((col + LW))
+	done
+	((i >= 0)) && lc "${s:i:1}" || return 0
+	# The run of URL characters under the pointer (u, the click at o in it), carried on from
+	# the row above when it starts this row's text and that row's ran to its edge, and on
+	# into the rows below while it runs to this one's.
+	a=$i b=$((i + 1))
+	while ((a > 0)) && lc "${s:a-1:1}"; do ((a--)); done
+	while ((b < ${#s})) && lc "${s:b:1}"; do ((b++)); done
+	u=${s:a:b-a} o=$((i - a)) n=$j st=$a
+	while ((n > 0)); do
+		lead "${R[n]}"
+		((st == LEAD)) || break
+		((n--))
+		edge "${R[n]}" "$w"
+		((EDGE > 0)) && lc "${R[n]:EDGE-1:1}" || break
+		st=$((EDGE - 1))
+		while ((st > 0)) && lc "${R[n]:st-1:1}"; do ((st--)); done
+		u=${R[n]:st:EDGE-st}$u o=$((o + EDGE - st))
+	done
+	n=$j en=$b
+	while ((n + 1 < ${#R[@]})); do
+		edge "${R[n]}" "$w"
+		((en == EDGE)) || break
+		((n++))
+		lead "${R[n]}"
+		k=$LEAD
+		while ((k < ${#R[n]})) && lc "${R[n]:k:1}"; do ((k++)); done
+		((k > LEAD)) || break
+		u+=${R[n]:LEAD:k-LEAD} en=$k
+	done
+	# The link in it that the click is on: from its http:// or https:// to the next one.
+	url=""
+	for ((k = 0; k <= o; k++)); do
+		[[ ${u:k:7} == http:// || ${u:k:8} == https:// ]] && url=${u:k}
+	done
+	[[ -n $url ]] || return 0
+	k=$((${#u} - ${#url}))
+	for ((j = 7; j < ${#url}; j++)); do [[ ${url:j:7} == http:// || ${url:j:8} == https:// ]] && break; done
+	url=${url:0:j}
+	((o < k + ${#url})) || return 0
+	# Punctuation after it is the sentence's, a closing bracket too unless the link opened it.
+	while :; do
+		case ${url: -1} in
+		[.,\;:!?*]) url=${url%?} ;;
+		')') a=${url//[^(]/} b=${url//[^)]/}; ((${#a} < ${#b})) && url=${url%?} || break ;;
+		']') a=${url//[^[]/} b=${url//[^]]/}; ((${#a} < ${#b})) && url=${url%?} || break ;;
+		*) break ;;
+		esac
+	done
+	[[ $url =~ ^https?://[^/?#]+ ]] && ((${#url} <= 4096)) || return 0
+	if command -v setsid >/dev/null; then setsid -f "$op" "$url" </dev/null >/dev/null 2>&1
+	else
+		nohup "$op" "$url" </dev/null >/dev/null 2>&1 &
+		disown 2>/dev/null
+	fi
+}
+
+case ${1:-wake} in
+_open-link) open_link "${2:-}" "${3:-}" "${4:-}" >/dev/null 2>&1; exit 0 ;;
+wake | open)
+	(($#)) && shift
+	case ${1-} in
+	"")
+		# Inside tmux there is nothing to open; show what's saved instead.
+		[[ -n ${TMUX:-} ]] && exec "$BASH" "$ROOT/scripts/restore.sh" --dry-run
+		start_server
+		sessions
+		((${#S_NAME[@]})) || tmx new-session -A -s 0
+		# One session, or no terminal to ask in: the most recently used one.
+		if ((${#S_NAME[@]} == 1)) || [[ ! -t 0 || ! -t 1 ]]; then
+			attach "${S_ID[0]}"
+		fi
+		pick
+		exit 0
+		;;
+	a | at | att | atta | attac | attach | attach-session) start_server ;;
+	esac
+	tmx "$@"
+	;;
+start) start_server ;;
+uninstall)
+	inst=$ROOT/install.sh
+	[[ ${2:-} == --purge ]] && exec sh "$inst" --purge
+	exec sh "$inst" --uninstall
+	;;
+version)
+	printf 'tmux-revive %s\n' "$(cat "$ROOT/VERSION" 2>/dev/null || echo '(unknown)')"
+	[[ -s $ROOT/INSTALLED ]] && printf 'installed from %s\n' "$(head -n 1 "$ROOT/INSTALLED")"
+	exit 0
+	;;
+update)
+	# The installer replaces the app in place and reapplies the tmux, shell and agent
+	# setup. Snapshots are kept. REVIVE_SOURCE=dir updates from a local checkout.
+	shift
+	pin="" main=0 args=()
+	while (($#)); do
+		case $1 in
+		--version)
+			(($# > 1)) || { echo "tmux-revive: --version wants a version like 1.2.3" >&2; exit 2; }
+			pin=$2
+			shift
+			;;
+		--version=*) pin=${1#*=} ;;
+		--main) main=1 ;;
+		*) args+=("$1") ;;
+		esac
+		shift
+	done
+	pin=${pin#v}
+	[[ -z $pin || $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tmux-revive: --version wants a version like 1.2.3" >&2; exit 2; }
+	((main)) && [[ -n $pin ]] && { echo "tmux-revive: --main or --version, not both" >&2; exit 2; }
+	# No release key in the installed installer yet: there's nothing signed to check, so
+	# follow main as before. Once the key is in, the latest signed release is the default.
+	if grep -q 'REPLACE-WITH-THE-RELEASE-PUBLIC-KEY' "$ROOT/install.sh" 2>/dev/null; then
+		[[ -n $pin ]] && { echo "tmux-revive: --version needs signed releases, and this install has no release key yet" >&2; exit 2; }
+		main=1
+	fi
+	if ((main)) || [[ -z $pin && -n ${REVIVE_REF:-} ]]; then to="${REVIVE_REF:-main} (not signed)"
+	elif [[ -n $pin ]]; then to="release $pin"
+	else to="the latest release"; fi
+	echo "tmux-revive: updating from $(cat "$ROOT/VERSION" 2>/dev/null || echo 'a version from before 1.0.0') to $to"
+	if [[ -n ${REVIVE_SOURCE:-} ]]; then exec sh "$REVIVE_SOURCE/install.sh" ${args[@]+"${args[@]}"}; fi
+	# A release is checked by the installer already here: its key is what a new release
+	# has to be signed with. A freshly downloaded installer would vouch for itself.
+	# REVIVE_REF in the environment is the same explicit opt-out as --main.
+	# _REVIVE_UPDATE: where ssh-keygen can't check a signature, that installer asks whether to
+	# follow main instead, as a fresh install does. It isn't main's, so it writes a yes to this
+	# file and stops, and update goes on as --main, below. Only that file says yes: an exit
+	# status could be any failure's.
+	if ((!main)) && [[ -n $pin || -z ${REVIVE_REF:-} ]]; then
+		yes=$(mktemp) || exit 1
+		trap 'rm -f "$yes"' EXIT
+		REVIVE_REF="" REVIVE_VERSION=$pin _REVIVE_UPDATE=$yes sh "$ROOT/install.sh" ${args[@]+"${args[@]}"}
+		rc=$? said=$(cat "$yes" 2>/dev/null)
+		rm -f "$yes"
+		[[ $said == main ]] || exit "$rc"
+	fi
+	repo=${REVIVE_REPO:-odysseyalive/tmux-revive} ref=${REVIVE_REF:-main}
+	# Pin the commit first and hand it on, so the installer fetched here and the app it
+	# downloads are the same version even if main moves in between.
+	api="https://api.github.com/repos/$repo/commits/$ref"
+	if command -v curl >/dev/null; then sha=$(curl -fsSL -H 'Accept: application/vnd.github.sha' "$api" 2>/dev/null)
+	else sha=$(wget -qO- --header='Accept: application/vnd.github.sha' "$api" 2>/dev/null); fi
+	[[ $sha =~ ^[0-9a-f]{40}$ ]] && ref=$sha # else the installer looks it up itself
+	url="https://raw.githubusercontent.com/$repo/$ref/install.sh"
+	inst=$(mktemp) || exit 1
+	trap 'rm -f "$inst"' EXIT
+	if command -v curl >/dev/null; then curl -fsSL "$url" -o "$inst"; else wget -qO "$inst" "$url"; fi ||
+		{ echo "tmux-revive: download failed: $url" >&2; exit 1; }
+	REVIVE_REF=$ref REVIVE_VERSION="" sh "$inst" ${args[@]+"${args[@]}"}
+	;;
+save) "$BASH" "$ROOT/scripts/save.sh" manual ;;
+restore) shift; "$BASH" "$ROOT/scripts/restore.sh" "$@" ;;
+status) shift; "$BASH" "$ROOT/scripts/restore.sh" --dry-run "$@" ;;
+panel)
+	shift
+	# The live panel in a pane marks it with its pid (this process, from the exec on), so a
+	# click on a link in it opens the link (open_link). Not a popup: $TMUX_PANE is the pane under it.
+	((!$#)) && [[ -n ${TMUX_PANE:-} && -z ${REVIVE_PANEL_POPUP:-} ]] &&
+		tm set-option -p -t "$TMUX_PANE" @revive-panel "$$" >/dev/null 2>&1
+	# The Rust panel (panel-rs) for the live panel and --once, where there is one; what linked
+	# computers and the daemon ask for (--rows --peek --keys --paste --show --asking --running)
+	# is always the bash one's, and REVIVE_PANEL_BASH=1 picks bash.
+	# The installed binary (vendor/bin) was probed by install.sh, so it isn't probed here; a
+	# build in this checkout (panel-rs/target/release) may be stale, so it must answer --probe
+	# with this tree's version. One that fails to exec falls through to bash (execfail).
+	if [[ ${REVIVE_PANEL_BASH:-} != 1 ]] &&
+		{ ((!$#)) || [[ $* == --once || ($# == 3 && $1 == --once && $2 == --snapshot) ]]; }; then
+		shopt -s execfail
+		rs=$ROOT/vendor/bin/tmux-revive-panel
+		[[ -x $rs ]] && exec "$rs" "$@"
+		rs=$ROOT/panel-rs/target/release/tmux-revive-panel
+		[[ -x $rs && $("$rs" --probe 2>/dev/null </dev/null) == "ok $(head -n 1 "$ROOT/VERSION" 2>/dev/null)" ]] &&
+			exec "$rs" "$@"
+	fi
+	exec "$BASH" "$ROOT/scripts/panel.sh" "$@" ;;
+list)
+	DIR=$(revive_dir)
+	cur=$(cd -P "$DIR/last" 2>/dev/null && pwd)
+	for d in $(find "$DIR/snapshots" -mindepth 1 -maxdepth 1 -type d | sort -r); do
+		mark=" "
+		[[ $d == "$cur" ]] && mark="*"
+		jq -r --arg m "$mark" --arg id "${d##*/}" \
+			'"\($m) \($id)  \(.saved_at)  \(.reason)  \([.sessions[].windows[].panes[]] | length) panes, \([.sessions[].windows[].panes[] | select(.kind | test("^(claude|codex|cursor|crush|gemini|opencode)$"))] | length) agents"' \
+			"$d/state.json" 2>/dev/null
+	done
+	;;
+log) tail -n "${2:-30}" "$(revive_dir)/revive.log" ;;
+doctor)
+	ok() { printf '  \033[32mok\033[0m   %s\n' "$*"; }
+	bad() { printf '  \033[31mno\033[0m   %s\n' "$*"; }
+	for c in tmux jq ps; do command -v "$c" >/dev/null && ok "$c" || bad "$c missing (required)"; done
+	for c in systemd-inhibit gdbus; do command -v "$c" >/dev/null && ok "$c" || bad "$c missing: no final save on shutdown, interval saves only"; done
+	if [[ -s $ROOT/CONF ]]; then
+		c=$(head -n 1 "$ROOT/CONF")
+		grep -qF revive.tmux "$c" 2>/dev/null && ok "$c loads tmux-revive" ||
+			bad "$c doesn't load tmux-revive, so a new tmux won't restore: run tmux-revive start to put it back"
+	fi
+	if server_alive; then
+		spid=$(tm display-message -p '#{pid}')
+		pgrep -f "daemon.sh" >/dev/null && ok "daemon running (server $spid)" || bad "daemon not running: is revive.tmux loaded?"
+		systemd-inhibit --list --no-pager 2>/dev/null | grep -q tmux-revive && ok "shutdown/sleep inhibitor held" || bad "no logind inhibitor held"
+		[[ -n $(tm show-hooks -g client-detached 2>/dev/null | grep save.sh) ]] && ok "save-on-detach hook" || bad "save-on-detach hook missing"
+	else
+		bad "no tmux server running"
+	fi
+	command -v agent-say >/dev/null && ok "agent-say on PATH" || bad "agent-say not on PATH"
+	cs=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
+	# Ours name this path (see HOOK_TAG in install.sh).
+	# A second argument asks for a hook in the group with that matcher (compact: after a compaction).
+	has_hook() { jq -e --arg e "$1" --arg m "${2:-}" --arg t tmux-revive/app/scripts/claude-hook.sh \
+		'any(.hooks[$e][]? | select($m == "" or .matcher == $m) | .hooks[]?; (.command? // "") | tostring | contains($t))' "$cs" >/dev/null 2>&1; }
+	if has_hook SessionStart; then
+		ok "Claude Code is told about agent-say when a session starts"
+	else
+		bad "Claude Code isn't told about agent-say ($cs has no tmux-revive hook). Run tmux-revive update to add it"
+	fi
+	if has_hook Stop && has_hook PostToolUse && has_hook SessionStart compact; then
+		ok "Claude Code reports its context left to the panel"
+	else
+		bad "Claude Code doesn't report its context left ($cs has no tmux-revive ctx hook). Run tmux-revive update to add it"
+	fi
+	codex_home=${CODEX_HOME:-$HOME/.codex}
+	if [[ -d $codex_home ]]; then
+		[[ -f $codex_home/rules/agent-say.rules ]] && ok "Codex may run agent-say outside its sandbox" ||
+			bad "Codex can't reach tmux to use agent-say: run tmux-revive update"
+	fi
+	DIR=$(revive_dir)
+	[[ -f $DIR/last/state.json ]] && ok "latest snapshot: $(jq -r .saved_at "$DIR/last/state.json")" || bad "no snapshot yet"
+	;;
+*) sed -n '2,/^[^#]/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac

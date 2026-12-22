@@ -1,0 +1,69 @@
+; The cheat sheet the control panel shows when you press ?. Edit the words freely: the panel
+; wraps them to fit. Lines starting with ; are notes like this one and never show.
+;
+;   .tag text          a line beside the HELP letters at the top (up to two)
+;   = Title            a section heading
+;   - text             a bullet point
+;   1. text            a numbered step
+;   $ command          a command to type, shown as is (never wrapped at spaces)
+;   .box Title         starts a boxed ad; .end closes it. On a wide panel, two boxes in a
+;                      row sit side by side.
+;   .button K Label    a button inside a box: K is the key that presses it. Buttons on
+;                      lines next to each other sit side by side when they fit.
+;   `text`             inside any line: shown like a command
+;   .art NAME          a picture for the section, on the line under its = Title. It sits
+;                      to the right of the section on a wide panel, above the words on a
+;                      narrower one, and is left out when there's no room. The pictures
+;                      are drawn in help.sh: talk, satellite.
+;
+; Every other line is ordinary text. Lines next to each other join into one paragraph, and a
+; blank line starts a new one.
+
+.tag C H E A T   S H E E T
+.tag Turn your computer off and on, type tmux, and it's all back. Your AI agents too.
+
+= Getting around
+
+I'm a vim person, but the arrow keys work everywhere too.
+- `j` and `k` go down and up, same as the arrows. Capital `J` and `K` switch windows, and a number goes straight to that tmux window.
+- `o` opens the pane you picked, and `f` folds a linked computer down to one line. Capital `F` folds them all at once; hit it again to open them back up.
+- Turn [P]eek on to preview a selected session. When a code session asks a question, press [Enter] and answer from the peek window.
+
+= Get your agents talking
+.art talk
+
+I like my agents working together. Revive lets any AI session talk to any other, across Claude accounts and between AI tools like Claude Code, Codex and OpenCode.
+1. Select a session's Tmux pane here and [N]ame it, say shop-dev, so other code sessions can reference it.
+2. In any other session, just mention it by name: "Ask shop-dev to run the tests and tell me what fails." Or send it a [M]essage from here.
+3. When one code session requests to talk to another, [G]rant access in the panel.
+
+= Talk to your servers too
+.art satellite
+
+Got agents on a remote server? I wanted mine right here with the rest.
+1. Open another terminal and ssh into the server.
+2. Install tmux-revive there too, then start tmux.
+3. Back in this panel, [B]ridge it so that its code sessions are discoverable.
+
+As long as tmux keeps running there, its windows show up right here in the Revive panel, even after you close that terminal. [U]pdate Revive on all open sessions. Some user sessions require a manual update.
+
+.box Tame Your AI
+I built Claude Workforce, and Codex Workforce for Codex, because I wanted my AI to get more done and show its work.
+- Ask for several things at once. Each job goes to a helper in the background, and a work list keeps track, so an interruption doesn't lose your place.
+- Every helper proves its work with a check that passes or fails.
+- Plan in auto mode with /blueprint. Nothing gets built until you say so.
+- Hire agents who know their job well, each with its own handbook, so you build a team instead of leaning on one generalist.
+- When a new model comes out, audit your skills and agents so you know what still works and what you can cut.
+.button i Claude Workforce
+.button c Codex Workforce
+.end
+
+.box e2e-proof-mcp
+Out of the box, Claude reads a web page as plain text. I wanted it to see pages the way I do, in a real browser, and to prove its work.
+- Sites built on JavaScript load for Claude just like they load for you.
+- Log in to a site once and Claude can reuse that login in every project. Your password never passes through Claude.
+- Every page it fetches comes back with its author, date and publisher, so citing a source is easy.
+- It writes end-to-end tests for your site, runs them, fixes what breaks and runs them again, so "it works" comes with proof.
+- Already using playwright-mcp? This replaces it: same server under a new name, with more tools.
+.button e Install e2e-proof-mcp
+.end
