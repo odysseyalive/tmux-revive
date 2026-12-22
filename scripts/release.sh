@@ -106,8 +106,12 @@ for pt in $PANEL_TARGETS; do
 	echo "building the panel for $plat ($tr)"
 	# Room in the Mach-O header for rcodesign's signature: zig's linker leaves none for
 	# x86_64 ("insufficient room to write code signature load command").
-	CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names" \
-	CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names" \
+	# And no path of the computer it is built on: the crates' sources read as /cargo.
+	remap="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$remap" \
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$remap" \
+	CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS="$remap -C link-arg=-Wl,-headerpad_max_install_names" \
+	CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="$remap -C link-arg=-Wl,-headerpad_max_install_names" \
 		cargo zigbuild --release --locked --manifest-path "$repo/panel-rs/Cargo.toml" \
 		--target-dir "$repo/panel-rs/target" --target "$tr" ||
 		die "the panel didn't build for $tr; no release without every platform's binary"
@@ -119,6 +123,7 @@ for pt in $PANEL_TARGETS; do
 		rcodesign sign "$out/$b" >/dev/null || die "rcodesign couldn't sign the $plat binary"
 		macho_signed "$out/$b" || die "the $plat binary still has no code signature after rcodesign"
 	fi
+	! LC_ALL=C grep -aqF -- "$HOME/" "$out/$b" || die "the $plat binary has paths of this computer in it ($HOME/)"
 	chmod 0755 "$out/$b"
 	bins+=("$b")
 done
