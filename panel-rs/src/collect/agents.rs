@@ -1969,17 +1969,17 @@ mod tests {
         let mb = d.join("mailbox.md");
         std::fs::write(
             &mb,
-            "## [amish-dev@here -> oa-work@here 2026-11-27T21:21:56Z] #h1.0001 (held: waiting for access)\nhi\n\n\
-             ## [amish-dev -> oa-work 2026-11-27T21:22:04Z] #20261127212204-1\nhi\n\n\
-             ## [amish-dev@here -> oa-work@here 2026-11-27T21:22:05Z] #h1.0001 (delivered)\nhi\n\n\
-             ## [oa-work -> amish-dev 2026-11-27T21:20:00Z] #2\nold\n\n\
+            "## [acorn-dev@here -> qa-work@here 2026-11-27T21:21:56Z] #h1.0001 (held: waiting for access)\nhi\n\n\
+             ## [acorn-dev -> qa-work 2026-11-27T21:22:04Z] #20261127212204-1\nhi\n\n\
+             ## [acorn-dev@here -> qa-work@here 2026-11-27T21:22:05Z] #h1.0001 (delivered)\nhi\n\n\
+             ## [qa-work -> acorn-dev 2026-11-27T21:20:00Z] #2\nold\n\n\
              ## [cx@far -> dr 2026-11-27T21:23:00Z] #h2.0001 (NOT DELIVERED: no)\nx\n\n\
              ## [tr@far -> pw 2026-11-27T21:24:00Z] #3\nx\n\n\
              ## [tmux-revive -> %10 2026-11-27T21:25:00Z] #4\nx\n\n\
              ## [%5 -> pw 2026-11-27T21:26:00Z] #5\nx\n\n\
              ## [pw -> tr@far 2026-11-27T21:27:00Z] #6\nx\n\n\
              ## [pw -> tr@far bad-time] #7\nx\n\n\
-             ## [oa-work -> pw 2026-11-27T21:28:00Z] #8 (no reply)\n(no reply) oa-work finished\n",
+             ## [qa-work -> pw 2026-11-27T21:28:00Z] #8 (no reply)\n(no reply) qa-work finished\n",
         )
         .unwrap();
         let mbb = mb.as_os_str().as_encoded_bytes().to_vec();
@@ -1995,10 +1995,10 @@ mod tests {
         let mut ours: Vec<String> = g.mail_t.iter().map(|(k, v)| format!("t {}={}", String::from_utf8_lossy(k), v)).collect();
         ours.extend(g.mail_s.iter().map(|(k, v)| format!("s {}={}", String::from_utf8_lossy(k), v)));
         ours.extend(g.mail_a.iter().map(|(k, v)| format!("a {}={}", String::from_utf8_lossy(k), v)));
-        assert!(ours.iter().any(|l| l.starts_with("a oa-work pw=")) && !ours.iter().any(|l| l.starts_with("s oa-work pw=")), "{:?}", ours);
+        assert!(ours.iter().any(|l| l.starts_with("a qa-work pw=")) && !ours.iter().any(|l| l.starts_with("s qa-work pw=")), "{:?}", ours);
         ours.sort();
         std::fs::remove_dir_all(&d).ok();
-        assert!(ours.iter().any(|l| l.starts_with("s amish-dev oa-work=")), "{:?}", ours);
+        assert!(ours.iter().any(|l| l.starts_with("s acorn-dev qa-work=")), "{:?}", ours);
         assert_eq!(ours, theirs);
     }
 

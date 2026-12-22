@@ -1,5 +1,5 @@
 //! tmux-revive-panel: the control panel of scripts/panel.sh, ported to Rust with its screen kept
-//! byte for byte (plan/rust-panel-2026-11-23.md).
+//! byte for byte.
 //!
 //!   tmux-revive-panel --once --snapshot FILE   the frame a bash --once draws from that snapshot
 //!   tmux-revive-panel --once                   with REVIVE_PANEL_SNAP=load:FILE, the same, as bash

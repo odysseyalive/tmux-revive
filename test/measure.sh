@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 7.2 of plan/rust-panel-2026-11-23.md: the Rust panel measured against the bash one, on
+# The Rust panel measured against the bash one, on
 # this computer, on a private tmux server with the golden fixtures (never yours). Not part of
 # test/all.sh: it takes several minutes, wants a quiet machine, and loads every core on purpose.
 #

@@ -54,7 +54,7 @@ cur=$(cat VERSION 2>/dev/null) || cur=0.0.0
 kg=$(ssh-keygen '-?' 2>&1) || :
 [[ $kg == *"-Y sign"* ]] || die "needs ssh-keygen with -Y sign (OpenSSH 8.1+)"
 [[ -f $key ]] || die "no signing key at $key (--key PATH or REVIVE_SIGNING_KEY)"
-# The panel binary, built for each platform from the release commit (plan/rust-panel, 6.1):
+# The panel binary, built for each platform from the release commit:
 # Linux against glibc 2.17, macOS ad-hoc signed. A target that fails fails the release.
 PANEL_TARGETS="x86_64-unknown-linux-gnu.2.17:linux-x86_64 aarch64-unknown-linux-gnu.2.17:linux-arm64
 x86_64-apple-darwin:macos-x86_64 aarch64-apple-darwin:macos-arm64"

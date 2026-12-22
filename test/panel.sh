@@ -3,8 +3,8 @@
 # fits the terminal, and that its keys work.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# The panel under test: the bash one, or another that must draw the same (the Rust panel, see
-# plan/rust-panel-2026-11-23.md): PANEL=/path/to/tmux-revive-panel bash test/panel.sh. What
+# The panel under test: the bash one, or another that must draw the same (the Rust
+# panel): PANEL=/path/to/tmux-revive-panel bash test/panel.sh. What
 # linked computers and the daemon run (--rows, --asking...) is the bash one all the same.
 # Where a ps stands in (fakeps, uidps), REVIVE_PANEL_PROCS=ps makes the Rust panel run it, as
 # bash does, rather than read /proc (bash ignores it).
@@ -890,7 +890,7 @@ wait_oc 'opencode *. WORKING *ocw' >/dev/null
 tm send-keys -t work:ocflip Enter
 check "an OpenCode the panel saw end its turn: WAITING ON YOU, though its session was updated two hours ago" "wait_oc 'opencode *◆ WAITING ON YOU *ocw' && sleep 2 && ocls | grep -cE 'opencode *◆ WAITING ON YOU *ocw' >/dev/null && ! ocls | grep -c 'opencode *◇ IDLE' >/dev/null"
 tm kill-session -t oclive
-# One krull-opencode started (issue i1, Francis's pat-nemo: CTX LEFT a dash): always with
+# One krull-opencode started (CTX LEFT was a dash): always with
 # --standalone, its own private server its child, so with no shared service to ask, and its
 # provider, model and context window only in its environment (OPENCODE_CONFIG_CONTENT). How full
 # it is comes from OpenCode's database, his figures here. Stand-ins for the TUI (with and
@@ -983,7 +983,7 @@ KR
 	krtui kr-schema 'OC | Patrician port to web app' krull "$T/kr.json" "XDG_DATA_HOME=$T/krold"
 	# Since Dec 20 krull-opencode runs on the shared service: krull's model and window in the
 	# global config it writes them to (opencode.json), none in its environment (issue i1 again,
-	# Francis's pat-qwen4 after 1.2.82). Its own config's window comes first; an opencode.jsonc
+	# a pane after 1.2.82). Its own config's window comes first; an opencode.jsonc
 	# (comments, which krull-opencode won't write into) isn't read.
 	mkdir -p "$T/krcfg/opencode" "$T/krcfgc/opencode" "$T/krcfgb/opencode"
 	sed 's/1048576/2097152/' "$T/kr.json" >"$T/krcfg/opencode/opencode.json"
@@ -1035,7 +1035,7 @@ KR
 else
 	echo "  SKIPPED a krull OpenCode's context left (no sqlite3)"
 fi
-# An OpenCode question (issue i5, Francis's oc-dev screen, OpenCode 2.4.6): its dialog in its
+# An OpenCode question (OpenCode 2.4.6): its dialog in its
 # box's ┃ with no rule over it, its key hints "↑↓ select  enter submit  esc dismiss", and its
 # highlighted choice marked by colour alone: its number in its label's colour (80;163;181), the
 # others' numbers muted (164;164;164) under labels of their own (222;184;141). He saw WAITING
@@ -1047,10 +1047,10 @@ cat >"$T/ocq.txt" <<'OCQ'
   ┃
   ┃  Which skill copy do you want checked/converted?
   ┃
-  ┃  1. apps-odyssey-alive my-voice
+  ┃  1. apps-harbor-lights my-voice
   ┃     The skill literally named my-voice (10 files, 76K). This is the one your message named.
-  ┃  2. oa-work voice
-  ┃     The skill in the oa-work window's repo (odyssey-alive), named voice, 11 files with messaging-brief.md.
+  ┃  2. qa-work voice
+  ┃     The skill in the qa-work window's repo (harbor-lights), named voice, 11 files with messaging-brief.md.
   ┃  3. Both, side by side
   ┃     Report both, including where the two copies have diverged, before any write.
   ┃  4. Type your own answer
@@ -1064,9 +1064,9 @@ cat >"$T/ocq-draw.sh" <<'OCQ'
 ocq_draw() {
 	local W=$'\e[38;2;255;255;255m' M=$'\e[38;2;164;164;164m' T=$'\e[38;2;222;184;141m' F=$'\e[38;2;80;163;181m' i
 	local b=$'\e[49m  \e[38;2;35;53;60m\e[48;2;9;31;45m┃'"$W"
-	local -a lb=("apps-odyssey-alive my-voice" "oa-work voice" "Both, side by side" "${3:-Type your own answer}")
+	local -a lb=("apps-harbor-lights my-voice" "qa-work voice" "Both, side by side" "${3:-Type your own answer}")
 	local -a ds=("The skill literally named my-voice (10 files, 76K). This is the one your message named."
-		"The skill in the oa-work window's repo (odyssey-alive), named voice, 11 files with messaging-brief.md."
+		"The skill in the qa-work window's repo (harbor-lights), named voice, 11 files with messaging-brief.md."
 		"Report both, including where the two copies have diverged, before any write.")
 	printf '%s\n' $'\e[49m     '"$M→$W ${M}Asked 1 question$W" "$b" "$b  ${M}Questions$W" "$b" "$b  ${T}Which skill copy do you want checked/converted?$W" "$b"
 	for i in 1 2 3 4; do
@@ -1094,7 +1094,7 @@ ocqhi() { bash -c 'e=$'"'"'\e'"'"'
 	F=$2; mapfile -t L < <(sed "s/\x1b\[[0-9;]*m//g" "$2"); qhi %0
 	for i in "${!QHI[@]}"; do printf "%s:%s " "$i" "${QHI[i]}"; done' _ "$ROOT/scripts/panel.sh" "$1"; }
 check "his OpenCode question (esc dismiss) is asking, not waiting" "[[ \$(ocstate $T/ocq.txt) == asking ]]"
-check "its question bold yellow, its choices white, their descriptions and its key hints grey" "o=\$(ocqs $T/ocq.txt) && grep -qxF 'BY|  ┃  Which skill copy do you want checked/converted?' <<<\"\$o\" && grep -qxF 'W|  ┃  1. apps-odyssey-alive my-voice' <<<\"\$o\" && grep -qxF 'W|  ┃  4. Type your own answer' <<<\"\$o\" && grep -qxF 'g|  ┃     The skill in the oa-work window'\''s repo (odyssey-alive), named voice, 11 files with messaging-brief.md.' <<<\"\$o\" && grep -qxF 'g|  ┃  ↑↓ select  enter submit  esc dismiss' <<<\"\$o\" && grep -qxF 'gd|     → Asked 1 question' <<<\"\$o\""
+check "its question bold yellow, its choices white, their descriptions and its key hints grey" "o=\$(ocqs $T/ocq.txt) && grep -qxF 'BY|  ┃  Which skill copy do you want checked/converted?' <<<\"\$o\" && grep -qxF 'W|  ┃  1. apps-harbor-lights my-voice' <<<\"\$o\" && grep -qxF 'W|  ┃  4. Type your own answer' <<<\"\$o\" && grep -qxF 'g|  ┃     The skill in the qa-work window'\''s repo (harbor-lights), named voice, 11 files with messaging-brief.md.' <<<\"\$o\" && grep -qxF 'g|  ┃  ↑↓ select  enter submit  esc dismiss' <<<\"\$o\" && grep -qxF 'gd|     → Asked 1 question' <<<\"\$o\""
 check "the stand-in draws his screen" "[[ \$(sed 's/\x1b\[[0-9;]*m//g' $T/ocq1.ansi) == \"\$(cat $T/ocq.txt)\" ]]"
 check "its highlighted choice, by colour alone, found: 1, then 2; none with no colours" "[[ \$(ocqhi $T/ocq1.ansi) == '6:5 30 ' && \$(ocqhi $T/ocq2.ansi) == '8:5 16 ' && -z \$(ocqhi $T/ocq.txt) ]]"
 # A stand-in OpenCode asking it, his colours, the lit choice under SEL: Up, Down, j and k move
@@ -1137,7 +1137,7 @@ out=$(ocframe)
 check "an OpenCode asking his question: ? NEEDS ANSWER, and counted in asking" "grep -q 'ocq .*opencode *? NEEDS ANSWER' <<<\"\$out\" && grep -q \"\$(grep -c 'NEEDS ANSWER' <<<\"\$out\") asking\" <<<\"\$out\""
 ocqid=$(tm display -p -t work:ocq '#{pane_id}')
 out=$(tm run-shell "HOME=$H PATH=$T/ocbin:\$PATH REVIVE_PANEL_SEL=$ocqid COLUMNS=160 LINES=60 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once")
-check "its question in the peek, its lit choice on the band, no other" "grep -q 'QUESTION · ocq' <<<\"\$(plain <<<\"\$out\")\" && grep -F '1. apps-odyssey-alive my-voice' <<<\"\$out\" | grep -qF '48;5;31m' && ! grep -F '2. oa-work voice' <<<\"\$out\" | grep -qF '48;5;31m' && grep -q 'Which skill copy do you want checked/converted?' <<<\"\$(plain <<<\"\$out\")\""
+check "its question in the peek, its lit choice on the band, no other" "grep -q 'QUESTION · ocq' <<<\"\$(plain <<<\"\$out\")\" && grep -F '1. apps-harbor-lights my-voice' <<<\"\$out\" | grep -qF '48;5;31m' && ! grep -F '2. qa-work voice' <<<\"\$out\" | grep -qF '48;5;31m' && grep -q 'Which skill copy do you want checked/converted?' <<<\"\$(plain <<<\"\$out\")\""
 tm new-session -d -s ocqp -x 160 -y 60 "env HOME=$H PATH=$T/ocbin:\$PATH REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX REVIVE_PANEL_REFRESH=1 $PANEL"
 ocqls() { tm capture-pane -p -t ocqp; }
 wait_ocq() { for _ in $(seq 1 ${2:-40}); do ocqls | grep -cF -- "$1" >/dev/null && return 0; sleep 0.2; done; return 1; }
@@ -1226,10 +1226,10 @@ check "with that command ended (an MCP server still running under it), WAITING O
 # in the usual green. Once the answer is delivered, WAITING ON YOU again.
 tm set-option -p -t work:cl @agent cl-asks
 mv "$AGENT_SAY_MAILBOX" "$T/mailbox.keep" 2>/dev/null
-printf '## [cl-asks -> oa-work %s] #r1\nwhat now?\n\n' "$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)" >"$AGENT_SAY_MAILBOX"
+printf '## [cl-asks -> qa-work %s] #r1\nwhat now?\n\n' "$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)" >"$AGENT_SAY_MAILBOX"
 raw=$(tm run-shell "HOME=$H CLAUDE_CODE_TMPDIR=$T/ltmp COLUMNS=130 LINES=45 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once")
 check "a message it sent in its turn, not answered: WAITING ON AGENT, in the usual green" "grep 'cl-asks' <<<\"\$raw\" | grep -cF $'\e[92m◆ WAITING ON AGENT' >/dev/null"
-printf '## [oa-work -> cl-asks %s] #r2\nthis\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$AGENT_SAY_MAILBOX"
+printf '## [qa-work -> cl-asks %s] #r2\nthis\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$AGENT_SAY_MAILBOX"
 out=$(bgframe)
 check "once the answer is delivered, WAITING ON YOU again" "grep -q 'cl-asks .*claude *◆ WAITING ON YOU' <<<\"\$out\" && ! grep -q 'WAITING ON AGENT' <<<\"\$out\""
 # The session it asked is a pane here too: an answer from it while it keeps working doesn't end
@@ -2108,7 +2108,7 @@ check "and with the cursor on it, it's on it" "[[ \$(qfree) == '1 3 1' ]]"
 # the multi-select's Submit under it and "Chat about this" after the rule.
 printf '%s\n' '←  ☒ Scope  ☒ Cleanup   Submit  →' '' 'Beyond the agent list, what should the README cleanup cover?' '' \
 	'  1. [ ] Agent list only' '     Just fix the supported-agents wording (line 6) and leave the rest as is.' \
-	'  2. [ ] Tighten the prose' '     Trim and smooth the existing sections; voice pass through oa-work before it ships.' \
+	'  2. [ ] Tighten the prose' '     Trim and smooth the existing sections; voice pass through qa-work before it ships.' \
 	'  3. [ ] Fix stale steps' '     Check each key and step (N, G, M, B, U, P, ?) against the current panel and correct anything that has drifted.' \
 	'  4. [ ] Drop the ad sections' '     Remove or shrink the Claude Workforce and playwright-mcp sections at the end.' \
 	'❯ 5. [ ] Type something' '     Submit' "$(printf '─%.0s' {1..46})" '  6. Chat about this' '' \
@@ -2139,7 +2139,7 @@ qftxt() { bash -c 'source <(sed -n "/^question_free() {/,/^}/p" "$1"); QFREE=0 Q
 check "a picked answer's ✔ is left off what its row says" "[[ \$(qftxt $T/qtab4.txt) == '3 0 0|alpha|' ]]"
 # Claude Code 2.1.340's questions (field bug, 2026-12-10): no "Chat about this" under them any
 # more, and the empty free-text choice says "Type something else". Its answer, written in, is
-# the last numbered choice in the box an "Ask" header opens. Francis's tt-dev screen, as it came
+# the last numbered choice in the box an "Ask" header opens. A captured screen, as it came
 # in its peek file, the cursor on the answer he had written:
 cat >"$T/qfield.txt" <<'FIELD'
 
@@ -2162,7 +2162,7 @@ cat >"$T/qfield.txt" <<'FIELD'
 
   ↑/↓ to navigate · enter to submit · ctrl+g to edit in Nvim · esc to cancel
 FIELD
-check "Claude Code 2.1.340, tabs, written in (Francis's screen): the free-text choice, the cursor on it" "[[ \$(qftxt $T/qfield.txt) == '4 1 0|If this works, we need to merge this commit to main and|' && \$(cp $T/qfield.txt $T/msq.txt; msq | head -1) == asking ]]"
+check "Claude Code 2.1.340, tabs, written in: the free-text choice, the cursor on it" "[[ \$(qftxt $T/qfield.txt) == '4 1 0|If this works, we need to merge this commit to main and|' && \$(cp $T/qfield.txt $T/msq.txt; msq | head -1) == asking ]]"
 sed -i 's/^  ❯ 4\. /    4. /; s/^    1\. Commit, don/  ❯ 1. Commit, don/' "$T/qfield.txt"
 check "and with the cursor off it, still the free-text choice, off it" "[[ \$(qftxt $T/qfield.txt) == '4 0 0|If this works, we need to merge this commit to main and|' ]]"
 # One question (captured): the empty choice, the cursor off it and on it; then written in.
@@ -2590,7 +2590,7 @@ check "and the frame is still exactly 140 wide" "[[ \$(awk '{w[length]=1} END{fo
 # prompt typed, an agent-say message, or nothing to tell; one waiting an hour and a half.
 for w in cl-bg cl-stale cl-snap cl-bgask; do far_tm kill-window -t far:$w; done
 far_turn cl-typed "fix the panel please"
-far_turn cl-msg "[agent-msg from=oa-work 02:46Z] hello"
+far_turn cl-msg "[agent-msg from=qa-work 02:46Z] hello"
 far_turn cl-old "an hour and a half ago"
 sed -i 's/"statusUpdatedAt":[0-9]*/"statusUpdatedAt":'"$(($(date +%s) - 5500))"'000/' "$(grep -l '"s-cl-old"' "$T"/rhome/.claude/sessions/*.json)"
 # Two resumed just now, as a restore after a reboot starts them, idle since: their record's
@@ -2612,18 +2612,18 @@ far_back cl-back5 300
 # Four that sent another session a message in the turn you typed: one not answered yet, one
 # answered since, one whose message is still held for access (not sent), and one an hour and a
 # half ago.
-far_turn cl-asks "ask oa-work"
-far_turn cl-told "ask oa-work too"
+far_turn cl-asks "ask qa-work"
+far_turn cl-told "ask qa-work too"
 far_turn cl-held "ask oa-new"
 far_turn cl-oldask "ask, long ago"
 sed -i 's/"statusUpdatedAt":[0-9]*/"statusUpdatedAt":'"$(($(date +%s) - 5500))"'000/' "$(grep -l '"s-cl-oldask"' "$T"/rhome/.claude/sessions/*.json)"
 ago() { date -u -d "-$1 seconds" +%Y-%m-%dT%H:%M:%SZ; }
 mv "$AGENT_SAY_MAILBOX" "$T/mailbox.keep" 2>/dev/null
 {
-	printf '## [cl-asks -> oa-work %s] #r1\nwhat now?\n\n' "$(ago 60)"
-	printf '## [cl-told -> oa-work %s] #r2\nwhat now?\n\n## [oa-work -> cl-told %s] #r3\nthis\n\n' "$(ago 60)" "$(ago 30)"
+	printf '## [cl-asks -> qa-work %s] #r1\nwhat now?\n\n' "$(ago 60)"
+	printf '## [cl-told -> qa-work %s] #r2\nwhat now?\n\n## [qa-work -> cl-told %s] #r3\nthis\n\n' "$(ago 60)" "$(ago 30)"
 	printf '## [cl-held@far.example -> oa-new@far.example %s] #h9.0001 (held: waiting for access)\nhello\n\n' "$(ago 60)"
-	printf '## [cl-oldask -> oa-work %s] #r4\nwhat now?\n\n' "$(ago 5560)"
+	printf '## [cl-oldask -> qa-work %s] #r4\nwhat now?\n\n' "$(ago 5560)"
 } >"$AGENT_SAY_MAILBOX"
 sleep 0.5
 rows=$(CLAUDE_CODE_TMPDIR=$T/rtmp REVIVE_SOCKET=$rsock REVIVE_DIR=$T/remote-data HOME=$T/rhome bash "$ROOT/scripts/panel.sh" --rows)
@@ -2676,7 +2676,7 @@ tm new-window -d -t work -n lboxp "env AGENT_SAY_SSH=$T/fakessh REVIVE_DIR=$REVI
 wait_lb 'cl-idle' && sleep 1.5
 check "REVIVE_PANEL_LOADBOX=0 (the tests' default): no box" "! lbs | grep -c '▓ LOADING ▓' >/dev/null"
 tm kill-window -t work:lboxp
-# The boot Francis hit (i2, 1.2.76): the panel starts with tmux, before the restore tmux starts
+# A boot seen with 1.2.76: the panel starts with tmux, before the restore tmux starts
 # with has made a single pane, and the agents it resumes come up seconds later, each writing a
 # status into its record within seconds. A server of its own, started now, and no
 # REVIVE_PANEL_LOADBOX: the box is up from the panel's first look while the restore is under way
@@ -2846,7 +2846,7 @@ check "--rows: one whose own install can be read: its version, read there" "grep
 check "--rows: the owner's own: owner" "grep -qx \"#user $(rid 0.1) $(id -un) owner\" <<<\"\$rows\""
 check "--rows: the line comes before its row, and a context line still sits right above the row" "grep -A1 \"^#user $(rid as-deploy) \" <<<\"\$rows\" | grep -c $'\x1fas-deploy\x1f' >/dev/null"
 far_tm kill-window -t far:as-root; far_tm kill-window -t far:as-deploy; far_tm kill-window -t far:as-jarvis
-# Francis's case (2026-12-10): your shell in a git repo on a branch, sudo in it, root's program
+# Your shell in a git repo on a branch, sudo in it, root's program
 # in front. tmux can't read root's folder, so it gives your shell's instead: FOLDER and GIT
 # must not show your shell's folder and branch on root's pane. Root's program here: ssh-agent,
 # whose folder can't be read either (it makes itself undumpable), so tmux falls back to the
@@ -3890,7 +3890,7 @@ for c in 80 120 160 200; do
 done
 out=$(uframe none 120 | plain)
 check "at 120 columns USER and VER still show" "grep -q 'l-root *root *\[U\]' <<<\"\$out\""
-# Francis's case on this computer's panel (stand-ins as for --rows, under "other computers").
+# On this computer's panel (stand-ins as for --rows, under "other computers").
 if command -v ssh-agent >/dev/null; then
 	su_pane tm work:lsu l-su
 	su_pane tm work:lsuread l-suread read

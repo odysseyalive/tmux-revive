@@ -498,7 +498,7 @@ agent-say unlink devbox
 ### Two servers, through your computer
 
 Link to two servers and your computer passes messages between them. Each server
-sees the other's panes in `agent-say list` (as `tt-dev@dev  (via laptop)`), and
+sees the other's panes in `agent-say list` (as `qa-dev@dev  (via laptop)`), and
 a plain name works as long as only one pane anywhere has it.
 
 The first time an agent on one server writes to an agent on the other, the message
@@ -547,7 +547,7 @@ marked as coming from another agent, not from you.
 
 Your computer and both servers need this version. What a server sends through your
 computer also follows its own link's limits. `--read-only` holds it in your
-mailbox, and an `--allow` list has to name the far pane as `tt-dev@dev`.
+mailbox, and an `--allow` list has to name the far pane as `qa-dev@dev`.
 
 A Mac can't tell a login over ssh from an agent that left its pane, so there a
 message sent from outside any tmux pane is refused, including what your computer

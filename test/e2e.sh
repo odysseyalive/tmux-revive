@@ -770,7 +770,7 @@ only() { # only NAME...: close every other session, then save
 }
 done_restoring() { [[ $("$REAL_TMUX" -S "$T/sock2" -f /dev/null show-options -gqv @revive-done 2>/dev/null) == 1 ]]; }
 said_so() { grep -qF 'tmux-revive: bringing your sessions back, one moment...' "$T/wake.err"; }
-# Francis's case at his scale: one session of 18 windows and 18 panes, one with a 285 KB scrollback.
+# A large case: one session of 18 windows and 18 panes, one with a 285 KB scrollback.
 # At 15 s the old wake showed a pick list of the restored session and tmux's own, which the
 # restore renames and closes at its end; made in the same second, tmux's own sorted first, and
 # Enter after the restore had finished printed "can't find session: $0".

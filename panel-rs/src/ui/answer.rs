@@ -1702,7 +1702,7 @@ mod tests {
         let boxed = vec!["│ ❯ 1. Yes │", "│   2. Type something │"].into_iter().map(String::from).collect::<Vec<_>>();
         let empty: Vec<String> = Vec::new();
         // Claude Code 2.1.340 (captured): no "Chat about this", "Type something else", the box under
-        // an "Ask" header. Francis's tt-dev screen (2026-12-10), written in, the cursor on it:
+        // an "Ask" header. A captured screen, written in, the cursor on it:
         let rule = "─".repeat(70);
         let field = vec!["● done.", &rule, "  Ask  Commit   Fixtures   Submit", "", "  │ Should I commit it?", "    1. Commit, don't push (Recommended)", "       One commit on the fix branch.", "    2. Commit and push", "       Commit, then push.", "    3. Leave uncommitted", "       Keep the changes.", "  ❯ 4. If this works, we need to merge this commit to main and", "", "  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Nvim · esc to cancel", ""].into_iter().map(String::from).collect::<Vec<_>>();
         let mut field_off = field.clone();

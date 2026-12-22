@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Rust panel is checked against the bash one, frame for frame (plan/rust-panel-2026-11-23.md).
+# The Rust panel is checked against the bash one, frame for frame.
 # Everything runs on private tmux servers and in a folder of its own (never yours):
 #
 #   bash test/panel-golden.sh          all of it: snaps, render, twins

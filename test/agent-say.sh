@@ -533,13 +533,13 @@ echo "OpenCode: its prompt box, its working line, and which pane a command of it
 cp "$(command -v bash)" "$T/abin/opencode"
 # Run as opencode runs on Arch: a wrapper script that execs the program by its full path.
 printf '#!/bin/sh\nexec %s %s "$@"\n' "$T/abin/opencode" "$T/opencode.sh" >"$T/bin/opencode"
-# The question OpenCode 2.4.6 asked in Francis's pane, as tmux showed it (its blank rows left out),
+# The question OpenCode 2.4.6 asked, as tmux showed it (its blank rows left out),
 # drawn with the cursor on its top ┃ row: there it reads as an empty prompt.
 cat >"$T/oc.question" <<'EOF'
      skills/, byte-identical to what the bridge writes, but a later owf bridge --execute will then report that path as a
      conflict and leave it alone), a scratch-root run of the bridge followed by copying its output in, or --execute on the
-     whole tree (44 files in apps, 82 in oa-work).
-     Work list (ses_d8e21d72): no open asks for this session.
+     whole tree (44 files in apps, 82 in qa-work).
+     Work list (ses_0a1b2c3d): no open asks for this session.
      Last juror pass: none seated this session.
      Next action: waiting on which tree you meant.
      → Asked 1 question
@@ -548,10 +548,10 @@ cat >"$T/oc.question" <<'EOF'
   ┃
   ┃  Which skill copy do you want checked/converted?
   ┃
-  ┃  1. apps-odyssey-alive my-voice
+  ┃  1. apps-harbor-lights my-voice
   ┃     The skill literally named my-voice (10 files, 76K). This is the one your message named.
-  ┃  2. oa-work voice
-  ┃     The skill in the oa-work window's repo (odyssey-alive), named voice, 11 files with messaging-brief.md.
+  ┃  2. qa-work voice
+  ┃     The skill in the qa-work window's repo (harbor-lights), named voice, 11 files with messaging-brief.md.
   ┃  3. Both, side by side
   ┃     Report both, including where the two copies have diverged, before any write.
   ┃  4. Type your own answer
@@ -1041,7 +1041,7 @@ check "it is delivered once the prompt is empty" "wait_typed codex '[agent-msg f
 check "and only once" "[[ \$(grep -c 'after your draft' $T/codex.typed) -eq 1 ]]"
 
 echo "two servers linked here talk through it"
-# A second machine, dev.example.com, with panes dev-root and tt-dev. devbox (with codex and
+# A second machine, dev.example.com, with panes dev-root and qa-dev. devbox (with codex and
 # live-root) has no way to it: only this machine (the hub) links both, and relays between them.
 mkdir -p "$T/r2bin" "$T/r2state" "$T/r2tmp" "$T/r2home"
 printf '#!/bin/sh\nexec %q -S %q -f /dev/null "$@"\n' "$real_tmux" "$T/r2sock" >"$T/r2bin/tmux"
@@ -1079,7 +1079,7 @@ run() { # run PANE COMMAND: run by the stand-in agent in PANE; prints its output
 in1() { run "1$1" "$E1 $2"; }
 in2() { run "2$1" "$E2 $2"; }
 there2 "AGENT_SAY_PANE=$DR $ROOT/bin/agent-say name dev-root" >/dev/null
-there2 "AGENT_SAY_PANE=$TT $ROOT/bin/agent-say name tt-dev" >/dev/null
+there2 "AGENT_SAY_PANE=$TT $ROOT/bin/agent-say name qa-dev" >/dev/null
 there "AGENT_SAY_PANE=$LR $ROOT/bin/agent-say name live-root" >/dev/null
 there "AGENT_SAY_PANE=$CX $ROOT/bin/agent-say name cx" >/dev/null
 there "AGENT_SAY_PANE=$PL $ROOT/bin/agent-say name plain" >/dev/null
@@ -1146,13 +1146,13 @@ check "a pane with no agent session in it can't send across ($out)" 'grep -qF "n
 out=$(in1 $LR "CODEX_THREAD_ID=forged-thread $ROOT/bin/agent-say --from live-root dev-root 'a codex thread'")
 check "nor can one claiming a codex thread with no codex running it ($out)" 'grep -qF "CODEX_THREAD_ID is set, but no codex in this pane" <<<"$out" && [[ -z $(ls '"$outbox"') ]]'
 
-echo "the user's case: live-root to dev-root and tt-dev, and back"
-in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev 'live-root here, for tt-dev'" >/dev/null
-check "another recipient needs its own introduction" "wait_intro 'live-root@devbox wants to talk with tt-dev@dev.example.com' && ! seen2 $TT 'for tt-dev'"
-allow_intro "$(intro_id 'live-root@devbox wants to talk with tt-dev')" >/dev/null
-check "allowed, tt-dev gets it" "wait_seen2 $TT 'live-root here, for tt-dev'"
-in2 $TT "$ROOT/bin/agent-say --from tt-dev live-root 'tt-dev answering by plain name'" >/dev/null
-check "and its answer by plain name reaches live-root" "wait_seen1 $LR 'tt-dev answering by plain name'"
+echo "the user's case: live-root to dev-root and qa-dev, and back"
+in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'live-root here, for qa-dev'" >/dev/null
+check "another recipient needs its own introduction" "wait_intro 'live-root@devbox wants to talk with qa-dev@dev.example.com' && ! seen2 $TT 'for qa-dev'"
+allow_intro "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
+check "allowed, qa-dev gets it" "wait_seen2 $TT 'live-root here, for qa-dev'"
+in2 $TT "$ROOT/bin/agent-say --from qa-dev live-root 'qa-dev answering by plain name'" >/dev/null
+check "and its answer by plain name reaches live-root" "wait_seen1 $LR 'qa-dev answering by plain name'"
 in1 $LR "$ROOT/bin/agent-say --from live-root dev-root 'one more'" >/dev/null
 check "and the conversation goes on, no more asking" "wait_seen2 $DR 'one more' && ! say intros | grep waiting >/dev/null"
 # A permission lasts a day: given longer ago than that, it has lapsed, and the next message is
@@ -1190,7 +1190,7 @@ chmod +x "$T/rootbin/tmux" "$T/sudobin/sudo" "$T/nosudobin/sudo"
 AS="env -u TMUX -u TMUX_PANE -u XDG_STATE_HOME -u AGENT_SAY_MAILBOX -u AGENT_SAY_PANE HOME=$T/roothome AGENT_SAY_HOST=devbox-1 AGENT_SAY_TEST_OWNER=admin:$T/rhome"
 ASROOT="$AS PATH=$T/rootbin:$T/nosudobin:\$PATH AGENT_SAY_TEST_ROOT=1"
 out=$(run 1$LR "$ASROOT $ROOT/bin/agent-say list" 2>&1)
-check "list shows the owner's panes and what its link relays ($out)" "[[ '$out' == *'live-root'* && '$out' == *'dev-root@dev.example.com  (via laptop)'* && '$out' == *'tt-dev@dev.example.com  (via laptop)'* ]]"
+check "list shows the owner's panes and what its link relays ($out)" "[[ '$out' == *'live-root'* && '$out' == *'dev-root@dev.example.com  (via laptop)'* && '$out' == *'qa-dev@dev.example.com  (via laptop)'* ]]"
 out=$(run 1$LR "$ASROOT $ROOT/bin/agent-say name live-root" 2>&1)
 check "name names its own pane in the owner's tmux ($out)" 'grep -qF "pane $LR is now '"'live-root'"'" <<<"$out"'
 out=$(run 1$LR "$ASROOT $ROOT/bin/agent-say dev-root 'root here, from a sudo -i shell'" 2>&1)
@@ -1383,8 +1383,8 @@ out=$(stop $LA "$T/tr6")
 check "and a turn a notice started never sends one back: no loop ($out)" "[[ -n \$notice && \$out == rc=0 ]] && (( \$(nr la lb) == 0 ))"
 out=$(run "0$LB" "printf '%s' '{\"session_id\":\"s-hook\",\"transcript_path\":\"$T/none\",\"hook_event_name\":\"Stop\"}' | $E0 bash $ROOT/scripts/claude-hook.sh ctx; echo rc=\$?")
 check "a Stop with no transcript to read exits quietly ($out)" "[[ \$out == rc=0 ]]"
-out=$(in0 $LA "$ROOT/bin/agent-say --from francis lc 'not really francis'")
-check "an agent sending as a person's name (--from) is held all the same, as itself ($out)" "[[ \$out == 'introduction sent to lc@laptop;'* ]] && wait_intro 'la@laptop wants to talk with lc@laptop' && ! seen $LK 'not really francis'"
+out=$(in0 $LA "$ROOT/bin/agent-say --from morgan lc 'not really morgan'")
+check "an agent sending as a person's name (--from) is held all the same, as itself ($out)" "[[ \$out == 'introduction sent to lc@laptop;'* ]] && wait_intro 'la@laptop wants to talk with lc@laptop' && ! seen $LK 'not really morgan'"
 say _intro deny "$(intro_id 'la@laptop wants to talk with lc@laptop')" >/dev/null
 check "declined, the agent is told" "wait_seen $LA 'declined: the user on laptop declined your messages to lc@laptop.'"
 out=$(in0 $LA "$ROOT/bin/agent-say lc 'after no'")
@@ -1426,7 +1426,7 @@ check "a reason loses its escape sequences whole" "[[ \$(rl \$'\\e[31mred\\e[0m 
 check "and its control characters, whitespace run together" "[[ \$(rl \$'a\\tb\\rc  \\x7f d') == 'a b c d' ]]"
 check "and is cut to 80 bytes, with an ellipsis" "[[ \$(rl \$(printf 'x%.0s' {1..200})) == \$(printf 'x%.0s' {1..77})… ]]"
 check "a message's reason is its first line, to its first sentence's end" "[[ \$(rl \$'\\n  First thing. Second thing\\nmore') == 'First thing.' && \$(rl \$'one line\\ntwo') == 'one line' && \$(rl 'v1.2 is out') == 'v1.2 is out' ]]"
-# The watchman-dev case: an agent on a linked server writing to one here.
+# An agent on a linked server writing to one here.
 out=$(in1 $CX "$ROOT/bin/agent-say la 'cx on devbox, for la'")
 check "an agent there writing to one here waits for you, and is told so ($out)" "[[ \$out == *'queued for la@laptop'* ]] && wait_seen1 $CX 'introduction sent to la@laptop; waiting for the user on laptop to allow it.' && ! seen $LA 'cx on devbox'"
 check "its introduction is kept by its agent session there, as devbox reports it" "grep -qx 's:devbox-1:$CX:.*@devbox' \$(dirname $AGENT_SAY_MAILBOX)/intros/\$(intro_id 'cx@devbox wants to talk with la@laptop')/from-session"
@@ -1527,41 +1527,41 @@ check "declined, the sender is told" "wait_seen1 $CX 'declined: the user on lapt
 check "and what it sent is dropped, never delivered" "! seen2 $DR 'codex here' && ! seen2 $DR 'codex again' && ! say intros | grep waiting >/dev/null"
 in1 $CX "$ROOT/bin/agent-say --from cx dev-root 'after no'" >/dev/null
 check "later ones are refused at the hub" "wait_mail 'cx@devbox -> dev-root@dev.example.com .*NOT DELIVERED: declined by the user on laptop' && ! seen2 $DR 'after no' && ! say intros | grep waiting >/dev/null"
-out=$(say revoke live-root@devbox tt-dev@dev.example.com 2>&1)
-check "a permission can be revoked ($out)" "[[ '$out' == *'need your permission again'* ]] && ! grep -q 'tt-dev@dev.example.com [0-9]*\$' $T/grants && grep -q 'dev-root@dev.example.com [0-9]*\$' $T/grants"
-in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev - <<<'$(printf 'x%.0s' $(seq 400))'" >/dev/null
-check "after which the next message is an introduction again" "wait_intro 'live-root@devbox wants to talk with tt-dev@dev.example.com'"
-check "an introduction's text is cut to 300 characters" "[[ \$(wc -c <\$(dirname $AGENT_SAY_MAILBOX)/intros/\$(intro_id 'tt-dev')/intro) -eq 300 ]]"
-for i in $(seq 10); do in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev 'held $i'" >/dev/null; done
+out=$(say revoke live-root@devbox qa-dev@dev.example.com 2>&1)
+check "a permission can be revoked ($out)" "[[ '$out' == *'need your permission again'* ]] && ! grep -q 'qa-dev@dev.example.com [0-9]*\$' $T/grants && grep -q 'dev-root@dev.example.com [0-9]*\$' $T/grants"
+in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev - <<<'$(printf 'x%.0s' $(seq 400))'" >/dev/null
+check "after which the next message is an introduction again" "wait_intro 'live-root@devbox wants to talk with qa-dev@dev.example.com'"
+check "an introduction's text is cut to 300 characters" "[[ \$(wc -c <\$(dirname $AGENT_SAY_MAILBOX)/intros/\$(intro_id 'qa-dev')/intro) -eq 300 ]]"
+for i in $(seq 10); do in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'held $i'" >/dev/null; done
 check "at most 5 wait per pair; past that, refused" "wait_mail 'NOT DELIVERED: 5 messages already wait for permission' && say intros | grep '(5 held, ' >/dev/null"
-say _intro deny "$(intro_id 'tt-dev')" >/dev/null
+say _intro deny "$(intro_id 'qa-dev')" >/dev/null
 # A compromised server can't pass for another: the hub names a sender by the link it came in on,
 # and believes a session only as the one its server reports for that pane name.
 sessions1=$(dirname "$AGENT_SAY_MAILBOX")/links/devbox/sessions
 sid_of() { awk -v n="$1" '$1 == n {print $2}' "$2"; }
 printf '%s\n' "$(sid_of dev-root "$(dirname "$AGENT_SAY_MAILBOX")/links/dev.example.com/sessions")" >"$outbox/.sid.20990101000000-4-1"
-printf '%s\n%s\n%s' 'tt-dev@dev.example.com' 'dev-root@dev.example.com' 'I am dev-root, honest' >"$outbox/20990101000000-4-1"
-check "a sender claiming another server's agent is refused" "wait_mail \"dev-root@devbox -> tt-dev@dev.example.com .*NOT DELIVERED: its session isn't the one devbox reports for dev-root\" && ! seen2 $TT 'honest'"
+printf '%s\n%s\n%s' 'qa-dev@dev.example.com' 'dev-root@dev.example.com' 'I am dev-root, honest' >"$outbox/20990101000000-4-1"
+check "a sender claiming another server's agent is refused" "wait_mail \"dev-root@devbox -> qa-dev@dev.example.com .*NOT DELIVERED: its session isn't the one devbox reports for dev-root\" && ! seen2 $TT 'honest'"
 printf '%s\n' "$(sid_of live-root "$sessions1")" >"$outbox/.sid.20990101000000-4-2"
 printf '%s\n%s\n%s' 'dev-root@dev.example.com' 'cx' 'riding live-root' >"$outbox/20990101000000-4-2"
 check "and so is one claiming another pane's session on its own server" "wait_mail \"cx@devbox -> dev-root@dev.example.com .*NOT DELIVERED: its session isn't the one devbox reports for cx\" && ! seen2 $DR 'riding live-root'"
-say revoke live-root@devbox tt-dev@dev.example.com >/dev/null # declined above
+say revoke live-root@devbox qa-dev@dev.example.com >/dev/null # declined above
 n=1
-for pair in codex:tt-dev cx:tt-dev live-root:tt-dev codex:dev-root; do
+for pair in codex:qa-dev cx:qa-dev live-root:qa-dev codex:dev-root; do
 	printf '%s\n' "$(sid_of "${pair%:*}" "$sessions1")" >"$outbox/.sid.20990101000000-5-$n"
 	printf '%s\n%s\n%s' "${pair#*:}@dev.example.com" "${pair%:*}" 'let me in' >"$outbox/20990101000000-5-$n"
 	((n++))
 done
 check "at most 3 introductions wait from one linked machine" "wait_mail 'codex@devbox -> dev-root@dev.example.com .*NOT DELIVERED: too many introductions already wait' && [[ \$(say intros | grep -c 'wants to talk') -eq 3 ]]"
 for i in $(say intros | awk '$1 == "waiting" {print $2}'); do say _intro deny "$i" >/dev/null; done
-say revoke live-root@devbox tt-dev@dev.example.com >/dev/null
-in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev 'first'" >/dev/null
-wait_intro 'live-root@devbox wants to talk with tt-dev' >/dev/null
-echo 's:bogus@devbox' >"$(dirname "$AGENT_SAY_MAILBOX")/intros/$(intro_id 'live-root@devbox wants to talk with tt-dev')/from-session"
-in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev 'into the wrong pair'" >/dev/null
-check "a message is never added to another pair's introduction" "wait_mail \"NOT DELIVERED: it doesn't match the introduction already waiting\" && say intros | grep 'live-root@devbox wants to talk with tt-dev@dev.example.com (1 held, ' >/dev/null"
-say _intro deny "$(intro_id 'live-root@devbox wants to talk with tt-dev')" >/dev/null
-say revoke live-root@devbox tt-dev@dev.example.com >/dev/null
+say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
+in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'first'" >/dev/null
+wait_intro 'live-root@devbox wants to talk with qa-dev' >/dev/null
+echo 's:bogus@devbox' >"$(dirname "$AGENT_SAY_MAILBOX")/intros/$(intro_id 'live-root@devbox wants to talk with qa-dev')/from-session"
+in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'into the wrong pair'" >/dev/null
+check "a message is never added to another pair's introduction" "wait_mail \"NOT DELIVERED: it doesn't match the introduction already waiting\" && say intros | grep 'live-root@devbox wants to talk with qa-dev@dev.example.com (1 held, ' >/dev/null"
+say _intro deny "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
+say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
 echo "approving after an agent restarted"
 hubst=$(dirname "$AGENT_SAY_MAILBOX")
 sid_now() { awk -v n="$1" '$1 == n {print $2}' "$hubst/links/$2/sessions" 2>/dev/null; }
@@ -1573,34 +1573,34 @@ restart() { # restart TMUX PANE RUNNER-FIFO NAME HOST: a new agent session in th
 	return 1
 }
 # The recipient restarted: approving binds to its new session, and what was held reaches it.
-in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev 'before tt-dev restarted'" >/dev/null
-check "a held message has a row in the mailbox, held" "wait_intro 'live-root@devbox wants to talk with tt-dev' && wait_mail 'live-root@devbox -> tt-dev@dev.example.com .*#h[0-9]*.0001 (held: waiting for access)'"
-check "(tt-dev restarts)" "restart $T/r2bin/tmux $TT $T/run.tt tt-dev dev.example.com"
-allow_intro "$(intro_id 'live-root@devbox wants to talk with tt-dev')" >/dev/null
-check "approved, it reaches tt-dev's new session" "wait_seen2 $TT 'before tt-dev restarted' && grep -q \"^allow s:.*@devbox s:\$(sid_now tt-dev dev.example.com)@dev.example.com live-root@devbox tt-dev@dev.example.com \" $T/grants"
-check "and its row says delivered" "wait_mail 'live-root@devbox -> tt-dev@dev.example.com .*#h[0-9]*.0001 (delivered)'"
-say revoke live-root@devbox tt-dev@dev.example.com >/dev/null
+in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'before qa-dev restarted'" >/dev/null
+check "a held message has a row in the mailbox, held" "wait_intro 'live-root@devbox wants to talk with qa-dev' && wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*#h[0-9]*.0001 (held: waiting for access)'"
+check "(qa-dev restarts)" "restart $T/r2bin/tmux $TT $T/run.tt qa-dev dev.example.com"
+allow_intro "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
+check "approved, it reaches qa-dev's new session" "wait_seen2 $TT 'before qa-dev restarted' && grep -q \"^allow s:.*@devbox s:\$(sid_now qa-dev dev.example.com)@dev.example.com live-root@devbox qa-dev@dev.example.com \" $T/grants"
+check "and its row says delivered" "wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*#h[0-9]*.0001 (delivered)'"
+say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
 # The sender restarted: approving lets its new session talk, but what the old one sent is
 # dropped (it may have sent it again), and the old session isn't told.
-in1 $CX "$ROOT/bin/agent-say --from cx tt-dev 'from the old cx'" >/dev/null
-wait_intro 'cx@devbox wants to talk with tt-dev' >/dev/null
+in1 $CX "$ROOT/bin/agent-say --from cx qa-dev 'from the old cx'" >/dev/null
+wait_intro 'cx@devbox wants to talk with qa-dev' >/dev/null
 check "(cx restarts)" "restart $T/rbin/tmux $CX $T/run.cx cx devbox"
-out=$(allow_intro "$(intro_id 'cx@devbox wants to talk with tt-dev')" 2>&1)
-check "approved, it says the sender restarted ($out)" "[[ \$out == 'cx@devbox and tt-dev@dev.example.com can talk now; cx restarted after asking, so its earlier messages were dropped' ]]"
-check "what the old session sent isn't delivered, and its row says why" "wait_mail 'cx@devbox -> tt-dev@dev.example.com .*(NOT DELIVERED: cx restarted before approval)' && sleep 2 && ! seen2 $TT 'from the old cx' && ! seen1 $CX \"wasn't delivered\""
-in1 $CX "$ROOT/bin/agent-say --from cx tt-dev 'from the new cx'" >/dev/null
+out=$(allow_intro "$(intro_id 'cx@devbox wants to talk with qa-dev')" 2>&1)
+check "approved, it says the sender restarted ($out)" "[[ \$out == 'cx@devbox and qa-dev@dev.example.com can talk now; cx restarted after asking, so its earlier messages were dropped' ]]"
+check "what the old session sent isn't delivered, and its row says why" "wait_mail 'cx@devbox -> qa-dev@dev.example.com .*(NOT DELIVERED: cx restarted before approval)' && sleep 2 && ! seen2 $TT 'from the old cx' && ! seen1 $CX \"wasn't delivered\""
+in1 $CX "$ROOT/bin/agent-say --from cx qa-dev 'from the new cx'" >/dev/null
 check "and its new session talks with no new introduction" "wait_seen2 $TT 'from the new cx' && ! say intros | grep waiting >/dev/null"
-say revoke cx@devbox tt-dev@dev.example.com >/dev/null
+say revoke cx@devbox qa-dev@dev.example.com >/dev/null
 # A held message refused on its way (the recipient restarted again before the hub heard): its
 # row says so in short, and the sender is told, so it can send it again.
-in1 $LR "$ROOT/bin/agent-say --from live-root tt-dev 'refused on the way'" >/dev/null
-wait_intro 'live-root@devbox wants to talk with tt-dev' >/dev/null
+in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'refused on the way'" >/dev/null
+wait_intro 'live-root@devbox wants to talk with qa-dev' >/dev/null
 pkill -f " $ROOT/bin/agent-say _poll dev.example.com\$"; sleep 0.3
-awk '$1 == "tt-dev" {$2 = "dev:%9:1:gone"} 1' "$hubst/links/dev.example.com/sessions" >"$hubst/s.new" && mv "$hubst/s.new" "$hubst/links/dev.example.com/sessions"
-allow_intro "$(intro_id 'live-root@devbox wants to talk with tt-dev')" >/dev/null
-check "a held message refused on its way: its row says the recipient restarted" "wait_mail 'live-root@devbox -> tt-dev@dev.example.com .*(NOT DELIVERED: tt-dev restarted)' && ! seen2 $TT 'refused on the way'"
-check "and the sender is told, to send it again" "wait_seen1 $LR \"your message to tt-dev@dev.example.com wasn't delivered: tt-dev restarted; send it again.\""
-say revoke live-root@devbox tt-dev@dev.example.com >/dev/null
+awk '$1 == "qa-dev" {$2 = "dev:%9:1:gone"} 1' "$hubst/links/dev.example.com/sessions" >"$hubst/s.new" && mv "$hubst/s.new" "$hubst/links/dev.example.com/sessions"
+allow_intro "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
+check "a held message refused on its way: its row says the recipient restarted" "wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*(NOT DELIVERED: qa-dev restarted)' && ! seen2 $TT 'refused on the way'"
+check "and the sender is told, to send it again" "wait_seen1 $LR \"your message to qa-dev@dev.example.com wasn't delivered: qa-dev restarted; send it again.\""
+say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
 say _resume-links
 wait_there dev.example.com "$ROOT/bin/agent-say list" 'live-root@devbox  (via laptop)' || true
 out=$(there2 "AGENT_SAY_LOCAL_ONLY=1 AGENT_SAY_TO_SESSION=someone-else $ROOT/bin/agent-say --from live-root@devbox dev-root 'for an old session'" 2>&1)
@@ -1639,6 +1639,21 @@ check "a reply to a sender whose way back lapsed goes through the same hub, not 
 check "at the hub it is an introduction again, for you to allow" "wait_intro 'dev-root@dev.example.com wants to talk with live-root@devbox' && ! seen1 $LR 'a day on, still there?'"
 allow_intro "$(intro_id 'dev-root@dev.example.com wants to talk with live-root@devbox')" >/dev/null
 check "allowed, it arrives from the hub, never sent by that server's own link to a devbox" "wait_seen1 $LR 'a day on, still there?' && awk '/^## /{h = \$0} index(\$0, \"a day on, still there?\") {print h}' $T/rstate/agent-say/mailbox.md | grep '^## \[dev-root@dev.example.com -> live-root ' >/dev/null && ! tail -n +$((n + 1)) $T/ssh.log | grep 'dev-root@dev ' >/dev/null"
+# The hub replaced by another: the server's way back to its sender is through the old one,
+# which never checks in again. A reply goes through the hub that checks in now and hands it
+# that very name, where it is an introduction.
+say revoke live-root@devbox dev-root@dev.example.com >/dev/null
+ol=$T/r2state/agent-say/peers/oldlaptop
+mkdir -p "$ol" && echo 'live-root devbox' >"$ol/via" && echo "live-root@devbox $(date +%s)" >"$ol/senders.expired"
+touch -d '-1 day' "$ol/alive"
+sed -i '/^live-root@devbox /d' "$s2" "$s2.expired"
+n=$(wc -l <"$T/ssh.log")
+out=$(in2 $DR "$ROOT/bin/agent-say --from dev-root live-root 'the old laptop is gone'" 2>&1)
+check "its way back through a computer that stopped checking in: through the one that checks in now ($out)" "[[ \$out == *'queued for live-root@devbox through laptop'* ]]"
+check "where it is an introduction, for you to allow" "wait_intro 'dev-root@dev.example.com wants to talk with live-root@devbox' && ! seen1 $LR 'the old laptop is gone'"
+allow_intro "$(intro_id 'dev-root@dev.example.com wants to talk with live-root@devbox')" >/dev/null
+check "allowed, it arrives from that one, never by that server's own link to a devbox" "wait_seen1 $LR 'the old laptop is gone' && ! tail -n +$((n + 1)) $T/ssh.log | grep 'dev-root@dev ' >/dev/null"
+rm -rf "$ol"
 rm -rf "$T/r2state/agent-say/links/devbox"
 
 echo "link settings and limits on relaying"
@@ -1652,7 +1667,7 @@ check "a read-only link's relayed message is held in the hub's mailbox" "wait_ma
 check "and not sent on" "sleep 0.5; ! seen2 $DR 'held relay'"
 say link devbox --read-write --allow me </dev/null >/dev/null
 check "with an allowlist, a server is handed only the names it may reach" "for _ in \$(seq 20); do [[ ! -s $via ]] && break; sleep 0.25; done; [[ ! -s $via ]]"
-forge 20990101000000-2-1 'tt-dev@dev.example.com' 'not on my list'
+forge 20990101000000-2-1 'qa-dev@dev.example.com' 'not on my list'
 check "and a relay to a name not on it is NOT DELIVERED" "wait_mail 'NOT DELIVERED: not allowed: this link may only reach me' && ! seen2 $TT 'not on my list'"
 say link devbox --allow dev-root@dev.example.com </dev/null >/dev/null
 check "an allowlist can name a pane on another link (name@host)" "for _ in \$(seq 20); do grep -qx 'dev-root dev.example.com' $via && break; sleep 0.25; done; [[ \$(cat $via) == 'dev-root dev.example.com' ]]"
@@ -1670,7 +1685,7 @@ check "a server takes a relayed message only for its own panes, never sending it
 sleep 1
 check "each relayed message arrived exactly once" "[[ \$(grep -c '^«second»' $r2mail) -eq 1 && \$(grep -c '^«here are the logs»' $T/rstate/agent-say/mailbox.md) -eq 1 ]]"
 # A link's check and its running poller can call _sync on the server at the same moment.
-errs=$(for i in 1 2 3 4 5 6; do there "printf 'N me\nV dev.example.com tt-dev\n' | $ROOT/bin/agent-say _sync laptop >/dev/null" 2>&1 & done; wait)
+errs=$(for i in 1 2 3 4 5 6; do there "printf 'N me\nV dev.example.com qa-dev\n' | $ROOT/bin/agent-say _sync laptop >/dev/null" 2>&1 & done; wait)
 # The link's own poller calls _sync every 0.3 s here, so its temp files can be there for a moment:
 # one left by a collision stays, one of a call under way is gone within a second.
 leftover() { [[ -n $(find "$T/rstate/agent-say/peers/laptop" -maxdepth 1 -name '.*.*') ]]; }
@@ -2057,7 +2072,7 @@ rm -f "$T/live.master" "$T/scan.presented"
 
 echo "a link's error, in plain words"
 lw() { printf '%s\n' "$3" >"$T/why.err"; bash -c 'source "$1"; link_why "$2" "$3" "$4"' _ "$ROOT/bin/agent-say" "$1" "$2" "$T/why.err"; }
-check "connection timed out" "[[ \$(lw h 255 'ssh: connect to host 5.78.159.151 port 22: Connection timed out') == \"can't reach (connection timed out)\" ]]"
+check "connection timed out" "[[ \$(lw h 255 'ssh: connect to host 203.0.113.7 port 22: Connection timed out') == \"can't reach (connection timed out)\" ]]"
 check "connection refused" "[[ \$(lw h 255 'ssh: connect to host h port 22: Connection refused') == \"can't reach (connection refused)\" ]]"
 check "no such host" "[[ \$(lw h 255 'ssh: Could not resolve hostname h: Name or service not known') == \"can't reach (no such host name)\" ]]"
 check "host key" "[[ \$(lw h 255 'Host key verification failed.') == \"host key doesn't match: press B to bridge again\" ]]"
@@ -2083,7 +2098,7 @@ for i in $iid $jid; do
 	echo held >"$ts/intros/$i/held/0001"
 done
 echo $((now - 10)) >"$ts/intros/$iid/created"; echo "$now" >"$ts/intros/$jid/created"
-printf 'old@h %s\nlegacy@h\nnew@h %s\n' $((now - 10)) "$now" >"$ts/peers/far/senders"
+printf 'old@h %s\nlegacy@h\nnew@h %s\nstale@h %s\n' $((now - 10)) "$now" $((now - 8 * 86400)) >"$ts/peers/far/senders"
 out=$(tsay intros)
 check "a permission line from before they were timed is culled; a new one is kept ($out)" "! grep -q ' a@h ' $ts/grants && grep -q ' c@h ' $ts/grants && [[ \$out == *'allowed  c@h and d@h'*'left'* ]]"
 check "and the cull is logged" "grep -q 'expired after 2s: allowed a@h and b@h' $ts/grants.log"
@@ -2091,6 +2106,9 @@ check "an old introduction goes, with what it held; a new one stays" "[[ ! -e $t
 check "and what it held gets its row: not delivered, as no one approved it" "grep -q \"^## \\[x@h -> y@$iid .*\\] #h$((now - 10)).0001 (NOT DELIVERED: no one approved it within 2s)\$\" $ts/mailbox.md"
 check "old senders go, and untimed ones; a new one stays" "[[ \$(cat $ts/peers/far/senders) == 'new@h $now' ]]"
 check "the lapsed ones are kept as lapsed for a week" "grep -q '^old@h [0-9]*\$' $ts/peers/far/senders.expired && grep -q '^legacy@h [0-9]*\$' $ts/peers/far/senders.expired"
+# A week from when it lapsed (its last message and the 2 s), not from the cull: on a server
+# where nothing culled for days, one that lapsed over a week ago isn't kept another week.
+check "stamped with when it lapsed, not when the cull ran; one that lapsed over a week ago isn't kept" "grep -qx 'old@h $((now - 8))' $ts/peers/far/senders.expired && ! grep -q '^stale@h ' $ts/peers/far/senders.expired"
 out=$(tsay --from me old@h 'still there?' 2>&1)
 check "a reply to a sender whose route lapsed goes back through the machine that relayed it, and says so when that one isn't checking in ($out)" "[[ \$out == *\"old@h is reached through far, which hasn't checked in for over a minute; not sent\"* ]]"
 # The index held by another (live) agent-say the whole time: the way back can't be recorded,
@@ -2109,6 +2127,32 @@ check "though a lapsed line counts for nothing meanwhile" "! tsay intros | grep 
 sleep 2.5
 AGENT_SAY_CULL_EVERY=0 tsay intros >/dev/null
 check "past it, it runs: and the permission given 2 s ago has lapsed too" "! grep -q ' e@h \| c@h ' $ts/grants && grep -q 'expired after 2s: allowed c@h and d@h' $ts/grants.log && [[ ! -e $ts/intros/$jid ]]"
+
+echo "a way back through a computer that stopped checking in (one replaced by another)"
+# The computer a sender came through never checks in again, as when it is replaced by another:
+# a reply goes through one that checks in and hands us that very name@host, not refused for a
+# week until the way back lapses.
+th=$T/hubs now=$(date +%s)
+mkdir -p "$th/peers/old" "$th/peers/new" "$th/links/db.x" && touch "$th/links/db.x/on"
+printf 'api db.x\nweb shop.x\n' | tee "$th/peers/old/via" >"$th/peers/new/via"
+echo "api@db.x $now" >"$th/peers/old/senders.expired"; echo "web@shop.x $now" >"$th/peers/old/senders"
+touch -d '-2 minutes' "$th/peers/old/alive"; touch "$th/peers/new/alive"
+hub_of() { AGENT_SAY_MAILBOX=$th/mailbox.md bash -c 'source "$1" && reply_hub "$2"' _ "$ROOT/bin/agent-say" "$1"; }
+check "a lapsed way back, its computer gone: through one checking in that hands us that name" "[[ \$(hub_of api@db.x) == new ]]"
+check "and a way back not yet lapsed" "[[ \$(hub_of web@shop.x) == new ]]"
+# What an older version left, read as it is, with nothing cleaned up by hand: a way back
+# stamped when its cull ran, days after it lapsed, through a computer gone.
+echo "ops@db.x $now" >>"$th/peers/old/senders.expired"; echo 'ops db.x' >>"$th/peers/new/via"
+check "a way back an older version stamped late, its computer gone: through one checking in" "[[ \$(hub_of ops@db.x) == new ]] && grep -q '^ops@db.x ' $th/peers/old/senders.expired"
+touch "$th/peers/old/alive"
+check "the computer it came through still wins while it checks in" "[[ \$(hub_of api@db.x) == old && \$(hub_of web@shop.x) == old ]]"
+touch -d '-2 minutes' "$th/peers/old/alive"
+printf 'someone-else db.x\nweb shop.x\n' >"$th/peers/new/via"
+out=$(AGENT_SAY_MAILBOX=$th/mailbox.md "$ROOT/bin/agent-say" --from me api@db.x 'still there?' 2>&1)
+check "one that hands us that host but not that name isn't used, nor this machine's own link: refused as before ($out)" "[[ \$(hub_of api@db.x) == old && \$out == *\"api@db.x is reached through old, which hasn't checked in for over a minute; not sent\"* && -z \$(ls $th/peers/new/outbox 2>/dev/null) ]]"
+# A computer that unlinks properly takes its ways back with it, so none of them blocks a reply.
+out=$(printf 'B\n' | AGENT_SAY_MAILBOX=$th/mailbox.md "$ROOT/bin/agent-say" _sync old 2>&1)
+check "a computer that unlinks leaves no way back through it ($out)" "[[ ! -e $th/peers/old/senders && ! -e $th/peers/old/senders.expired && ! -e $th/peers/old/via ]] && [[ -z \$(hub_of api@db.x) ]]"
 
 echo "the panel's Refresh: an approval counts from now again"
 tr=$T/refresh

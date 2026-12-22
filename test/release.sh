@@ -54,7 +54,7 @@ said() { grep -qF -- "$1" "$T/out"; }
 # does, and otherwise says `rust-panel ARGS`; for macOS a Mach-O header, with a code signature
 # unless CARGO_UNSIGNED is set. CARGO_FAIL=TARGET fails that target. A stand-in rcodesign
 # signs one (turns its load command into LC_CODE_SIGNATURE). The real cross-build is run by
-# hand (plan/rust-panel-2026-11-23.md, Phase 6, As built).
+# hand.
 mkdir -p "$T/cargo" "$T/rcs"
 cat >"$T/cargo/cargo" <<'EOF'
 #!/bin/bash

@@ -1534,8 +1534,9 @@ relay_for() {
 # calls them): an answer to one goes back through that machine, never by this machine's
 # own idea of that host. Lines "NAME@HOST WHEN" (epoch seconds of the last one): each lapses a
 # day after its last message, with the rest of what is kept about sessions (cull_sessions);
-# a reply after that still goes back through that machine, never another way (see
-# lapsed_route), and asks your permission there again. Fails, saying so,
+# a reply after that still goes back through that machine (see lapsed_route), and asks your
+# permission there again. Should that machine stop checking in (a laptop replaced), through
+# one that does and hands us that very name@host (reply_hub). Fails, saying so,
 # when it can't be written: the message it came with is then not delivered either.
 remember_sender() { # remember_sender LABEL NAME@HOST
 	local f="$STATE/peers/$1/senders" now
@@ -1564,6 +1565,23 @@ lapsed_route() { # lapsed_route NAME@HOST -> the machine that relayed it here on
 		bw=$w best="$(basename "$d")"
 	done
 	[[ -z $best ]] || echo "$best"
+}
+# The machine a reply to NAME@HOST goes back through: the one that relayed it here (sender_route,
+# else lapsed_route). If that one isn't checking in, the first one that is and hands us that very
+# name@host (in its via, as relay_for takes the first); there your permission is asked as for
+# any first message. Never this machine's own link to HOST, nor one that has HOST but not that
+# name. None checking in: the one remembered, so the send is refused, saying which.
+reply_hub() { # reply_hub NAME@HOST -> that machine, if one relayed it here
+	local hub d
+	hub="$(sender_route "$1")"
+	[[ -n "$hub" ]] || hub="$(lapsed_route "$1")"
+	[[ -n "$hub" ]] || return 0
+	if ! peer_alive "$hub"; then
+		for d in "$STATE"/peers/*/; do
+			peer_alive "$(basename "$d")" && grep -qxF -- "${1%@*} ${1#*@}" "$d/via" 2>/dev/null && { basename "$d"; return 0; }
+		done
+	fi
+	echo "$hub"
 }
 # The session sending this, from the calling process only (its pane, found by walking up
 # from this process), never from the name it says it sends as. Outside tmux: none, so the
@@ -1953,11 +1971,15 @@ cull_sessions() {
 		rm -rf "$d"
 	done
 	# A sender's way back that lapses is kept a week as lapsed (senders.expired, "NAME@HOST
-	# WHEN"), so a reply to it still goes back through that machine, never some other way.
+	# WHEN", WHEN the time it lapsed: its last message and SESSION_TTL, or now for a line with
+	# no time), so a reply to it still goes back through that machine (see reply_hub). One that
+	# lapsed over a week ago, should nothing have culled meanwhile, isn't kept.
 	for f in "$STATE"/peers/*/senders; do
 		[[ -f "$f" ]] || continue
 		{ [[ -f "$f.expired" ]] && awk -v c="$((now - 604800))" '$2 ~ /^[0-9]+$/ && $2 > c' "$f.expired"
-			awk -v c="$cut" -v n="$now" '!($2 ~ /^[0-9]+$/ && $2 > c) {print $1, n}' "$f"; } >"$f.expired.$$" && mv "$f.expired.$$" "$f.expired"
+			awk -v c="$cut" -v n="$now" -v t="$SESSION_TTL" -v w="$((now - 604800))" '
+				$2 ~ /^[0-9]+$/ { if ($2 <= c && $2 + t > w) print $1, $2 + t; next }
+				{ print $1, n }' "$f"; } >"$f.expired.$$" && mv "$f.expired.$$" "$f.expired"
 		awk -v c="$cut" '$2 ~ /^[0-9]+$/ && $2 > c' "$f" >"$f.$$" && mv "$f.$$" "$f"
 	done
 	if [[ -f "$GRANTS.log" ]]; then
@@ -2434,13 +2456,12 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 		valid_name "$name" || die "'$name' is not a pane name"
 		me="$from"
 		[[ "$from" == *@* ]] || from="$from@$LABEL"
-		# Someone a linked machine relayed to us: answer through that machine, whatever this one
-		# itself calls that host. Otherwise a linked machine that checks in with us takes it
-		# from its outbox, or one linked to it sends it on.
-		hub="$(sender_route "$to")"
-		# Relayed here once, by a way back since lapsed: through that same machine, before any
-		# other way is tried. If it isn't checking in, that is said below, and nothing is sent.
-		[[ -n "$hub" ]] || hub="$(lapsed_route "$to")"
+		# Someone a linked machine relayed to us, even by a way back since lapsed: answer through
+		# that machine, whatever this one itself calls that host, or, should it have stopped
+		# checking in, one that does and hands us that very name@host (reply_hub). None that
+		# checks in: that is said below, and nothing is sent. Otherwise a linked machine that
+		# checks in with us takes it from its outbox, or one linked to it sends it on.
+		hub="$(reply_hub "$to")"
 		if [[ -z "$hub" ]]; then
 			if peer_alive "$host"; then
 				# Your permission for it is asked there (its poller, see permit), by the agent
@@ -2477,8 +2498,9 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 		fi
 		# Otherwise hand the message to agent-say on that host over ssh: only a host linked here,
 		# whose connections are bound to the key you confirmed. Any other name@host is someone a
-		# linked machine relayed here once, whose way back lapsed over a week ago (lapsed_route):
-		# never sent to that host directly, by whatever this machine calls it.
+		# linked machine relayed here once, whose way back lapsed over a week ago, or went with
+		# the machine when it unlinked: never sent to that host directly, by whatever this
+		# machine calls it.
 		[[ -f "$STATE/links/$host/on" ]] ||
 			die "can't reach $to. $host isn't linked here, and if $to wrote to you through a linked computer, that route has expired. Ask them to message you again"
 		# From an agent here to one there: your permission first (see permit). The recipient's
@@ -3582,7 +3604,10 @@ case "$cmd" in
 		done
 		if [[ -n "$bye" ]]; then
 			# It unlinked: what we still hold for it won't be fetched. Say so in our mailbox.
+			# The ways back through it go too, so none of them holds a reply to a machine gone.
 			rm -f "$d/alive" "$d/names" "$nn" "$d/via" "$nv"
+			if index_lock; then rm -f "$d/senders" "$d/senders.expired"; index_unlock
+			else echo "agent-say: couldn't clear the ways back through $2, because the permission list is busy" >&2; fi
 			for f in "$d"/outbox/*; do
 				[[ -f "$f" ]] || continue
 				{ read -r mto; read -r mfrom; } <"$f"

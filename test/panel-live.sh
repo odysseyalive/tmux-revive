@@ -63,7 +63,14 @@ tm new-session -d -s live -x 120 -y 50 -c "$T/work" \
 	{ echo "FAIL: couldn't start a tmux server of its own"; exit 1; }
 PIDS=$(tm list-panes -a -F '#{pane_pid}')
 
-if ! wait_for '[Ee]sc to cancel' 90; then
+# Newer ones ask first whether to trust the folder: this one is ours, made above and empty.
+# Its Yes is picked by where the cursor is, not by a count of rows.
+if wait_for 'Trust this folder\?|Pick a fruit\?' 90 && screen | grep -q 'Trust this folder?'; then
+	for _ in 1 2 3; do screen | grep -qE '❯ .*Yes, I trust' && break; keys Down; done
+	screen | grep -qE '❯ .*Yes, I trust' || { echo "FAIL: couldn't pick Yes in claude's folder question"; screen | grep -v '^$' | tail -15; exit 1; }
+	keys Enter
+fi
+if ! wait_for 'Pick a fruit\?' 90 || ! wait_for '[Ee]sc to cancel' 10; then
 	if screen | grep -qiE 'log ?in|not logged|api key|select login|sign in|authenticat'; then
 		echo "SKIPPED: claude isn't logged in"; screen | grep -v '^$' | tail -5; exit 77
 	fi
@@ -85,7 +92,7 @@ check "Esc: no longer asking" "[[ \$(parse) != asking* ]]"
 
 echo "two questions on tabs:"
 tm send-keys -t live -l "$TWO"; sleep 0.5; keys Enter
-if ! wait_for 'Space to toggle' 90; then echo "FAIL: no second question from claude within 90 s"; screen | grep -v '^$' | tail -15; exit 1; fi
+if ! wait_for '[Ss]pace to toggle' 90; then echo "FAIL: no second question from claude within 90 s"; screen | grep -v '^$' | tail -15; exit 1; fi
 check "a multi-select tab: its free-text choice found empty, the cursor off it" "[[ \$(parse) == 'asking 3 0 1|Type something else|' ]]"
 keys Down; keys Down
 check "the cursor on it" "[[ \$(parse) == 'asking 3 1 1|Type something else|' ]]"
