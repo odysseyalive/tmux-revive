@@ -171,7 +171,7 @@ impl G {
                             Some(i) => &to[..i],
                             None => &to[..],
                         };
-                        why = cat(&[t, b" restarted"]);
+                        why = cat(&[t, b" has changed since it was allowed"]);
                     }
                     let why = substr(&why, 0, Some(60)).unwrap_or_default();
                     msg.push(cat(&[GRY, &when, R, b" ", BRED, "✗".as_bytes(), R, b" ", BWHT, from, R, GRY, arrow, R, BWHT, to, R, b" ", BRED, b"not delivered: ", &why, R, b" ", GRY, "· ".as_bytes(), b, R]));

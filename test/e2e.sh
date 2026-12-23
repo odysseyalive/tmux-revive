@@ -191,6 +191,11 @@ mkdir -p "$REVIVE_DIR/snapshots" && chmod 755 "$REVIVE_DIR" && : >"$REVIVE_DIR/r
 # A pane named with agent-say: a pane option, gone with the server unless saved.
 t set-option -p -t work:0.1 @agent scribe
 t set-option -p -t work:0.1 @agent-at 2026-01-02T03:04:05Z
+# The key agent-say's permissions go by (one per tab): kept for a pane with a name or none.
+# The pager's will be held by a pane already there when restore runs: it gets none.
+t set-option -p -t work:0.1 @agent-key tab-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+t set-option -p -t work:0.0 @agent-key tab-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+t set-option -p -t work:1 @agent-key tab-cccccccccccccccccccccccccccccccc
 
 # The Rust panel runs as its own binary, no interpreter: installed in vendor/bin, or a checkout's
 # build. Stand-ins whose argv is just that path (a -- argument: not the live panel), in a tree
@@ -272,6 +277,7 @@ check "panel captured as \`tmux-revive panel\` from its install" "jq -e --arg c 
 check "the Rust panel's binary, installed or a checkout's build, captured as \`tmux-revive panel\`" \
 	"[[ \$(jq --arg c \"$T/inst/bin/tmux-revive panel\" '[.. | objects | select(.kind? == \"program\" and .cmd == \$c)] | length' $state) == 2 ]]"
 check "and with a -- argument it isn't the live panel" "! grep -q 'tmux-revive-panel' $state"
+check "agent-say's tab keys saved, a pane's own" "[[ \$(jq -r '[.sessions[] | select(.name==\"work\") | .windows[] | .panes[] | .agent_key // \"-\"] | join(\" \")' $state) == 'tab-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tab-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tab-cccccccccccccccccccccccccccccccc' ]]"
 check "split pane cwd kept" "jq -e '[.sessions[] | select(.name==\"work\") | .windows[0].panes[].cwd] | index(\"/tmp\")' $state >/dev/null"
 
 if ((AGENTS)); then
@@ -302,6 +308,7 @@ gone "$T/sock"
 pkill -f "$T/bin/claude"
 : >"$T/claude-launches"
 t new-session -d -s 0 "$REVIVE_SHELL" # what a bare `tmux` makes
+t set-option -p -t 0 @agent-key tab-cccccccccccccccccccccccccccccccc # a pane already there holds the pager's key
 t set-option -g default-shell "$REVIVE_SHELL"
 # The Claude Code was at work when it shut down: busy in the snapshot, its turn never ended.
 jq '(.sessions[].windows[].panes[] | select(.kind == "claude") | .detail.status) = "busy"' "$state" >"$T/state.json" && cat "$T/state.json" >"$state"
@@ -325,6 +332,7 @@ check "first window has 2 panes" "[[ \$(t list-panes -t work:0 | wc -l) -eq 2 ]]
 check "layout restored exactly" "[[ \$(t display -p -t work:0 '#{window_layout}' | jq -c '[.L.c[].w]') == '[100,99]' ]]"
 check "claude resumed exactly once, in its project" "[[ \$(wc -l <$T/claude-launches) -eq 1 ]] && grep -q '^$T/proj --resume 11111111-2222-3333-4444-555555555555' $T/claude-launches"
 check "agent-say name and its date restored" "[[ \$(t display -p -t work:0.1 '#{@agent} #{@agent-at}') == 'scribe 2026-01-02T03:04:05Z' && -z \$(t display -p -t work:0.0 '#{@agent}') ]]"
+check "agent-say's tab keys restored, named or not, never one a pane already holds" "[[ \$(t display -p -t work:0.1 '#{@agent-key}') == tab-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && \$(t display -p -t work:0.0 '#{@agent-key}') == tab-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb && -z \$(t display -p -t work:1 '#{@agent-key}') ]]"
 check "scrollback replayed" "t capture-pane -p -t work:0.1 -S -50 | grep -q marker-from-before-reboot"
 check "pager relaunched" "t list-panes -a -F '#{pane_current_command}' | grep -q less"
 check "panel relaunched" "pgrep -f '$ROOT/scripts/panel.sh' >/dev/null || pgrep -fx '$ROOT/(vendor/bin|panel-rs/target/release)/tmux-revive-panel' >/dev/null"
