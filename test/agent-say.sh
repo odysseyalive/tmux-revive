@@ -354,18 +354,19 @@ printf '{"pid":%s,"name":"from-claude","nameSource":"user","status":"idle"}' "$c
 out=$(AGENT_SAY_PANE=$C say name 2>&1)
 check "no name given: the claude session's own name is used" "[[ \$(tmux display -p -t $C '#{@agent}') == from-claude ]]"
 check "and it isn't typed back as a rename" "[[ '$out' != *'will be renamed'* ]]"
-# Its session id, from its record: only when the record is its process's user's own, and kept
-# apart by that user's uid when that isn't this user. The tests are one user: stat and id stand
-# in for a record of someone else's, and a process of someone else's.
+# Which tab it is (session_id): a key made the first time it's needed and kept in the pane's
+# own option, the same whatever the agent's record says (a /clear gives it a new session id).
+# One that isn't a key isn't used: the pane goes by its pid and start, as before keys.
 printf '{"pid":%s,"sessionId":"s-c","status":"idle"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
 sid() { bash -c 'source "$1"; eval "$2"; session_id "$3"' _ "$ROOT/bin/agent-say" "${2:-}" "$1"; }
-check "a session's id is its record's ($(sid $C))" "[[ \$(sid $C) == s-c ]]"
-out=$(sid $C 'stat() { [[ $* == *" /dev/fd/"* ]] && { echo 4242; return; }; command stat "$@"; }')
-check "not from a record that isn't its process's user's own ($out)" "[[ \$out == *':$C:$cpid:'* ]]"
-out=$(sid $C 'id() { [[ $1 == -u ]] && { echo 4242; return; }; command id "$@"; }')
-check "another user's is kept apart by its uid ($out)" "[[ \$out == u$(id -u):s-c ]]"
-out=$(sid $C 'stat() { [[ $* == *" /proc/"* ]] && return 1; command stat "$@"; }; ps() { [[ $* == *uid=* ]] && return 1; command ps "$@"; }')
-check "and with its process's user unknown, none is taken from the file ($out)" "[[ \$out == *':$C:$cpid:'* ]]"
+k1=$(sid $C)
+check "a tab's key is made when first needed, and kept in its pane ($k1)" "[[ \$k1 =~ ^tab-[0-9a-f]{32}\$ && \$(tmux show-options -pqv -t $C @agent-key) == \$k1 && \$(sid $C) == \$k1 ]]"
+printf '{"pid":%s,"sessionId":"s-c2","status":"idle"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
+check "a new session id in its record (a /clear) keeps it" "[[ \$(sid $C) == \$k1 ]]"
+tmux set-option -p -t "$C" @agent-key 'tab-not-a-key'
+out=$(sid $C)
+check "one that isn't a key isn't used ($out)" "[[ \$out == *':$C:$cpid:'* ]]"
+tmux set-option -p -t "$C" @agent-key "$k1"
 printf '{"pid":%s,"name":"from-claude","nameSource":"user","status":"idle"}' "$cpid" >"$HOME/.claude/sessions/$cpid.json"
 # A long line can take its Enter as a new line, as a paste does: the message sits in the prompt
 # unsent. Seen so (still idle, its start still on screen), one more Enter sends it, once.
@@ -1131,7 +1132,7 @@ in1 $LR "$ROOT/bin/agent-say --from live-root dev-root - <<<\$'re: 0123abcd/i7\n
 relayed_re() { "$T/r2bin/tmux" capture-pane -p -J -t $DR -S -200 | grep -q '^\[agent-msg from=live-root@devbox via laptop [0-9][0-9]:[0-9][0-9]Z re=0123abcd/i7\] A message from an agent'; }
 check "a relayed one's re: line goes into its header too, and stays in its text" "wait_seen2 $DR 'relayed, about a task' && for _ in \$(seq 40); do relayed_re && break; sleep 0.25; done; relayed_re && grep -qx '«re: 0123abcd/i7' $r2mail"
 check "its reply instruction says how to answer" "seen2 $DR 'agent-say --from dev-root live-root@devbox'"
-check "the permission is kept, per agent session" "grep -q '^allow s:devbox-1:%[0-9]*:[0-9]*:[A-Za-z0-9]*@devbox s:dev:%[0-9]*:.*@dev.example.com live-root@devbox dev-root@dev.example.com [0-9]*\$' $T/grants"
+check "the permission is kept, per pair of tabs" "grep -Eq '^allow s:tab-[0-9a-f]{32}@devbox s:tab-[0-9a-f]{32}@dev.example.com live-root@devbox dev-root@dev.example.com [0-9]+\$' $T/grants"
 in2 $DR "$ROOT/bin/agent-say --from dev-root live-root@devbox 'here are the logs'" >/dev/null
 check "the answer needs no second introduction" "wait_seen1 $LR '[agent-msg from=dev-root@dev.example.com' && seen1 $LR 'here are the logs' && ! say intros | grep waiting >/dev/null"
 check "and its reply instruction points back across" "seen1 $LR 'agent-say --from live-root dev-root@dev.example.com'"
@@ -1429,7 +1430,7 @@ check "a message's reason is its first line, to its first sentence's end" "[[ \$
 # An agent on a linked server writing to one here.
 out=$(in1 $CX "$ROOT/bin/agent-say la 'cx on devbox, for la'")
 check "an agent there writing to one here waits for you, and is told so ($out)" "[[ \$out == *'queued for la@laptop'* ]] && wait_seen1 $CX 'introduction sent to la@laptop; waiting for the user on laptop to allow it.' && ! seen $LA 'cx on devbox'"
-check "its introduction is kept by its agent session there, as devbox reports it" "grep -qx 's:devbox-1:$CX:.*@devbox' \$(dirname $AGENT_SAY_MAILBOX)/intros/\$(intro_id 'cx@devbox wants to talk with la@laptop')/from-session"
+check "its introduction is kept by its tab there, as devbox reports it" "grep -Eqx 's:tab-[0-9a-f]{32}@devbox' \$(dirname $AGENT_SAY_MAILBOX)/intros/\$(intro_id 'cx@devbox wants to talk with la@laptop')/from-session"
 allow_intro "$(intro_id 'cx@devbox wants to talk with la@laptop')" >/dev/null
 check "allowed, it arrives here" "wait_seen $LA '(introduction, allowed by the user on laptop) cx on devbox, for la'"
 out=$(in0 $LA "$ROOT/bin/agent-say cx 'la answering cx'")
@@ -1562,49 +1563,175 @@ in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'into the wrong pair'" >/de
 check "a message is never added to another pair's introduction" "wait_mail \"NOT DELIVERED: it doesn't match the introduction already waiting\" && say intros | grep 'live-root@devbox wants to talk with qa-dev@dev.example.com (1 held, ' >/dev/null"
 say _intro deny "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
 say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
-echo "approving after an agent restarted"
+echo "approving after an agent restarted: the same tab"
 hubst=$(dirname "$AGENT_SAY_MAILBOX")
 sid_now() { awk -v n="$1" '$1 == n {print $2}' "$hubst/links/$2/sessions" 2>/dev/null; }
-restart() { # restart TMUX PANE RUNNER-FIFO NAME HOST: a new agent session in that pane, once the hub has heard
+restart() { # restart TMUX PANE RUNNER-FIFO NAME HOST: the agent in that pane quits and starts again; the hub still hears the same tab
 	local old
 	old=$(sid_now "$4" "$5")
 	"$1" respawn-pane -k -t "$2" "$T/bin/runner $3"
-	for _ in $(seq 80); do [[ -n $(sid_now "$4" "$5") && $(sid_now "$4" "$5") != "$old" ]] && return 0; sleep 0.25; done
-	return 1
+	sleep 1.5
+	[[ -n $old && $(sid_now "$4" "$5") == "$old" ]]
 }
-# The recipient restarted: approving binds to its new session, and what was held reaches it.
+# The recipient restarted: the same tab, and what was held reaches it.
 in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'before qa-dev restarted'" >/dev/null
 check "a held message has a row in the mailbox, held" "wait_intro 'live-root@devbox wants to talk with qa-dev' && wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*#h[0-9]*.0001 (held: waiting for access)'"
 check "(qa-dev restarts)" "restart $T/r2bin/tmux $TT $T/run.tt qa-dev dev.example.com"
 allow_intro "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
-check "approved, it reaches qa-dev's new session" "wait_seen2 $TT 'before qa-dev restarted' && grep -q \"^allow s:.*@devbox s:\$(sid_now qa-dev dev.example.com)@dev.example.com live-root@devbox qa-dev@dev.example.com \" $T/grants"
+check "approved, it reaches qa-dev, in the same tab" "wait_seen2 $TT 'before qa-dev restarted' && grep -q \"^allow s:.*@devbox s:\$(sid_now qa-dev dev.example.com)@dev.example.com live-root@devbox qa-dev@dev.example.com \" $T/grants"
 check "and its row says delivered" "wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*#h[0-9]*.0001 (delivered)'"
 say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
-# The sender restarted: approving lets its new session talk, but what the old one sent is
-# dropped (it may have sent it again), and the old session isn't told.
+# The sender restarted: the same tab, so what it sent before is delivered too.
+# (Its decline above, for "at most 3 introductions", follows the tab: cleared first.)
+say revoke cx@devbox qa-dev@dev.example.com >/dev/null 2>&1
 in1 $CX "$ROOT/bin/agent-say --from cx qa-dev 'from the old cx'" >/dev/null
 wait_intro 'cx@devbox wants to talk with qa-dev' >/dev/null
 check "(cx restarts)" "restart $T/rbin/tmux $CX $T/run.cx cx devbox"
 out=$(allow_intro "$(intro_id 'cx@devbox wants to talk with qa-dev')" 2>&1)
-check "approved, it says the sender restarted ($out)" "[[ \$out == 'cx@devbox and qa-dev@dev.example.com can talk now; cx restarted after asking, so its earlier messages were dropped' ]]"
-check "what the old session sent isn't delivered, and its row says why" "wait_mail 'cx@devbox -> qa-dev@dev.example.com .*(NOT DELIVERED: cx restarted before approval)' && sleep 2 && ! seen2 $TT 'from the old cx' && ! seen1 $CX \"wasn't delivered\""
+check "approved, what it held is delivered ($out)" "[[ \$out == 'cx@devbox and qa-dev@dev.example.com can talk now; 1 held message delivered' ]]"
+check "what it sent before restarting arrives" "wait_seen2 $TT 'from the old cx' && wait_mail 'cx@devbox -> qa-dev@dev.example.com .*(delivered)'"
 in1 $CX "$ROOT/bin/agent-say --from cx qa-dev 'from the new cx'" >/dev/null
-check "and its new session talks with no new introduction" "wait_seen2 $TT 'from the new cx' && ! say intros | grep waiting >/dev/null"
+check "and it talks on with no new introduction" "wait_seen2 $TT 'from the new cx' && ! say intros | grep waiting >/dev/null"
 say revoke cx@devbox qa-dev@dev.example.com >/dev/null
-# A held message refused on its way (the recipient restarted again before the hub heard): its
-# row says so in short, and the sender is told, so it can send it again.
+# A held message refused on its way (the recipient's name taken by another tab, or an older
+# agent-say there restarted, before the hub heard): its row says so in short, and the sender is
+# told, so it can send it again.
 in1 $LR "$ROOT/bin/agent-say --from live-root qa-dev 'refused on the way'" >/dev/null
 wait_intro 'live-root@devbox wants to talk with qa-dev' >/dev/null
 pkill -f " $ROOT/bin/agent-say _poll dev.example.com\$"; sleep 0.3
 awk '$1 == "qa-dev" {$2 = "dev:%9:1:gone"} 1' "$hubst/links/dev.example.com/sessions" >"$hubst/s.new" && mv "$hubst/s.new" "$hubst/links/dev.example.com/sessions"
 allow_intro "$(intro_id 'live-root@devbox wants to talk with qa-dev')" >/dev/null
-check "a held message refused on its way: its row says the recipient restarted" "wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*(NOT DELIVERED: qa-dev restarted)' && ! seen2 $TT 'refused on the way'"
-check "and the sender is told, to send it again" "wait_seen1 $LR \"your message to qa-dev@dev.example.com wasn't delivered: qa-dev restarted; send it again.\""
+check "a held message refused on its way: its row says the recipient has changed" "wait_mail 'live-root@devbox -> qa-dev@dev.example.com .*(NOT DELIVERED: qa-dev has changed since it was allowed)' && ! seen2 $TT 'refused on the way'"
+check "and the sender is told, to send it again" "wait_seen1 $LR \"your message to qa-dev@dev.example.com wasn't delivered: qa-dev has changed since it was allowed; send it again.\""
 say revoke live-root@devbox qa-dev@dev.example.com >/dev/null
 say _resume-links
 wait_there dev.example.com "$ROOT/bin/agent-say list" 'live-root@devbox  (via laptop)' || true
 out=$(there2 "AGENT_SAY_LOCAL_ONLY=1 AGENT_SAY_TO_SESSION=someone-else $ROOT/bin/agent-say --from live-root@devbox dev-root 'for an old session'" 2>&1)
-check "a message for one agent session isn't typed into a new one in that pane ($out)" "[[ '$out' == *'session in dev-root has changed'* ]] && ! seen2 $DR 'for an old session'"
+check "a message for one tab isn't typed into another that has its name ($out)" "[[ '$out' == *'tab named dev-root has changed'* ]] && ! seen2 $DR 'for an old session'"
+
+echo "permission is per pair of tabs: a /clear or a restart in either asks nothing again"
+# Field case (2026-12-23): two tabs, the same names all day, approved five times, once for each
+# new Claude Code session (a /clear) on one side or the other. Stand-in Claude Codes that run
+# commands as the runners do, with a prompt (> ) drawn again after each line typed into them, so
+# a message is delivered to them as to Claude Code; each has a record, its sessionId what /clear
+# changes. Here (pa, pb, pc), on devbox (pr) and on dev.example.com (pq).
+printf '#!%s\nexec 3<&0\n(while IFS= read -r l <&3; do printf "> "; done) &\nprintf "> "\nwhile :; do IFS= read -r line <"$1" && eval "$line"; done\n' "$T/abin/claude" >"$T/bin/crunner"
+chmod +x "$T/bin/crunner"
+for f in pa pb pc pd pe pr pq; do mkfifo "$T/run.$f"; done
+crun() { echo "$T/bin/crunner $T/run.$1"; }
+PA=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$(crun pa)")
+PB=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$(crun pb)")
+PC=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$(crun pc)")
+PR=$("$T/rbin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$(crun pr)")
+PQ=$("$T/r2bin/tmux" new-window -d -P -F '#{pane_id}' -t r: "$(crun pq)")
+panes PA PB PC PR PQ
+FIFO[0$PA]=$T/run.pa FIFO[0$PB]=$T/run.pb FIFO[0$PC]=$T/run.pc FIFO[1$PR]=$T/run.pr FIFO[2$PQ]=$T/run.pq
+sleep 0.5
+# crec NAME HOME SESSION-ID [STATUS]: that stand-in's record, as Claude Code keeps it (a /clear:
+# a new id; waiting: a dialog open, so a message for it is queued).
+crec() {
+	local p
+	p=$(pgrep -o -f "^$T/abin/claude $T/bin/crunner $T/run.$1\$")
+	mkdir -p "$2/.claude/sessions"
+	printf '{"pid":%s,"sessionId":"%s","status":"%s"}' "$p" "$3" "${4:-idle}" >"$2/.claude/sessions/$p.json"
+}
+crec pa "$HOME" s-pa-1; crec pb "$HOME" s-pb-1; crec pc "$HOME" s-pc-1; crec pr "$T/rhome" s-pr-1; crec pq "$T/r2home" s-pq-1
+for p in PA:pa PB:pb PC:pc; do v=${p%:*}; AGENT_SAY_PANE=${!v} say name "${p#*:}" >/dev/null; done
+there "AGENT_SAY_PANE=$PR $ROOT/bin/agent-say name pr" >/dev/null
+there2 "AGENT_SAY_PANE=$PQ $ROOT/bin/agent-say name pq" >/dev/null
+wait_there devbox "$ROOT/bin/agent-say list" 'pq@dev.example.com' || true
+wait_there dev.example.com "$ROOT/bin/agent-say list" 'pr@devbox' || true
+# no_intro PATTERN: nothing waits that matches it.
+no_intro() { ! say intros | grep -F -- "$1" | grep -q '^waiting'; }
+in0 $PA "$ROOT/bin/agent-say pb 'pa, first'" >/dev/null
+allow_from 'pa@laptop wants to talk with pb@laptop'
+check "(two tabs here, allowed)" "wait_seen $PB 'pa, first'"
+crec pa "$HOME" s-pa-2
+out=$(in0 $PA "$ROOT/bin/agent-say pb 'pa cleared'" 2>&1)
+check "the sender's /clear asks nothing again: delivered ($out)" "[[ \$out == 'sent to pb'* ]] && wait_seen $PB 'pa cleared' && no_intro 'pa@laptop wants'"
+crec pb "$HOME" s-pb-2
+out=$(in0 $PA "$ROOT/bin/agent-say pb 'pb cleared'" 2>&1)
+check "nor the recipient's ($out)" "[[ \$out == 'sent to pb'* ]] && wait_seen $PB 'pb cleared' && no_intro 'pa@laptop wants'"
+out=$(in0 $PB "$ROOT/bin/agent-say pa 'pb answers'" 2>&1)
+check "and the answer goes back as ever ($out)" "[[ \$out == 'sent to pa'* ]] && wait_seen $PA 'pb answers'"
+tmux respawn-pane -k -t "$PA" "$(crun pa)"; sleep 0.5; crec pa "$HOME" s-pa-3
+out=$(in0 $PA "$ROOT/bin/agent-say pb 'pa restarted'" 2>&1)
+check "the agent quit and started again in that tab: delivered ($out)" "[[ \$out == 'sent to pb'* ]] && wait_seen $PB 'pa restarted' && no_intro 'pa@laptop wants'"
+AGENT_SAY_PANE=$PB say name pb2 >/dev/null
+out=$(in0 $PA "$ROOT/bin/agent-say pb2 'to the renamed tab'" 2>&1)
+check "the tab renamed: delivered ($out)" "[[ \$out == 'sent to pb2'* ]] && wait_seen $PB 'to the renamed tab' && no_intro 'pa@laptop wants'"
+check "and the permission's line has its new name" "grep -Eq '^allow s:tab-[0-9a-f]{32}@laptop s:tab-[0-9a-f]{32}@laptop (pa@laptop pb2@laptop|pb2@laptop pa@laptop) [0-9]+\$' $T/grants && ! grep -q ' pb@laptop ' $T/grants"
+out=$(say revoke pa@laptop pb2@laptop 2>&1)
+in0 $PA "$ROOT/bin/agent-say pb2 'after the revoke'" >/dev/null
+check "revoked by its new names, it asks again ($out)" "[[ \$out == *'need your permission again'* ]] && wait_intro 'pa@laptop wants to talk with pb2@laptop' && ! seen $PB 'after the revoke'"
+allow_from 'pa@laptop wants to talk with pb2@laptop'
+wait_seen $PB 'after the revoke' >/dev/null
+awk '$4 == "pa@laptop" || $5 == "pa@laptop" {$6 -= 90000} 1' "$T/grants" >"$T/grants.aged" && mv "$T/grants.aged" "$T/grants"
+in0 $PA "$ROOT/bin/agent-say pb2 'a day on'" >/dev/null
+check "it still lapses a day after it was given" "wait_intro 'pa@laptop wants to talk with pb2@laptop' && ! seen $PB 'a day on'"
+allow_from 'pa@laptop wants to talk with pb2@laptop'
+wait_seen $PB 'a day on' >/dev/null
+# Another pane holding pb2's key (copied by hand, say): neither tab may use the permission.
+PD=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$(crun pd)")
+panes PD
+FIFO[0$PD]=$T/run.pd
+sleep 0.5; crec pd "$HOME" s-pd-1
+AGENT_SAY_PANE=$PD say name pd >/dev/null
+tmux set-option -p -t "$PD" @agent-key "$(tmux show-options -pqv -t "$PB" @agent-key)"
+out=$(in0 $PD "$ROOT/bin/agent-say pa 'pd with a copied key'" 2>&1)
+out2=$(in0 $PA "$ROOT/bin/agent-say pb2 'pb2 shares its key'" 2>&1)
+check "a key two panes hold gets neither of them in ($out / $out2)" "[[ \$out == 'introduction sent'* && \$out2 == 'introduction sent'* ]] && ! seen $PA 'pd with a copied key' && ! seen $PB 'pb2 shares its key'"
+for i in $(say intros | awk '$1 == "waiting" && (/pd@laptop/ || /pb2@laptop/) {print $2}'); do say _intro deny "$i" >/dev/null 2>&1; done
+tmux kill-pane -t "$PD"
+say revoke pd@laptop pa@laptop >/dev/null 2>&1
+# The tab closed, a new one takes its name: it asks.
+tmux kill-pane -t "$PB"
+PE=$(tmux new-window -d -P -F '#{pane_id}' -t s: "$(crun pe)")
+panes PE
+FIFO[0$PE]=$T/run.pe
+sleep 0.5; crec pe "$HOME" s-pe-1
+AGENT_SAY_PANE=$PE say name pb2 >/dev/null
+out=$(in0 $PA "$ROOT/bin/agent-say pb2 'to a new tab by that name'" 2>&1)
+check "a new tab that takes a closed one's name asks again ($out)" "[[ \$out == 'introduction sent to pb2@laptop'* ]] && ! seen $PE 'to a new tab by that name'"
+for i in $(say intros | awk '$1 == "waiting" && /pb2@laptop/ {print $2}'); do say _intro deny "$i" >/dev/null 2>&1; done
+# Held for an introduction, then both tabs cleared before you approve: still the tabs that asked.
+in0 $PA "$ROOT/bin/agent-say pc 'held for pc'" >/dev/null
+wait_intro 'pa@laptop wants to talk with pc@laptop' >/dev/null
+crec pa "$HOME" s-pa-4; crec pc "$HOME" s-pc-2
+out=$(allow_intro "$(intro_id 'pa@laptop wants to talk with pc@laptop')" 2>&1)
+check "a held message is delivered after a /clear in both tabs before approval ($out)" "[[ \$out == 'pa@laptop and pc@laptop can talk now; 1 held message delivered' ]] && wait_seen $PC 'held for pc'"
+# Across a link, each way.
+in0 $PA "$ROOT/bin/agent-say pr 'pa to pr'" >/dev/null
+allow_from 'pa@laptop wants to talk with pr@devbox'
+check "(a tab here and one on devbox, allowed)" "wait_seen1 $PR 'pa to pr'"
+crec pr "$T/rhome" s-pr-2; sleep 1.5 # the next check-in reports devbox's tabs
+out=$(in0 $PA "$ROOT/bin/agent-say pr 'pr cleared'" 2>&1)
+check "a /clear on the linked server asks nothing again: delivered there ($out)" "[[ \$out != *introduction* ]] && wait_seen1 $PR 'pr cleared' && no_intro 'pa@laptop wants'"
+crec pa "$HOME" s-pa-5
+out=$(in1 $PR "$ROOT/bin/agent-say pa@laptop 'pr to pa, both cleared'" 2>&1)
+check "nor one here, for what devbox sends ($out)" "wait_seen $PA 'pr to pa, both cleared' && no_intro 'pr@devbox wants'"
+# Queued while the tab is busy, then a /clear there before it is free: still that tab's.
+crec pa "$HOME" s-pa-6 waiting
+in1 $PR "$ROOT/bin/agent-say pa@laptop 'queued while pa was busy'" >/dev/null
+check "(what devbox sends a busy tab here is queued for it)" "for _ in \$(seq 40); do ls $T/queue/msg.* >/dev/null 2>&1 && break; sleep 0.25; done; ls $T/queue/msg.* >/dev/null 2>&1 && ! seen $PA 'queued while pa was busy'"
+crec pa "$HOME" s-pa-7
+check "a message queued for a busy tab is delivered after a /clear there" "wait_seen $PA 'queued while pa was busy' && no_intro 'pr@devbox wants'"
+crec pc "$HOME" s-pc-3 waiting
+out=$(in0 $PA "AGENT_SAY_TYPING_WAIT=1 $ROOT/bin/agent-say pc 'queued while pc was busy'" 2>&1)
+crec pc "$HOME" s-pc-4
+check "the same for one queued here ($out)" "[[ \$out == *queued* ]] && wait_seen $PC 'queued while pc was busy' && no_intro 'pa@laptop wants'"
+# Relayed by this hub between its two linked servers.
+in1 $PR "$ROOT/bin/agent-say pq 'pr to pq'" >/dev/null
+allow_from 'pr@devbox wants to talk with pq@dev.example.com'
+check "(a tab on devbox and one on dev.example.com, allowed here)" "wait_seen2 $PQ 'pr to pq'"
+crec pr "$T/rhome" s-pr-3; crec pq "$T/r2home" s-pq-2; sleep 1.5
+in1 $PR "$ROOT/bin/agent-say pq 'relayed, both cleared'" >/dev/null
+check "relayed between two servers, after a /clear in both: delivered" "wait_seen2 $PQ 'relayed, both cleared' && no_intro 'pr@devbox wants'"
+in2 $PQ "$ROOT/bin/agent-say pr@devbox 'pq answers through the hub'" >/dev/null
+check "and the other way" "wait_seen1 $PR 'pq answers through the hub' && no_intro 'pq@dev.example.com wants'"
+for p in PA PC PE; do tmux kill-pane -t "${!p}"; done
+"$T/rbin/tmux" kill-pane -t "$PR"; "$T/r2bin/tmux" kill-pane -t "$PQ"
+for g in pa@laptop:pb2@laptop pa@laptop:pc@laptop pa@laptop:pr@devbox pr@devbox:pq@dev.example.com; do say revoke "${g%:*}" "${g#*:}" >/dev/null 2>&1; done
 
 echo "answers go back through the hub that relayed them"
 mkdir -p "$T/r2state/agent-say/links/devbox" && touch "$T/r2state/agent-say/links/devbox/on" # its own idea of a devbox

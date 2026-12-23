@@ -3560,9 +3560,9 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 				shown[$c]=1
 				WAIT+=("$GRY$when$R $B$BYEL$BLINK⚑$R $B${BMAG}waiting for [G]rant access$R $BWHT$from$R$GRY→$R$BWHT$to$R $GRY· $b$R")
 			elif [[ $rest == *"NOT DELIVERED"* ]]; then
-				# Why, short: an agent whose session changed has restarted.
+				# Why, short: not the tab it was allowed for (closed, or no agent in it now).
 				why=${rest#*NOT DELIVERED: } why=${why%)}
-				[[ $why == *"has changed since it was given permission"* ]] && why="${to%@*} restarted"
+				[[ $why == *"has changed since it was given permission"* ]] && why="${to%@*} has changed since it was allowed"
 				MSG+=("$GRY$when$R $BRED✗$R $BWHT$from$R$GRY→$R$BWHT$to$R ${BRED}not delivered: ${why:0:60}$R $GRY· $b$R")
 			elif [[ $rest == " (held"* ]]; then
 				MSG+=("$GRY$when$R $BYEL⏸$R $BWHT$from$R$GRY→$R$BWHT$to$R ${BYEL}held ·$R $GRY$b$R")
@@ -5813,13 +5813,13 @@ act() {
 			fi
 			wc=${#labels[@]}
 			while [[ -n $txt ]] && ((${#labels[@]} < wc + 3)); do labels+=("$NOTE${txt:0:60}"); txt=${txt:60}; done
-			# Its agent restarted since asking (its computer reports another session in that
-			# pane, or none): what it sent is from a conversation that's over.
+			# Not the tab that asked (its computer reports another one by that name, or no agent
+			# in it): what it sent is from a conversation that's over.
 			local fs="" cur=""
 			{ read -r fs <"$d/from-session"; } 2>/dev/null || true
 			if [[ $fs == s:* && ${f#*@} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
 				cur=$(awk -v n="${f%@*}" '$1 == n {print $2; exit}' "$ASTATE/links/${f#*@}/sessions" 2>/dev/null)
-				[[ "s:$cur@${f#*@}" == "$fs" ]] || labels+=("$NOTE${f%@*} has restarted since asking")
+				[[ "s:$cur@${f#*@}" == "$fs" ]] || labels+=("$NOTE${f%@*} has changed since asking")
 			fi
 			local nt=${#labels[@]}
 			pick "${f:0:24} → ${t:0:24}" ${labels[@]+"${labels[@]}"} "Approve" "Deny" || { PREV=(); return; } # PREV: all of it drawn again over the box

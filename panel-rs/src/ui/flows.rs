@@ -214,7 +214,7 @@ fn read_r(f: &[u8]) -> (bool, Bytes) {
 /// The box for one waiting intro (D its folder, F and T cleaned): first, why it asks: one short
 /// line agent-say kept (its --why, or how its message opens). When both wrote first, the other
 /// way's too (by its names, as agent-say's intros_between finds it), the earlier one first. Then
-/// its words (three lines at most), and a line if its agent restarted since asking.
+/// its words (three lines at most), and a line if it is not the tab that asked.
 pub fn intro_lines(astate: &[u8], d: &[u8], f: &[u8], t: &[u8], txt: &[u8]) -> Vec<Bytes> {
     let mut labels: Vec<Bytes> = Vec::new();
     let mut wl: Vec<Bytes> = Vec::new();
@@ -276,8 +276,8 @@ pub fn intro_lines(astate: &[u8], d: &[u8], f: &[u8], t: &[u8], txt: &[u8]) -> V
         labels.push(cat(&[&[NOTE], &cut(&txt, 60)]));
         txt = substr(&txt, 60, None).unwrap_or_default();
     }
-    // Its agent restarted since asking (its computer reports another session in that pane, or
-    // none): what it sent is from a conversation that's over.
+    // Not the tab that asked (its computer reports another one by that name, or no agent in
+    // it): what it sent is from a conversation that's over.
     let (_, fs) = read_r(&sh::path(&[d, b"/from-session"]));
     // ${f%@*} and ${f#*@}
     let fu = match f.iter().rposition(|&c| c == b'@') {
@@ -300,7 +300,7 @@ pub fn intro_lines(astate: &[u8], d: &[u8], f: &[u8], t: &[u8], txt: &[u8]) -> V
             }
         }
         if cat(&[b"s:", &cur, b"@", &fh_]) != fs {
-            labels.push(cat(&[&[NOTE], &fu, b" has restarted since asking"]));
+            labels.push(cat(&[&[NOTE], &fu, b" has changed since asking"]));
         }
     }
     labels

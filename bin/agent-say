@@ -1830,32 +1830,35 @@ via_names() {
 
 local_names() { tmux list-panes -a -F '#{@agent}' 2>/dev/null | grep -v '^$' | sort -u || true; } # none named: no output, not a failure
 
-# Which agent session runs in a pane, as a token: Claude Code's sessionId, Codex's thread id
-# (known only inside Codex's own commands), else this machine, the pane, the agent's pid and
-# its start time. Permission to talk across links is kept per session, not per pane name.
+# Which tab an agent runs in, as a token: a random key kept in the pane's own tmux option
+# (@agent-key), made the first time it is needed. Permission to talk is kept per pair of tabs,
+# so it outlasts a /clear, the agent quitting and starting again (another agent, even), the
+# pane moving or its tab being renamed, and a restart that tmux-revive restores (save.sh keeps
+# the key). Closing the tab ends it: a new one that takes the name gets a key of its own. No
+# agent in the pane: none, so a plain shell stays a person's. A key that another pane holds
+# too, or that isn't one, is used by neither: the pane goes by this machine, the pane, the
+# agent's pid and its start time, as before keys, which no permission outlasts.
 valid_session() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}$ ]]; }
+tab_key() { [[ "$1" =~ ^tab-[0-9a-f]{32}$ ]]; }
 session_id() { # session_id PANE
-	local kind pid f sid="" start own rf
-	read -r kind pid < <(pane_agent_pid "$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null)") || true
-	case "${kind:-}" in
-		claude)
-			f="$(claude_record "$pid")"
-			# The user its process runs as; not known, no id is taken from the file. The file is
-			# read once, through what was opened, and only if it is that user's own.
-			own="$(stat -c %u "/proc/$pid" 2>/dev/null || ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ')" || own=""
-			if [[ -n $f && $own =~ ^[0-9]+$ ]] && exec {rf}<"$f"; then
-				[[ "$(stat -L -c %u "/dev/fd/$rf" 2>/dev/null)" == "$own" ]] && sid="$(jq -r '.sessionId // empty' <&"$rf" 2>/dev/null)" || sid=""
-				exec {rf}<&-
-				# Another user's (in root's tmux, su - USER): its id is whatever its own file
-				# says, so it is kept apart by its user, and can't pass for one of this user's.
-				[[ -n $sid && $own != "$(id -u)" ]] && sid="u$own:$sid"
-			fi ;;
-	esac
-	if ! valid_session "$sid" && [[ -n "${pid:-}" ]]; then
-		start="$(ps -o lstart= -p "$pid" 2>/dev/null | tr -dc 'A-Za-z0-9')"
-		sid="$LABEL:$1:$pid:$start"
+	local pid k="" start
+	read -r _ pid < <(pane_agent_pid "$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null)") || true
+	[[ -n "${pid:-}" ]] || return 0
+	if [[ $1 =~ ^%[0-9]+$ ]]; then
+		k="$(tmux show-options -pqv -t "$1" @agent-key 2>/dev/null)" || k=""
+		if [[ -z $k ]]; then
+			# -o: only if none is set yet, so two at once agree on one.
+			tmux set-option -pq -o -t "$1" @agent-key "tab-$(od -An -N16 -tx1 /dev/urandom | tr -dc 0-9a-f)" 2>/dev/null || true
+			k="$(tmux show-options -pqv -t "$1" @agent-key 2>/dev/null)" || k=""
+		fi
+		# Its own, or no one's.
+		tab_key "$k" && [[ "$(tmux list-panes -a -F '#{pane_id} #{@agent-key}' 2>/dev/null | awk -v k="$k" -v p="$1" '$2 == k && $1 != p {n++} END {print n + 0}')" == 0 ]] || k=""
 	fi
-	valid_session "$sid" && echo "$sid"
+	if [[ -z $k ]]; then
+		start="$(ps -o lstart= -p "$pid" 2>/dev/null | tr -dc 'A-Za-z0-9')"
+		k="$LABEL:$1:$pid:$start"
+	fi
+	valid_session "$k" && echo "$k"
 	return 0
 }
 pane_sessions() { # "I name session" for each pane here with a name only it has
@@ -1867,9 +1870,9 @@ pane_sessions() { # "I name session" for each pane here with a name only it has
 
 # Send a relayed message on to a pane on one of our links, the way we send our own: agent-say
 # there, for its own panes only (AGENT_SAY_LOCAL_ONLY, so it never goes on from there), told
-# which machine relayed it (AGENT_SAY_VIA) so an answer comes back the same way, and which
-# agent session it is for (AGENT_SAY_TO_SESSION), so a new session in that pane doesn't get it.
-# A message you allowed from an agent here (FROM is name@this machine) goes the way its own
+# which machine relayed it (AGENT_SAY_VIA) so an answer comes back the same way, and which tab
+# it is for (AGENT_SAY_TO_SESSION, see session_id), so a new tab that took the name doesn't get
+# it. A message you allowed from an agent here (FROM is name@this machine) goes the way its own
 # send would have: to a pane on a linked machine as from here, not relayed; to a pane here,
 # typed in here (queued while that pane is busy).
 relay_send() { # relay_send FROM NAME@HOST TEXT [RECIPIENT-KEY (see stamp)]
@@ -1895,21 +1898,23 @@ tell() { # tell HOST NAME TEXT
 }
 
 # --- permission for agents to talk -------------------------------------------------------
-# A message from one agent session to another needs your permission, per sender and recipient
-# session: between two agents here, from an agent here to one on a linked machine, from one
-# there to one here, and from one linked machine through here to another. The first one is
-# held as an introduction you allow or decline in the panel; until then the recipient gets
-# nothing. An allow or a decline covers that pair both ways, so the answers need no second
-# one, and it answers an introduction already waiting the other way too (both wrote before
-# you answered), with what it held. What a person sends needs none (see sending_agent), nor an agent to itself. A session
-# here is found by walking up from the process sending; one on a linked machine is as that
-# machine reports it, its host the link it came in on, stamped here. Without a session (an
-# older agent-say there, or a person there), its name@host stands in.
+# A message from one agent to another needs your permission, per sender and recipient tab
+# (session_id: it outlasts a /clear or a restart in that tab): between two agents here, from an
+# agent here to one on a linked machine, from one there to one here, and from one linked machine
+# through here to another. The first one is held as an introduction you allow or decline in the
+# panel; until then the recipient gets nothing. An allow or a decline covers that pair both
+# ways, so the answers need no second one, and it answers an introduction already waiting the
+# other way too (both wrote before you answered), with what it held. What a person sends needs
+# none (see sending_agent), nor an agent to itself. A tab here is found by walking up from the
+# process sending; one on a linked machine is as that machine reports it, its host the link it
+# came in on, stamped here. An older agent-say there reports its agent's session instead, which
+# a restart changes. Without either (an older agent-say still, or a person there), its name@host
+# stands in.
 #   $STATE/grants                  lines "allow|deny SENDER-SESSION RECIPIENT-SESSION SENDER RECIPIENT WHEN"
 #   $STATE/intros/<id>/{from,to,from-session,to-session,created,intro,held/0001...}  one per pair
-# What is kept about sessions lasts a day (SESSION_TTL; WHEN and created are epoch seconds):
-# an agent session that runs longer than that is rare, and if one does, something is wrong.
-# So a permission lapses a day after you gave it, and the next message is an introduction
+# What is kept lasts a day (SESSION_TTL; WHEN and created are epoch seconds), however often
+# the agents in those tabs clear or restart. So a permission lapses a day after you gave it
+# (or refreshed it), and the next message is an introduction
 # again; an introduction nobody answered lapses with what it held; so do the senders a linked
 # machine relayed to us. A line from before these were timed counts as lapsed.
 GRANTS="$STATE/grants" INTROS="$STATE/intros"
@@ -1991,12 +1996,15 @@ cull_sessions() {
 HOLD_MAX="${AGENT_SAY_HOLD_MAX:-5}" INTRO_MAX=300
 PENDING_HOST_MAX=3 PENDING_MAX=20 # introductions waiting at once: from one linked machine, in all
 pair_id() { printf '%s %s' "$1" "$2" | sha256sum | cut -c1-32; } # an introduction's id, by its pair
-# Who a side is, as permissions key it: its session (s:) or, without one, its name (n:), always
-# with the host its link has here. stamp SESSION NAME LINK-HOST
+# Who a side is, as permissions key it: its tab or session (s:) or, without one, its name (n:),
+# always with the host its link has here. stamp SESSION NAME LINK-HOST
 stamp() { if valid_session "$1"; then echo "s:$1@$3"; else echo "n:$2@$3"; fi; }
 valid_key() { [[ "$1" =~ ^[sn]:[A-Za-z0-9][A-Za-z0-9._:%-]{0,127}@[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
-# A session is what its machine says it is: within one server it is a claim, not proof. So an
-# allow holds only for the pane names it was given to as well (SENDER RECIPIENT, name@host).
+# A side is what its machine says it is: within one server it is a claim, not proof. An allow
+# for a tab (a key session_id made, tab-...) holds for that tab whatever it is named now, and
+# the names on its line follow it, for the panel and revoke. One for an agent's session (an
+# older agent-say on a link) or a name holds only for the pane names it was given to as well
+# (SENDER RECIPIENT, name@host).
 grant_state() { # grant_state SENDER-SESSION RECIPIENT-SESSION ORIGIN-LINK [SENDER RECIPIENT] -> allowed, pending, denied or none
 	local g="" now
 	# Every message from one agent session to another passes through here (permit: an agent's
@@ -2006,10 +2014,23 @@ grant_state() { # grant_state SENDER-SESSION RECIPIENT-SESSION ORIGIN-LINK [SEND
 	# A lapsed line counts for nothing even before it is culled.
 	printf -v now '%(%s)T' -1
 	[[ -f "$GRANTS" ]] && g="$(awk -v s="$1" -v r="$2" -v sn="${4:-}" -v rn="${5:-}" -v c="$((now - SESSION_TTL))" '
+		function tab(k) { return k ~ /^s:tab-[0-9a-f]{32}@/ }
+		function side(k, n, want) { return tab(k) || n == want }
 		!($6 ~ /^[0-9]+$/ && $6 > c) {next}
 		$1 == "deny" && (($2 == s && $3 == r) || ($2 == r && $3 == s)) {d = 1}
-		$1 == "allow" && (($2 == s && $3 == r && $4 == sn && $5 == rn) || ($2 == r && $3 == s && $4 == rn && $5 == sn)) {a = 1}
-		END {print d ? "denied" : a ? "allowed" : ""}' "$GRANTS")"
+		$1 == "allow" && $2 == s && $3 == r && side(s, $4, sn) && side(r, $5, rn) {a = 1; if ($4 != sn || $5 != rn) m = 1}
+		$1 == "allow" && $2 == r && $3 == s && side(r, $4, rn) && side(s, $5, sn) {a = 1; if ($4 != rn || $5 != sn) m = 1}
+		END {print d ? "denied" : a ? (m && sn != "" && rn != "" ? "renamed" : "allowed") : ""}' "$GRANTS")"
+	# Allowed for a tab since renamed: its line takes the new names. The list busy, it waits for
+	# the next message; the permission holds meanwhile.
+	if [[ $g == renamed ]]; then
+		g=allowed
+		if index_lock; then
+			awk -v s="$1" -v r="$2" -v sn="$4" -v rn="$5" '$1 == "allow" && $2 == s && $3 == r {$4 = sn; $5 = rn}
+				$1 == "allow" && $2 == r && $3 == s {$4 = rn; $5 = sn} {print}' "$GRANTS" >"$GRANTS.$$" && mv "$GRANTS.$$" "$GRANTS"
+			index_unlock
+		fi
+	fi
 	if [[ -n $g ]]; then echo "$g"
 	elif [[ -d "$INTROS/$(pair_id "$1" "$2")" ]]; then echo pending
 	else echo none; fi
@@ -2090,14 +2111,14 @@ held_key() { local c=""; { read -r c <"$1/created"; } 2>/dev/null || true; echo 
 held_fate() { # held_fate INTRO-DIR FILE FROM TO STATUS
 	mail "[$3 -> $4 $(date -u +%FT%TZ)] #$(held_key "$1" "$(basename "$2")")${5:+ ($5)}" "$(cat "$2" 2>/dev/null)"
 }
-# A pane on a link (or here) as its agent session is now (see stamp), from what that link last reported;
+# A pane on a link (or here) as its tab is now (see stamp), from what that link last reported;
 # empty when it has no agent running. A side keyed by name (n:, an older agent-say there) has
 # no session to follow, so it stays as it was. current_key NAME@HOST KEY
 current_key() {
 	local sid
 	local p
 	[[ $2 == n:* ]] && { echo "$2"; return; }
-	if [[ ${1#*@} == "$LABEL" ]]; then # a pane here: its agent session now, by its name (or id)
+	if [[ ${1#*@} == "$LABEL" ]]; then # a pane here: its tab now, by its name (or id)
 		if [[ ${1%@*} == %* ]]; then p="${1%@*}"; else p="$(panes_named "${1%@*}")"; fi
 		[[ -n $p && $p != *$'\n'* ]] && sid="$(session_id "$p")"
 	else
@@ -2109,7 +2130,7 @@ current_key() {
 # A relay's error, short, for the mailbox and the sender.
 short_why() { # short_why NAME ERROR
 	case "$2" in
-		*"has changed since it was given permission"*) echo "$1 restarted" ;;
+		*"has changed since it was given permission"*) echo "$1 has changed since it was allowed" ;;
 		*) local w="${2#agent-say: }"; w="${w//$'\n'/ }"; echo "${w:0:80}" ;;
 	esac
 }
@@ -2191,9 +2212,10 @@ approve_now() { # approve_now ID: approve's work, once it's known you asked for 
 	local f first text a b fcur tcur scur rcur err id others sent=0 lost=0 gone="" say
 	intro_read "$1"
 	a=$I_FROM b=$I_TO
-	# Allowed for the agent sessions in those two panes now, which may not be the ones there
-	# when it asked (an agent restarted meanwhile). Only you get here, with the popup's code,
-	# and it names the panes; who is in them is what their own computers report.
+	# Allowed for the tabs that have those names now, which are the ones that asked unless a
+	# tab was closed and another took its name (or an older agent-say on a link reports an
+	# agent's session, which a restart changes). Only you get here, with the popup's code, and
+	# it names the panes; which tabs they are is what their own computers report.
 	fcur="$(current_key "$I_FROM" "$I_FSID")" tcur="$(current_key "$I_TO" "$I_TSID")"
 	[[ -n $fcur ]] || die "${I_FROM%@*} has no agent running now, so this keeps waiting; deny it if that work is finished"
 	[[ -n $tcur ]] || die "${I_TO%@*} has no agent running now, so this keeps waiting"
@@ -2206,10 +2228,10 @@ approve_now() { # approve_now ID: approve's work, once it's known you asked for 
 		[[ $id == "$1" ]] || intro_log allowed "$a" "$b"
 		if [[ $I_FROM == "$a" ]]; then scur=$fcur rcur=$tcur; else scur=$tcur rcur=$fcur; fi
 		if [[ $scur != "$I_FSID" ]]; then
-			# The agent that sent these is gone (it may well have sent them again since): they're
-			# dropped, not delivered twice. Nobody to tell; that session is over.
+			# The tab that sent these is gone (another has its name now): they're dropped, not
+			# delivered to anyone else's work. Nobody to tell; that tab is closed.
 			for f in "$I_DIR"/held/*; do
-				[[ -f $f ]] || continue; held_fate "$I_DIR" "$f" "$I_FROM" "$I_TO" "NOT DELIVERED: ${I_FROM%@*} restarted before approval"
+				[[ -f $f ]] || continue; held_fate "$I_DIR" "$f" "$I_FROM" "$I_TO" "NOT DELIVERED: ${I_FROM%@*} is not the tab that asked"
 			done
 			[[ " $gone " == *" ${I_FROM%@*} "* ]] || gone+="${gone:+ and }${I_FROM%@*}"
 			rm -rf "$I_DIR"
@@ -2237,7 +2259,7 @@ approve_now() { # approve_now ID: approve's work, once it's known you asked for 
 	say="$a and $b can talk now"
 	((sent)) && say+="; $sent held message$( ((sent == 1)) || echo s) delivered"
 	((lost)) && say+="; $lost not delivered"
-	[[ -n $gone ]] && say+="; $gone restarted after asking, so its earlier messages were dropped"
+	[[ -n $gone ]] && say+="; $gone is not the tab that asked, so its earlier messages were dropped"
 	echo "$say"
 }
 decline() { # decline ID: refuse the pair from now on, both ways, drop what waited, tell the senders
@@ -2516,7 +2538,7 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 				echo "$PERMIT_SAY"
 				return 0
 			}
-			# Only to the session it was allowed for, not a new one in that pane.
+			# Only to the tab it was allowed for, not a new one that took its name.
 			[[ $rk == s:* ]] && renv=$rs
 		fi
 		# The message travels on stdin, so no shell quoting of its content is needed.
@@ -2525,9 +2547,10 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 	fi
 
 	target="$(resolve "$to")"
-	# Relayed to us by a linked machine for one agent session: not for another one there now.
+	# For one tab (allowed for it, or queued while it was busy): not for another that took its
+	# name.
 	if [[ -n "${AGENT_SAY_TO_SESSION:-}" && "$(session_id "$target")" != "$AGENT_SAY_TO_SESSION" ]]; then
-		die "the agent session in $to has changed since it was given permission; not sent"
+		die "the tab named $to has changed since it was given permission; not sent"
 	fi
 	# From one agent session to another here: your permission first (see permit). Not for a
 	# pane with no agent in it (check_target refuses that below), nor what a person sends.
@@ -3384,7 +3407,8 @@ case "$cmd" in
 				# with pipefail that would end the poller (a pane there closing as it answers, say).
 				sed -n 's/^N //p' <<<"$out" | while read -r n; do valid_name "$n" && echo "$n"; done >"$d/names.new" || true
 				mv "$d/names.new" "$d/names"
-				# Its panes' agent sessions, and the session each waiting message was sent from.
+				# Its panes' tabs (sessions, from an older agent-say), and the one each
+				# waiting message was sent from.
 				sed -n 's/^I //p' <<<"$out" | while read -r n s _; do valid_name "$n" && valid_session "${s:-}" && echo "$n $s"; done >"$d/sessions.new" || true
 				mv "$d/sessions.new" "$d/sessions"
 				link_waiting "$d" <<<"$out"

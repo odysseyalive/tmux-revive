@@ -1376,12 +1376,12 @@ out=$(frame 200 50)
 check "once delivered, a plain delivered row" "grep -qF '✉ lr@far→dr@near please run it' <<<\"\$out\" && ! grep -qF 'waiting for' <<<\"\$out\""
 rm -f "$AGENT_SAY_MAILBOX"; mv "$T/mailbox.keep" "$AGENT_SAY_MAILBOX" 2>/dev/null
 # A held message's row says what became of it: held, then delivered (no ✗), under one id. One
-# refused for an agent session that changed says the agent restarted, not the raw error.
+# refused for an agent session that changed says it has changed, not the raw error.
 mv "$AGENT_SAY_MAILBOX" "$T/mailbox.keep" 2>/dev/null
 printf '## [lr@far -> dr@near 2026-11-09T19:00:00Z] #h1.0001 (held: waiting for access)\nplease run it\n\n## [cx@far -> dr@near 2026-11-09T19:01:00Z] #h2.0001 (NOT DELIVERED: agent-say: the agent session in dr has changed since it was given permission; not sent)\nold one\n\n## [lr@far -> dr@near 2026-11-09T19:54:00Z] #h1.0001 (delivered)\nplease run it\n\n' >"$AGENT_SAY_MAILBOX"
 out=$(frame 200 50)
 check "a held message, once delivered, shows as delivered, once" "[[ \$(grep -c 'please run it' <<<\"\$out\") == 1 ]] && grep -q '✉ lr@far→dr@near please run it' <<<\"\$out\""
-check "one refused because its agent restarted says so" "grep -q '✗ cx@far→dr@near not delivered: dr restarted · old one' <<<\"\$out\""
+check "one refused because it is not the tab allowed says so" "grep -q '✗ cx@far→dr@near not delivered: dr has changed since it was allowed · old one' <<<\"\$out\""
 # A message's time is written in UTC and shown in this computer's, in 24-hour time.
 out=$(tm run-shell "TZ=America/Los_Angeles REVIVE_PANEL_PEEK=0 COLUMNS=200 LINES=50 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain)
 check "a message's time is this computer's, 24-hour (19:01Z in Los Angeles is 11:01)" "grep -q '11:01 ✗ cx@far→dr@near' <<<\"\$out\" && ! grep -q '19:01 ✗' <<<\"\$out\""
@@ -1462,15 +1462,15 @@ check "Esc closes it, nothing changed" "gone_a 'APPROVED' && [[ \$(state) == '$b
 akey i
 check "I, the key it had before, still opens it" "wait_a 'LINK AGENTS TOGETHER' && wait_a 'WAITING'"
 akey 1
-check "a waiting one shows its words, and Approve or Deny" "wait_a 'may I ask dev-root about the failing build?' && wait_a '1  Approve' && wait_a '2  Deny' && ! ascreen | grep -cF 'restarted' >/dev/null"
+check "a waiting one shows its words, and Approve or Deny" "wait_a 'may I ask dev-root about the failing build?' && wait_a '1  Approve' && wait_a '2  Deny' && ! ascreen | grep -cF 'has changed since asking' >/dev/null"
 check "under its title, why each of the two asks, one line each, never a choice" "wait_a 'why (live-root): needs the logs' && wait_a 'why (dev-root): and back' && ! ascreen | grep -cE '[0-9]  why' >/dev/null"
 check "and the escapes in a reason don't paint the screen" "! tm capture-pane -p -e -t work:acc | grep -cF \$'\\e[48;5;201m' >/dev/null && ascreen | grep -cF 'needs the logs[48;5;201m]0;pwned' >/dev/null"
 # Esc there goes back to the list (one box at a time, below); Esc on that closes it.
 akey Escape; gone_a '2  Deny' >/dev/null; wait_a 'LINK AGENTS TOGETHER' >/dev/null; akey Escape; gone_a 'LINK AGENTS TOGETHER' >/dev/null
-# Its agent restarted since asking (another session in that pane now): the window says so.
+# Not the tab that asked (another one has its name now): the window says so.
 printf 'live-root s-new\ncx %s\n' $ib >"$T/mail/links/far.invalid/sessions"
 akey g; wait_a 'WAITING' >/dev/null; akey 1
-check "one whose agent restarted since asking says so" "wait_a 'live-root has restarted since asking' && wait_a '1  Approve'"
+check "one that is not the tab that asked says so" "wait_a 'live-root has changed since asking' && wait_a '1  Approve'"
 printf 'live-root %s\ncx %s\n' $ia $ib >"$T/mail/links/far.invalid/sessions"
 akey Escape
 check "Esc there goes back to the list, nothing changed" "gone_a '2  Deny' && wait_a 'LINK AGENTS TOGETHER' && [[ \$(state) == '$before' ]] && [[ ! -e $T/popup.log ]]"

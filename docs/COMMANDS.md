@@ -519,35 +519,37 @@ If both agents wrote before you answered, one Approve covers both, and each gets
 what the other sent. Deny drops them, and neither agent can write to the other for 24 hours,
 unless you clear the decline in **G**.
 
-An agent can restart while it waits. Approve covers whoever is in those two panes
-now. If the recipient restarted, it still gets what waited. If the sender restarted,
-what it sent earlier is dropped, because it may have sent it again. The panel tells
-you before you choose. MESSAGES shows each waiting message as waiting, then as
-delivered or not delivered with the reason, and a sender whose message didn't get
-through is told so it can send it again. While any approval is in force, MESSAGES
-ends with one line counting them.
+Permission is per pair of tmux tabs (panes), not per agent session. It lasts 24
+hours and survives `/clear`, the agent quitting and starting again (even a different
+agent), renaming the tab, moving it, and a restart that tmux-revive restores. An
+agent can clear or restart while its introduction waits: Approve still delivers what
+waited. Closing a tab ends its permissions, and a new tab that takes its name asks
+again; if that happens while an introduction waits, what the closed tab sent is
+dropped. MESSAGES shows each waiting message as waiting, then as delivered or not
+delivered with the reason, and a sender whose message didn't get through is told so
+it can send it again. While any approval is in force, MESSAGES ends with one line
+counting them.
 
-Permission is per pair of agent sessions, so a new session in a pane asks again.
 **G** also lists what you've approved. Pick one to Refresh it for another 24 hours (with a code, as for Approve),
 or to Remove it. **G** lists what you declined too: pick one and Clear it, and the pair's next message asks you again. With two or more grants, or any decline, **Remove all grants** (or **Remove all grants and denies**) removes every one; agents still waiting for approval keep waiting. A deny you gave for a request waiting on a linked computer is kept on that computer, so clear it from the panel there. Esc closes without changing anything. The sending agent is
 told plainly what happened (`introduction sent`, `held`, `declined`). At most 5
 messages wait per pair, and 3 introductions per server. `agent-say intros` lists
 them from a terminal.
 
-Anything kept about agent sessions lasts 24 hours. A permission lapses a day after
-you gave it (**G** shows how long each has left), and the next message between
-those two is an introduction again. An introduction nobody answers lapses after a
-day, along with what it held. A session that runs longer than that is rare, and if
-one does, something is wrong. Each lapse is logged, and `agent-say intros` shows
-recent ones.
+A permission lapses a day after you gave or refreshed it (**G** shows how long each
+has left), and the next message between those two tabs is an introduction again. An
+introduction nobody answers lapses after a day, along with what it held. Each lapse
+is logged, and `agent-say intros` shows recent ones.
 
 A message from another server is never typed into the agent's prompt as if you
 wrote it. The agent is told one is waiting and reads it with `agent-say show`,
 marked as coming from another agent, not from you.
 
-Your computer and both servers need this version. What a server sends through your
-computer also follows its own link's limits. `--read-only` holds it in your
-mailbox, and an `--allow` list has to name the far pane as `qa-dev@dev`.
+Your computer and both servers need this version. A server on an older one keys
+permission by its agents' sessions, so there a `/clear` or a restart still asks
+again. What a server sends through your computer also follows its own link's limits.
+`--read-only` holds it in your mailbox, and an `--allow` list has to name the far
+pane as `qa-dev@dev`.
 
 A Mac can't tell a login over ssh from an agent that left its pane, so there a
 message sent from outside any tmux pane is refused, including what your computer
@@ -568,10 +570,12 @@ logs in as, or as root, can do anything that user can, including adding a key of
 own. The key doesn't stop it, and neither does anything else in agent-say. That's the
 same as for agents on your own computer, below.
 
-Within one server, though, an agent's session is whatever that server says it is.
-A rogue process there could pass for another agent on the same server, but only
-one still running under the same pane name, and only to the agents you allowed
-that one to reach.
+Within one server, though, a tab is whatever that server says it is. A rogue process
+there could pass for another tab on the same server, but only to the agents you
+allowed that tab to reach. A permission covers whatever agent runs in that tab,
+including another user's after `su` in it. A tab's key is a tmux pane option, which
+an agent that can reach your tmux can copy, but such an agent can already type into
+your panes; a key two panes hold counts for neither.
 
 Agents on your own computer run as you, and a determined one could get around the
 popup (for Approve and Refresh alike), or around agent-say altogether. The popup's

@@ -258,6 +258,7 @@ revive_say() {
 }
 
 restored=0 skipped=0 agents=0 first_session=""
+dup_keys=$(jq -r '[.sessions[]?.windows[]?.panes[]?.agent_key // empty] | group_by(.) | map(select(length > 1)[0]) | join(" ")' "$state" 2>/dev/null)
 declare -a cut_panes=() cut_kinds=()
 while read -r sjson; do
 	name=$(jq -r '.name' <<<"$sjson")
@@ -302,6 +303,13 @@ while read -r sjson; do
 			[[ $(jq -r '.active' <<<"$pjson") == true ]] && active_pane=$last
 			title=$(jq -r '.title // empty' <<<"$pjson")
 			[[ -n $title ]] && tm select-pane -t "$last" -T "$(lit "$title")"
+			# The key its agent-say permissions go by (agent-say's session_id), named or not: the
+			# pane is the same tab again. Never one a pane here already holds, nor one two panes
+			# saved held: a key belongs to one pane.
+			key=$(jq -r '.agent_key // empty' <<<"$pjson")
+			if [[ $key =~ ^tab-[0-9a-f]{32}$ && " $dup_keys " != *" $key "* ]] && ! grep -qxF -- "$key" <<<"$(tm list-panes -a -F '#{@agent-key}' 2>/dev/null)"; then
+				tm set-option -p -t "$last" @agent-key "$key"
+			fi
 			# Its agent-say name, and since when it has had it (the mail its pane may read starts
 			# there): pane options, which a new server would not have otherwise.
 			agent=$(jq -r '.agent // empty' <<<"$pjson")
