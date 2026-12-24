@@ -19,7 +19,7 @@ use super::boxes::BoxHost;
 use super::{term, Ui};
 use crate::collect::sh::{self, Bytes};
 use crate::compat::{blen, itoa, substr};
-use crate::render::{cat, num, Ctx, B, BCYN, BGBLU, BLU, BWHT, BYEL, CYN, GRY, R};
+use crate::render::{cat, num, Ctx, B, BCYN, BGBLU, BGRN, BLU, BWHT, BYEL, CYN, GRY, R};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,8 +69,9 @@ pub fn tsize() -> (i64, i64) {
 
 /// What pick takes for one call (bash sets these as PKEYS=… pick …): letters that also pick
 /// the highlighted item on the rows PKROWS lists (" 0 3 "); PHINT, the hint line; PSEL, the
-/// item highlighted first; PTICK, run every 0.2 s, Some(items) when they are new (as many, and
-/// no wider); PBAR, "DONE TOTAL" drawn as a bar in the blank row; KROWS_AT, PKROWS as it is at
+/// item highlighted first; PHI, how many items lead (G's: the selected session's), drawn in
+/// green; PTICK, run every 0.2 s with the item highlighted, Some(Ticked) when the items are new
+/// (no wider); PBAR, "DONE TOTAL" drawn as a bar in the blank row; KROWS_AT, PKROWS as it is at
 /// the key (bash's pick reads the global, which U's PTICK rewrites), in place of krows.
 #[derive(Default)]
 pub struct PickOpts<'a> {
@@ -78,9 +79,21 @@ pub struct PickOpts<'a> {
     pub krows: Bytes,
     pub hint: Option<Bytes>,
     pub sel: Bytes,
-    pub tick: Option<&'a mut dyn FnMut(&mut Ui) -> Option<Vec<Bytes>>>,
+    pub hi: usize,
+    pub tick: Option<&'a mut dyn FnMut(&mut Ui, usize) -> Option<Ticked>>,
     pub bar: Option<&'a dyn Fn(&Ui) -> Bytes>,
     pub krows_at: Option<&'a dyn Fn(&Ui) -> Bytes>,
+}
+
+/// What a PTICK gives when the items are new: them, PTSEL (the item to highlight among them,
+/// when it still is one) and PHI anew. Otherwise the highlight stays at its place among the
+/// choices, or on the last one; fewer lines, the panel is drawn again under the box; none left
+/// to choose, the box closes.
+#[derive(Debug, Clone, Default)]
+pub struct Ticked {
+    pub items: Vec<Bytes>,
+    pub sel: Option<usize>,
+    pub hi: Option<usize>,
 }
 
 /// pick_box's state: its items, which are choices (num, ch), the one highlighted, its place
@@ -95,6 +108,8 @@ pub struct PickBox {
     pub w: i64,
     pub top: i64,
     pub left: i64,
+    /// PHI
+    pub hi: usize,
 }
 
 /// A key as pick_box's loop has it
@@ -107,7 +122,7 @@ pub enum PKey {
     /// Ctrl-C, or the input closed
     Close,
     /// PTICK said the items are new
-    Tick(Vec<Bytes>),
+    Tick(Ticked),
 }
 
 impl PickBox {
@@ -149,7 +164,36 @@ impl PickBox {
         let h = items.len() as i64 + 5;
         let top = ((rows - h) / 2).max(1);
         let left = ((cols - w) / 2).max(1);
-        Some(PickBox { title: title.to_vec(), items: items.to_vec(), num, ch, sel, hint, w, top, left })
+        Some(PickBox { title: title.to_vec(), items: items.to_vec(), num, ch, sel, hint, w, top, left, hi: 0 })
+    }
+
+    /// pick_box's TICK: the new items, which are choices, and the one highlighted (PTSEL, else
+    /// the one at its place, or the last). false: none left to choose.
+    fn renew(&mut self, items: Vec<Bytes>, psel: Option<usize>) -> bool {
+        let mut n = self.num.get(self.sel).copied().flatten().unwrap_or(0);
+        self.items = items;
+        self.num = vec![None; self.items.len()];
+        self.ch.clear();
+        for (i, it) in self.items.iter().enumerate() {
+            if it.first() == Some(&NOTE) {
+                continue;
+            }
+            self.num[i] = Some(self.ch.len());
+            self.ch.push(i);
+        }
+        if self.ch.is_empty() {
+            return false;
+        }
+        if n >= self.ch.len() {
+            n = self.ch.len() - 1;
+        }
+        self.sel = self.ch[n];
+        if let Some(p) = psel {
+            if p < self.num.len() && self.num[p].is_some() {
+                self.sel = p;
+            }
+        }
+        true
     }
 
     /// One pass of pick_box's loop, its printfs: the frame, title tab and shadow, the items,
@@ -167,9 +211,11 @@ impl PickBox {
         let n = self.items.len() as i64;
         for (i, it) in self.items.iter().enumerate() {
             let row = at(top + 2 + i as i64, left);
+            // PHI: the leading ones in green
+            let (hc, tc, te): (&[u8], &[u8], &[u8]) = if i < self.hi { (BGRN, BGRN, BWHT) } else { (BCYN, BWHT, b"") };
             if it.first() == Some(&NOTE) {
                 let f = c.fld(&it[1..], w - 6);
-                o.extend(cat(&[&row, bg, BWHT, "║  ".as_bytes(), BCYN, &f, BWHT, "  ║".as_bytes(), R, GRY, "░".as_bytes(), R]));
+                o.extend(cat(&[&row, bg, BWHT, "║  ".as_bytes(), hc, &f, BWHT, "  ║".as_bytes(), R, GRY, "░".as_bytes(), R]));
                 continue;
             }
             let k = self.num[i].unwrap_or(usize::MAX);
@@ -180,7 +226,7 @@ impl PickBox {
             } else {
                 let kf = c.fld(&key, 3);
                 let f = c.fld(it, w - 9);
-                o.extend(cat(&[&row, bg, BWHT, "║  ".as_bytes(), BYEL, &kf, BWHT, &f, "  ║".as_bytes(), R, GRY, "░".as_bytes(), R]));
+                o.extend(cat(&[&row, bg, BWHT, "║  ".as_bytes(), BYEL, &kf, tc, &f, te, "  ║".as_bytes(), R, GRY, "░".as_bytes(), R]));
             }
         }
         // PBAR: "DONE TOTAL", drawn as a bar in the blank row
@@ -221,7 +267,14 @@ impl PickBox {
             }
         };
         match k {
-            PKey::Tick(items) => self.items = items,
+            PKey::Tick(t) => {
+                if let Some(h) = t.hi {
+                    self.hi = h;
+                }
+                if !self.renew(t.items, t.sel) {
+                    return Some((1, None, vec![]));
+                }
+            }
             PKey::Close => return Some((1, None, vec![])),
             PKey::Esc(rest) => match rest.as_slice() {
                 b"" => return Some((1, None, vec![])), // a lone Esc closes the window
@@ -483,13 +536,13 @@ impl Ui {
 
     /// `until IFS= read -rsn1 -t 0.2 k; do …; done`: one character (Rd::Ch, "" for Enter), or
     /// why there is none. TICK, when given, runs after each 0.2 s that passes with no key.
-    pub(super) fn mkey<'t>(&mut self, mut tick: Option<&mut (dyn FnMut(&mut Ui) -> Option<Vec<Bytes>> + 't)>) -> Result<Bytes, Result<Vec<Bytes>, Rd>> {
+    pub(super) fn mkey<'t>(&mut self, mut tick: Option<&mut (dyn FnMut(&mut Ui, usize) -> Option<Ticked> + 't)>, cur: usize) -> Result<Bytes, Result<Ticked, Rd>> {
         loop {
             match self.mread(1, Duration::from_millis(200)) {
                 (k, Rd::Ch(_)) => return Ok(k),
                 (_, Rd::Time) => {
                     if let Some(t) = tick.as_deref_mut() {
-                        if let Some(items) = t(self) {
+                        if let Some(items) = t(self, cur) {
                             return Err(Ok(items));
                         }
                     }
@@ -561,12 +614,13 @@ impl Ui {
         self.pkey.clear();
         let (rows, cols) = tsize();
         let Some(mut pb) = PickBox::new(title, items, o.hint.as_deref(), psel, rows, cols) else { return 1 };
+        pb.hi = o.hi;
         self.modal_on = true;
         let st = loop {
             let bar = o.bar.map(|f| f(self)).unwrap_or_default();
             let b = pb.paint(&self.c, &bar);
             self.over(b);
-            let k = match self.mkey(o.tick.as_deref_mut()) {
+            let k = match self.mkey(o.tick.as_deref_mut(), pb.sel) {
                 Ok(k) => PKey::Ch(k),
                 Err(Ok(items)) => PKey::Tick(items),
                 Err(Err(_)) => PKey::Close,
@@ -579,7 +633,20 @@ impl Ui {
                 k => k,
             };
             let krows = o.krows_at.map(|f| f(self)).unwrap_or_else(|| o.krows.clone());
-            if let Some((st, picked, pkey)) = pb.key(k, &o.keys, &krows) {
+            let (was, ticked) = (pb.items.len(), matches!(k, PKey::Tick(_)));
+            let r = pb.key(k, &o.keys, &krows);
+            if ticked && r.is_none() {
+                // box_sig pick TITLE ITEMS: the box as it reads now; fewer lines, the panel drawn
+                // again under it (box_clean)
+                let mut args: Vec<&[u8]> = vec![b"pick", title];
+                args.extend(pb.items.iter().map(|i| i.as_slice()));
+                self.box_sig(&args);
+                if pb.items.len() != was {
+                    self.over = None;
+                    self.box_clean();
+                }
+            }
+            if let Some((st, picked, pkey)) = r {
                 if let Some(p) = picked {
                     self.picked = itoa(p as i64);
                     self.pkey = pkey;
@@ -604,7 +671,7 @@ impl Ui {
         self.modal_on = true;
         let ok = loop {
             self.over(ask_line(prompt, &reply, rows, cols));
-            let k = match self.mkey(None) {
+            let k = match self.mkey(None, 0) {
                 Ok(k) if k == b"\x1b" => {
                     // A lone Esc backs out; an arrow or other key sequence is just ignored.
                     let (rest, _) = self.mread(1, Duration::from_millis(50));
@@ -642,7 +709,7 @@ impl Ui {
         let b = self.note_box(title, b"press any key to close", lines);
         self.modal_on = true;
         self.over(b);
-        let _ = self.mkey(None);
+        let _ = self.mkey(None, 0);
         // The rest of a key sequence (an arrow) goes too.
         self.mread(4, Duration::from_millis(20));
         self.modal_on = false;
@@ -832,15 +899,35 @@ mod tests {
         }
         // PTICK: the items swapped for PITEMS, drawn again
         let body = format!(
-            "{}\nn=0; tk() {{ ((n++ == 0)) && PITEMS=(uno dos) && return 0; return 1; }}\nPTICK=tk pick_box T one two < <(sleep 0.5); :",
+            "{}\nbox_sig() {{ :; }}\nn=0; tk() {{ ((n++ == 0)) && PITEMS=(uno dos) && return 0; return 1; }}\nPTICK=tk pick_box T one two < <(sleep 0.5); :",
             bash_fn("pick_box")
         );
         let theirs = bash_with(&body, &[]);
         let mut pb = PickBox::new(b"T", &items, None, b"", 30, 100).unwrap();
         let mut ours = pb.paint(&c, b"");
-        pb.key(PKey::Tick(b(&["uno", "dos"])), b"", b"");
+        pb.key(PKey::Tick(Ticked { items: b(&["uno", "dos"]), ..Default::default() }), b"", b"");
         ours.extend(pb.paint(&c, b""));
         assert_eq!(String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs));
+        // G's: PHI's leading lines in green; a tick a line shorter (the highlighted one gone: the
+        // next one takes its place, the panel drawn again under the box), then PTSEL and PHI anew
+        let body = format!(
+            "{}\nbox_sig() {{ :; }}\nbox_clean() {{ printf CLEAN; }}\nn=0\ntk() {{ case $((n++)) in 0) PITEMS=($'\\x1fH' one three) ;; 1) PITEMS=($'\\x1fH' one three) PTSEL=1 PHI=1 ;; *) return 1 ;; esac; }}\nPHI=3 PSEL=2 PTICK=tk pick_box T $'\\x1fH' one two three < <(sleep 0.9); :",
+            bash_fn("pick_box")
+        );
+        let theirs = bash_with(&body, &[]);
+        let items = b(&["\x1fH", "one", "two", "three"]);
+        let mut pb = PickBox::new(b"T", &items, None, b"2", 30, 100).unwrap();
+        pb.hi = 3;
+        let mut ours = pb.paint(&c, b"");
+        pb.key(PKey::Tick(Ticked { items: b(&["\x1fH", "one", "three"]), ..Default::default() }), b"", b"");
+        assert_eq!(pb.sel, 2);
+        ours.extend(b"CLEAN");
+        ours.extend(pb.paint(&c, b""));
+        pb.key(PKey::Tick(Ticked { items: b(&["\x1fH", "one", "three"]), sel: Some(1), hi: Some(1) }), b"", b"");
+        ours.extend(pb.paint(&c, b""));
+        assert_eq!(String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs));
+        // a tick with nothing left to choose closes the box
+        assert_eq!(pb.key(PKey::Tick(Ticked { items: b(&["\x1fH"]), ..Default::default() }), b"", b"").map(|x| x.0), Some(1));
     }
 
     /// ask's line against bash's, as each key comes, and what it ends with

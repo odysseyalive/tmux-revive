@@ -3592,13 +3592,14 @@ messages() { # -> MSG lines for the message center; INTRO_ON
 	MSG=(${OLDM[@]+"${OLDM[@]}"} ${WAIT[@]+"${WAIT[@]}"} ${MSG[@]+"${MSG[@]}"})
 	MOLD=${#OLDM[@]}                     # how many older ones sit above
 	MWAIT=$((${#WAIT[@]} ? MOLD : -1)) # where the waiting ones start, if any
-	# Approved: allow lines within their day (agent-say culls the rest when G is pressed).
+	# Approved: allow lines within their day with a minute left, as G lists them (agent-say culls
+	# the rest when G is pressed).
 	local ttl=${AGENT_SAY_SESSION_TTL:-86400}
 	[[ $ttl =~ ^[1-9][0-9]{0,9}$ ]] || ttl=86400
 	now_s
 	now=$NOW
 	# Declined ones too: G lists them, to clear one.
-	read -r gn d <<<"$(awk -v c="$((now - ttl))" '$6 ~ /^[0-9]+$/ && $6 > c {n += $1 == "allow"; d += $1 == "deny"} END {print n + 0, d + 0}' "$ASTATE/grants" 2>/dev/null)"
+	read -r gn d <<<"$(awk -v c="$((now - ttl + 59))" '$6 ~ /^[0-9]+$/ && $6 > c {n += $1 == "allow"; d += $1 == "deny"} END {print n + 0, d + 0}' "$ASTATE/grants" 2>/dev/null)"
 	((d)) && INTRO_ON=1
 	((gn)) && INTRO_ON=1 && MSG+=("$BGRN✓$R $GRY$gn approved · $R$BBLU[$B${BYEL}G$R$BBLU]$R$GRY to see$R")
 	# Only ones still being tried: their process rewrites msg.X.err every 2 s, and one a reboot
@@ -4099,9 +4100,9 @@ box_flow() {
 # be drawn, over the panel drawn clean if a box was on it; BOX_RE, what it had when it's the one
 # gone back to.
 box_answered() {
-	local s="$*" l r
-	s=${s//[0-9]/} # the same box, though a clock or a count in it has moved on
-	BOX_SIG=${s//$BOX_RS/} BOX_RE=""
+	local l r
+	box_sig "$@"
+	BOX_RE=""
 	# Going back, and still opening boxes: they go as if escaped, unseen.
 	((BOX_BACK)) && { BOX_RC=1 BOX_ANS=""; return 0; }
 	if ((BOX_N < ${#BOX_PLAY[@]})); then
@@ -4116,6 +4117,13 @@ box_answered() {
 	((BOX_N == BOX_AT)) && BOX_RE=$BOX_SEL BOX_PLAY=() BOX_AT=-1
 	((BOX_UP)) && box_clean
 	return 1
+}
+# box_sig KIND ARGS... -> BOX_SIG: the box as box_answered knows it again, the same though a
+# clock or a count in it has moved on (pick_box's, after a PTICK: the items it shows now).
+box_sig() {
+	local s="$*"
+	s=${s//[0-9]/}
+	BOX_SIG=${s//$BOX_RS/}
 }
 # box_out STATUS ANSWER [done]: a box closed, finished (0) with ANSWER, or escaped. done: what it
 # did is done (a code typed back, a login), so nothing before it comes back. Returns STATUS.
@@ -4484,8 +4492,12 @@ eb_draw() { # the box, centred over the panel, as pick draws its own; the cursor
 # is a line to read (a heading, some words), not a choice: unnumbered, and never picked.
 # Set for one call (PKEYS=u pick ...): PKEYS, letters that also pick the highlighted item
 # (-> PKEY, the letter; Enter leaves it empty), on the items PKROWS lists (" 0 3 ");
-# PHINT, the hint line instead of the usual one; PSEL, the item highlighted first; PTICK, a function run every 0.2 s that returns 0 when PITEMS holds the items anew
-# (as many, and no wider).
+# PHINT, the hint line instead of the usual one; PSEL, the item highlighted first; PHI, how many
+# items lead (G's: the selected session's), drawn in green; PTICK, a function run every 0.2 s that
+# returns 0 when PITEMS holds the items anew (no wider). It sees sel, the item highlighted, and
+# may set PTSEL, the item to highlight among the new ones, and PHI; otherwise the highlight stays
+# at its place among the choices, or on the last one. Fewer lines, the panel is drawn again under
+# the box; none left to choose, the box closes (returns 1).
 NOTE=$'\x1f' # clean takes control characters out of anything shown, so none can start with it
 pick() {
 	box_answered pick "$@" && { read -r PICKED PKEY <<<"$BOX_ANS"; return "$BOX_RC"; }
@@ -4524,11 +4536,15 @@ pick_box() {
 		rep ' ' $((w - 2))
 		local blank=$REP
 		printf '%s' "$e[$((top + 1));${left}H$bg$BWHT║$blank║$R$GRY░$R"
+		local phi=${PHI:-0} hc tc te
+		[[ $phi =~ ^[0-9]{1,4}$ ]] || phi=0
 		for ((i = 0; i < ${#items[@]}; i++)); do
 			local key="  "
+			hc=$BCYN tc=$BWHT te=""
+			((i < phi)) && hc=$BGRN tc=$BGRN te=$BWHT
 			if [[ ${items[i]} == "$NOTE"* ]]; then
 				fld "${items[i]#"$NOTE"}" $((w - 6))
-				printf '%s' "$e[$((top + 2 + i));${left}H$bg$BWHT║  $BCYN$FLD$BWHT  ║$R$GRY░$R"
+				printf '%s' "$e[$((top + 2 + i));${left}H$bg$BWHT║  $hc$FLD$BWHT  ║$R$GRY░$R"
 				continue
 			fi
 			((num[i] < 9)) && key="$((num[i] + 1)) "
@@ -4539,7 +4555,7 @@ pick_box() {
 				fld "$key" 3
 				local kf=$FLD
 				fld "${items[i]}" $((w - 9))
-				printf '%s' "$e[$((top + 2 + i));${left}H$bg$BWHT║  $BYEL$kf$BWHT$FLD  ║$R$GRY░$R"
+				printf '%s' "$e[$((top + 2 + i));${left}H$bg$BWHT║  $BYEL$kf$tc$FLD$te  ║$R$GRY░$R"
 			fi
 		done
 		if [[ -n ${PBAR:-} && ${!PBAR:-} =~ ^([0-9]+)\ ([1-9][0-9]*)$ ]]; then
@@ -4562,11 +4578,23 @@ pick_box() {
 		k=""
 		until IFS= read -rsn1 -t 0.2 k; do
 			(($? <= 128 || INTR)) && { k=CLOSE; break; }
-			k=""
+			k="" PTSEL=""
 			[[ -n ${PTICK:-} ]] && "$PTICK" && { k=TICK; break; }
 		done
 		case $k in
-		TICK) items=(${PITEMS[@]+"${PITEMS[@]}"}) ;;
+		TICK)
+			local tw=${#items[@]} tn=${num[sel]}
+			items=(${PITEMS[@]+"${PITEMS[@]}"}) num=() ch=()
+			for i in "${!items[@]}"; do
+				[[ ${items[i]} == "$NOTE"* ]] && continue
+				num[i]=${#ch[@]} ch+=("$i")
+			done
+			((${#ch[@]})) || { trap 'exit 0' INT; return 1; }
+			((tn < ${#ch[@]})) || tn=$((${#ch[@]} - 1))
+			sel=${ch[tn]}
+			[[ $PTSEL =~ ^[0-9]+$ && -n ${num[PTSEL]:-} ]] && sel=$PTSEL
+			box_sig pick "$title" ${items[@]+"${items[@]}"}
+			((${#items[@]} == tw)) || box_clean ;;
 		CLOSE | q | Q) trap 'exit 0' INT; return 1 ;;
 		$'\e')
 			rest=""
@@ -5443,6 +5471,95 @@ notice_key() {
 	if [[ -z $rest ]]; then NOTICES=(${NOTICES[@]+"${NOTICES[@]:1}"}) PREV=() # the panel under it, whole again
 	else IFS= read -rsn4 -t 0.02 _ || true; fi # the rest of the sequence
 }
+# G's box (act G). acc_look TTL ME: what it lists, read once when G is pressed: ACC_K, each
+# one's kind (w waiting, g approved, d declined), ACC_I its id, ACC_L its words, ACC_E when it
+# lapses (approved and declined: given + TTL), ACC_M 1 when it is ME's (NAME@HOST, the session
+# selected, or ""): ME on either side, whole; one waiting on a linked computer, ME's name on
+# either side and the computer ME's host (its own name for itself isn't the link's).
+ACC_K=() ACC_I=() ACC_L=() ACC_E=() ACC_M=() ACC_IDS=() ACC_LABELS=() ACC_HI=0 ACC_NG=0 ACC_ND=0 ACC_ME="" ACC_AT=0 PTSEL=""
+acc_look() {
+	local ttl=$1 me=$2 d f t ri rh a b g w m
+	ACC_K=() ACC_I=() ACC_L=() ACC_E=() ACC_M=()
+	for d in "$ASTATE"/intros/*/; do
+		[[ -f $d/from ]] || continue
+		f=$(head -n 1 "$d/from") t=$(head -n 1 "$d/to")
+		clean f t
+		m=0
+		[[ -n $me && ($f == "$me" || $t == "$me") ]] && m=1
+		ACC_K+=(w) ACC_I+=("i $(basename "$d")") ACC_L+=("${f:0:30} → ${t:0:30}") ACC_E+=("") ACC_M+=("$m")
+	done
+	# Then those waiting on a linked computer whose link works, by its name.
+	remote_intros
+	for ri in ${RINTROS[@]+"${RINTROS[@]}"}; do
+		read -r rh a f t <<<"$ri"
+		f=${f%@*} t=${t%@*}
+		m=0
+		[[ -n $me && $rh == "${me#*@}" && ($f == "${me%@*}" || $t == "${me%@*}") ]] && m=1
+		ACC_K+=(w) ACC_I+=("r $a $rh") ACC_L+=("${f:0:30} → ${t:0:30}  on $rh") ACC_E+=("") ACC_M+=("$m")
+	done
+	while read -r g a b f t w _; do
+		[[ $g =~ ^(allow|deny)$ && $w =~ ^[0-9]{1,12}$ ]] || continue
+		clean f t
+		m=0
+		[[ -n $me && ($f == "$me" || $t == "$me") ]] && m=1
+		[[ $g == allow ]] && g=g || g=d
+		ACC_K+=("$g") ACC_I+=("$g $a $b") ACC_L+=("${f:0:30} → ${t:0:30}") ACC_E+=($((w + ttl))) ACC_M+=("$m")
+	done < <(cat "$ASTATE/grants" 2>/dev/null)
+}
+# acc_build NOW -> ACC_IDS, ACC_LABELS: G's list at NOW. Waiting, approved, then declined, each
+# under its heading, with the time each approval or decline has left; one with under a minute
+# left isn't (it would read 0h 0m). ME's first, its headings naming it, when it has any (ACC_HI,
+# how many lines are ME's: pick's PHI); the others' after, as others. Two or more approved, or any declined
+# (ACC_NG, ACC_ND), a last line removes them all.
+acc_build() {
+	local now=$1 i k p s l grp=0
+	local -a on=()
+	ACC_IDS=() ACC_LABELS=() ACC_HI=0 ACC_NG=0 ACC_ND=0
+	for i in "${!ACC_K[@]}"; do
+		[[ -n ${ACC_E[i]} ]] && ((ACC_E[i] - now < 60)) && continue
+		on+=("$i")
+		((ACC_M[i])) && grp=1
+	done
+	for p in 1 0; do
+		for k in w g d; do
+			s=""
+			for i in ${on[@]+"${on[@]}"}; do
+				[[ ${ACC_K[i]} == "$k" ]] || continue
+				((!grp || ACC_M[i] == p)) || continue
+				if [[ -z $s ]]; then
+					case $k in w) s=WAITING ;; g) s=APPROVED ;; *) s=DECLINED ;; esac
+					if ((grp && p)); then s+=" · $ACC_ME, the session you selected"
+					elif ((grp)); then s+=" · others"; fi
+					ACC_IDS+=("") ACC_LABELS+=("$NOTE$s")
+				fi
+				l=${ACC_L[i]}
+				[[ $k == w ]] || l+=" · $(((ACC_E[i] - now) / 3600))h $(((ACC_E[i] - now) % 3600 / 60))m left"
+				[[ $k == g ]] && ACC_NG=$((ACC_NG + 1))
+				[[ $k == d ]] && ACC_ND=$((ACC_ND + 1))
+				ACC_IDS+=("${ACC_I[i]}") ACC_LABELS+=("$l")
+			done
+		done
+		((grp)) || break
+		((p)) && ACC_HI=${#ACC_IDS[@]}
+	done
+	if ((ACC_NG > 1 || ACC_ND)); then
+		ACC_IDS+=("all")
+		if ((ACC_ND)); then ACC_LABELS+=("Remove all grants and denies"); else ACC_LABELS+=("Remove all grants"); fi
+	fi
+}
+# acc_tick: G's box's PTICK. Once a second, the list then: read otherwise, PITEMS, PHI, and
+# PTSEL, where the line highlighted (pick_box's sel) is now, if it's still there.
+acc_tick() {
+	local was=${ACC_IDS[sel]:-} old="${ACC_LABELS[*]-}" i
+	now_s
+	((NOW != ACC_AT)) || return 1
+	ACC_AT=$NOW
+	acc_build "$NOW"
+	[[ ${ACC_LABELS[*]-} != "$old" ]] || return 1
+	PITEMS=(${ACC_LABELS[@]+"${ACC_LABELS[@]}"}) PHI=$ACC_HI
+	for i in "${!ACC_IDS[@]}"; do [[ -n $was && ${ACC_IDS[i]} == "$was" ]] && PTSEL=$i; done
+	return 0
+}
 act() {
 	# A key may draw over the panel (popup, prompt) and return early: repaint it whole. Keys
 	# that only move the selection don't, so they keep the line-by-line redraw.
@@ -5701,49 +5818,23 @@ act() {
 		# can two of them be let talk. An approval or a decline lasts SESSION_TTL (a day) from
 		# when it was given (or refreshed); agent-say clears what has lapsed first. A decline
 		# cleared here, the pair's next message asks you again.
-		local ids=() labels=() dids=() dlabels=() d f t txt g a b w ttl now
+		# The selected session's (its row's NAME@HOST, as draw_panes says grant) first, drawn apart;
+		# a linked computer's heading selected is no session. The times count down while it's open.
+		local d f t txt g a b ttl ng nd ad="" ri
 		ttl=$(timeout 10 "$ASAY" _cull 2>/dev/null)
 		[[ $ttl =~ ^[1-9][0-9]{0,9}$ ]] || ttl=86400
+		ACC_ME=""
+		[[ -z $HSEL && -n ${P_NAME[SEL]:-} ]] && ACC_ME="${P_NAME[SEL]}@${P_HOST[SEL]:-${AGENT_SAY_HOST:-$HOST}}"
+		acc_look "$ttl" "$ACC_ME"
 		now_s
-		now=$NOW
-		for d in "$ASTATE"/intros/*/; do
-			[[ -f $d/from ]] || continue
-			f=$(head -n 1 "$d/from") t=$(head -n 1 "$d/to")
-			clean f t
-			((${#ids[@]})) || ids+=("") labels+=("${NOTE}WAITING")
-			ids+=("i $(basename "$d")") labels+=("${f:0:30} → ${t:0:30}")
-		done
-		# Then those waiting on a linked computer whose link works, by its name.
-		local ri rh
-		remote_intros
-		for ri in ${RINTROS[@]+"${RINTROS[@]}"}; do
-			read -r rh a f t <<<"$ri"
-			f=${f%@*} t=${t%@*}
-			((${#ids[@]})) || ids+=("") labels+=("${NOTE}WAITING")
-			ids+=("r $a $rh") labels+=("${f:0:30} → ${t:0:30}  on $rh")
-		done
-		local nw=${#ids[@]}
-		while read -r g a b f t w _; do
-			[[ $g =~ ^(allow|deny)$ && $w =~ ^[0-9]{1,12}$ ]] && ((w + ttl > now)) || continue
-			clean f t
-			w=$((w + ttl - now))
-			f="${f:0:30} → ${t:0:30} · $((w / 3600))h $((w % 3600 / 60))m left"
-			if [[ $g == allow ]]; then
-				((${#ids[@]} > nw)) || ids+=("") labels+=("${NOTE}APPROVED")
-				ids+=("g $a $b") labels+=("$f")
-			else
-				((${#dids[@]})) || dids+=("") dlabels+=("${NOTE}DECLINED")
-				dids+=("d $a $b") dlabels+=("$f")
-			fi
-		done < <(cat "$ASTATE/grants" 2>/dev/null)
-		# The approvals and the declines: two or more approvals, or any decline, a last line
-		# removes them all.
-		local ng=$((${#ids[@]} > nw ? ${#ids[@]} - nw - 1 : 0)) nd=$((${#dids[@]} ? ${#dids[@]} - 1 : 0)) ad=""
+		ACC_AT=$NOW
+		acc_build "$NOW"
+		((${#ACC_IDS[@]})) || return
+		PTICK=acc_tick PHI=$ACC_HI pick "LINK AGENTS TOGETHER" ${ACC_LABELS[@]+"${ACC_LABELS[@]}"} || return
+		# What the box showed when it was picked from (PTICK keeps them so).
+		local -a ids=(${ACC_IDS[@]+"${ACC_IDS[@]}"}) labels=(${ACC_LABELS[@]+"${ACC_LABELS[@]}"})
+		ng=$ACC_NG nd=$ACC_ND
 		((nd)) && ad=" and denies"
-		ids+=(${dids[@]+"${dids[@]}"}) labels+=(${dlabels[@]+"${dlabels[@]}"})
-		((ng > 1 || nd)) && ids+=("all") labels+=("Remove all grants$ad")
-		((${#ids[@]})) || return
-		pick "LINK AGENTS TOGETHER" ${labels[@]+"${labels[@]}"} || return
 		read -r g a b <<<"${ids[PICKED]}"
 		if [[ $g == all ]]; then
 			# No first, so a bare Enter takes nothing away. Each pair once: revoke takes it both ways.

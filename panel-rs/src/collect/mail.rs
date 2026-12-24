@@ -223,7 +223,8 @@ impl G {
         if !m("^[1-9][0-9]{0,9}$", &ttl) {
             ttl = b"86400".to_vec();
         }
-        let c = self.now() - n(&ttl);
+        // with a minute left, as G lists them
+        let c = self.now() - n(&ttl) + 59;
         // awk '$6 ~ /^[0-9]+$/ && $6 > c {n += $1 == "allow"; d += $1 == "deny"} END {print n + 0, d + 0}' grants
         // Declined ones too: G lists them, to clear one.
         let (mut gn, mut dn) = (0i64, 0i64);

@@ -420,9 +420,9 @@ impl Ui {
             self.upd_poll();
             self.upd_lines();
             // upd_tick: upd_poll; upd_lines
-            let mut tick = |s: &mut Ui| -> Option<Vec<Bytes>> {
+            let mut tick = |s: &mut Ui, _: usize| -> Option<modal::Ticked> {
                 s.upd_poll();
-                s.upd_lines().then(|| s.upd.pitems.clone())
+                s.upd_lines().then(|| modal::Ticked { items: s.upd.pitems.clone(), ..Default::default() })
             };
             let bar = |s: &Ui| s.upd.bar.clone();
             let krows = |s: &Ui| s.upd.pkrows.clone();
@@ -434,6 +434,7 @@ impl Ui {
                 tick: Some(&mut tick),
                 bar: Some(&bar),
                 krows_at: Some(&krows),
+                ..Default::default()
             };
             let items = self.upd.pitems.clone();
             if !self.pick(&mut o, b"UPDATE", &items) {

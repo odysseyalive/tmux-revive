@@ -4,7 +4,7 @@
 //! that can take a while, which runs in wait_job so the panel keeps drawing.
 
 use super::boxes::BoxHost;
-use super::modal::{PickOpts, NOTE};
+use super::modal::{self, PickOpts, NOTE};
 use super::popups::{last_line, run_all, scan_env, unsay};
 use super::Ui;
 use crate::collect::sh::{self, Bytes};
@@ -129,81 +129,129 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
     (hosts, labels, kr, hint)
 }
 
-/// G's list: agents on two linked computers asking to talk through this one (waiting), those
-/// you let (approved) and those you turned away (declined), with the time each has left of TTL
-/// by NOW. REMOTE: those waiting
-/// on a linked computer whose link works (remote_intros), listed after the ones here, by its
-/// name. -> (ids, labels)
-pub fn access_list(astate: &[u8], ttl: i64, now: i64, remote: &[[Bytes; 4]]) -> (Vec<Bytes>, Vec<Bytes>) {
-    let mut ids: Vec<Bytes> = Vec::new();
-    let mut labels: Vec<Bytes> = Vec::new();
+/// One line of G's list as acc_look reads it: K its kind (w waiting, g approved, d declined),
+/// its id, its words, END when it lapses (approved and declined), MINE when it is the selected
+/// session's
+#[derive(Debug, Clone)]
+pub struct AccEntry {
+    pub k: u8,
+    pub id: Bytes,
+    pub lab: Bytes,
+    pub end: Option<i64>,
+    pub mine: bool,
+}
+
+/// acc_build's list: ACC_IDS, ACC_LABELS, ACC_HI, ACC_NG, ACC_ND
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccList {
+    pub ids: Vec<Bytes>,
+    pub labels: Vec<Bytes>,
+    pub hi: usize,
+    pub ng: usize,
+    pub nd: usize,
+}
+
+/// acc_look TTL ME: what G lists, read once when G is pressed: agents on two linked computers
+/// asking to talk through this one (waiting; REMOTE: those waiting on a linked computer whose
+/// link works, after the ones here, by its name), those you let (approved) and those you turned
+/// away (declined), each lapsing at its time + TTL. ME (NAME@HOST, the session selected, or ""):
+/// ME on either side, whole; one waiting on a linked computer, ME's name on either side and the
+/// computer ME's host.
+pub fn access_look(astate: &[u8], ttl: i64, me: &[u8], remote: &[[Bytes; 4]]) -> Vec<AccEntry> {
+    let mut e: Vec<AccEntry> = Vec::new();
+    // ${x%@*}, ${x#*@}
+    let name = |x: &[u8]| match x.iter().rposition(|&c| c == b'@') {
+        Some(i) => x[..i].to_vec(),
+        None => x.to_vec(),
+    };
+    let host = |x: &[u8]| match x.iter().position(|&c| c == b'@') {
+        Some(i) => x[i + 1..].to_vec(),
+        None => x.to_vec(),
+    };
+    let either = |f: &[u8], t: &[u8]| !me.is_empty() && (f == me || t == me);
     for d in glob_dirs(&sh::path(&[astate, b"/intros"])) {
         if !sh::is_file(&sh::path(&[&d, b"/from"])) {
             continue;
         }
         let f = clean(&head1(&sh::path(&[&d, b"/from"])));
         let t = clean(&head1(&sh::path(&[&d, b"/to"])));
-        if ids.is_empty() {
-            ids.push(Vec::new());
-            labels.push(cat(&[&[NOTE], b"WAITING"]));
-        }
-        ids.push(cat(&[b"i ", &sh::basename_dir(&d)]));
-        labels.push(cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30)]));
+        e.push(AccEntry { k: b'w', id: cat(&[b"i ", &sh::basename_dir(&d)]), lab: cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30)]), end: None, mine: either(&f, &t) });
     }
     // Then those waiting on a linked computer whose link works, by its name.
     for [rh, a, f, t] in remote {
-        // ${f%@*}
-        let name = |x: &[u8]| match x.iter().rposition(|&c| c == b'@') {
-            Some(i) => x[..i].to_vec(),
-            None => x.to_vec(),
-        };
-        if ids.is_empty() {
-            ids.push(Vec::new());
-            labels.push(cat(&[&[NOTE], b"WAITING"]));
-        }
-        ids.push(cat(&[b"r ", a, b" ", rh]));
-        labels.push(cat(&[&cut(&name(f), 30), " → ".as_bytes(), &cut(&name(t), 30), b"  on ", rh]));
+        let (f, t) = (name(f), name(t));
+        let mine = !me.is_empty() && *rh == host(me) && (f == name(me) || t == name(me));
+        e.push(AccEntry { k: b'w', id: cat(&[b"r ", a, b" ", rh]), lab: cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30), b"  on ", rh]), end: None, mine });
     }
-    let nw = ids.len();
-    let (mut dids, mut dlabels): (Vec<Bytes>, Vec<Bytes>) = (Vec::new(), Vec::new());
     let grants = std::fs::read(sh::os(&sh::path(&[astate, b"/grants"]))).unwrap_or_default();
     for l in sh::lines(&grants) {
         // while read -r g a b f t w _
         let r = sh::read_ws(&l, 7, b" \t\n");
         let (g, a, b, w) = (&r[0], &r[1], &r[2], &r[5]);
-        if !((g == b"allow" || g == b"deny") && m("^[0-9]{1,12}$", w) && num(w) + ttl > now) {
+        if !((g == b"allow" || g == b"deny") && m("^[0-9]{1,12}$", w)) {
             continue;
         }
         let (f, t) = (clean(&r[3]), clean(&r[4]));
-        let w = num(w) + ttl - now;
-        let lab = cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30), " · ".as_bytes(), &itoa(w / 3600), b"h ", &itoa(w % 3600 / 60), b"m left"]);
-        if g == b"allow" {
-            if ids.len() <= nw {
-                ids.push(Vec::new());
-                labels.push(cat(&[&[NOTE], b"APPROVED"]));
+        let k = if g == b"allow" { b'g' } else { b'd' };
+        e.push(AccEntry { k, id: cat(&[&[k], b" ", a, b" ", b]), lab: cat(&[&cut(&f, 30), " → ".as_bytes(), &cut(&t, 30)]), end: Some(num(w) + ttl), mine: either(&f, &t) });
+    }
+    e
+}
+
+/// acc_build NOW: G's list at NOW. Waiting, approved, then declined, each under its heading,
+/// with the time each approval or decline has left; one with under a minute left isn't (it
+/// would read 0h 0m). ME's first, its headings naming it, when it has any (hi, how many lines
+/// are ME's: pick's PHI); the others' after, as others. Two or more approved, or any declined, a last line removes
+/// them all.
+pub fn access_build(e: &[AccEntry], me: &[u8], now: i64) -> AccList {
+    let mut o = AccList::default();
+    let on: Vec<&AccEntry> = e.iter().filter(|x| x.end.map_or(true, |end| end - now >= 60)).collect();
+    let grp = on.iter().any(|x| x.mine);
+    for p in [true, false] {
+        for k in [b'w', b'g', b'd'] {
+            let mut s = false;
+            for x in on.iter().filter(|x| x.k == k && (!grp || x.mine == p)) {
+                if !s {
+                    s = true;
+                    let mut h: Bytes = match k {
+                        b'w' => b"WAITING".to_vec(),
+                        b'g' => b"APPROVED".to_vec(),
+                        _ => b"DECLINED".to_vec(),
+                    };
+                    if grp && p {
+                        h = cat(&[&h, " · ".as_bytes(), me, b", the session you selected"]);
+                    } else if grp {
+                        h = cat(&[&h, " · others".as_bytes()]);
+                    }
+                    o.ids.push(Vec::new());
+                    o.labels.push(cat(&[&[NOTE], &h]));
+                }
+                let mut l = x.lab.clone();
+                if let Some(end) = x.end {
+                    let w = end - now;
+                    l = cat(&[&l, " · ".as_bytes(), &itoa(w / 3600), b"h ", &itoa(w % 3600 / 60), b"m left"]);
+                }
+                match k {
+                    b'g' => o.ng += 1,
+                    b'd' => o.nd += 1,
+                    _ => {}
+                }
+                o.ids.push(x.id.clone());
+                o.labels.push(l);
             }
-            ids.push(cat(&[b"g ", a, b" ", b]));
-            labels.push(lab);
-        } else {
-            if dids.is_empty() {
-                dids.push(Vec::new());
-                dlabels.push(cat(&[&[NOTE], b"DECLINED"]));
-            }
-            dids.push(cat(&[b"d ", a, b" ", b]));
-            dlabels.push(lab);
+        }
+        if !grp {
+            break;
+        }
+        if p {
+            o.hi = o.ids.len();
         }
     }
-    // The approvals and the declines: two or more approvals, or any decline, a last line
-    // removes them all.
-    let ng = if ids.len() > nw { ids.len() - nw - 1 } else { 0 };
-    let nd = dids.len().saturating_sub(1);
-    ids.extend(dids);
-    labels.extend(dlabels);
-    if ng > 1 || nd > 0 {
-        ids.push(b"all".to_vec());
-        labels.push(if nd > 0 { b"Remove all grants and denies".to_vec() } else { b"Remove all grants".to_vec() });
+    if o.ng > 1 || o.nd > 0 {
+        o.ids.push(b"all".to_vec());
+        o.labels.push(if o.nd > 0 { b"Remove all grants and denies".to_vec() } else { b"Remove all grants".to_vec() });
     }
-    (ids, labels)
+    o
 }
 
 /// `{ read -r v <FILE; } 2>/dev/null`: (whether it read a whole line, what it read)
@@ -319,15 +367,57 @@ impl Ui {
             sh::cmdsub(&sh::run(&a).out)
         });
         let ttl = if m("^[1-9][0-9]{0,9}$", &ttl) { num(&ttl) } else { 86400 };
-        let now = self.now();
+        // The selected session's (its row's NAME@HOST, as draw_panes says grant) first, drawn
+        // apart; a linked computer's heading selected is no session.
+        let sel = self.c.p.sel;
+        let pname = self.pa("P_NAME", sel);
+        let me: Bytes = if self.c.p.hsel.is_empty() && !pname.is_empty() {
+            let h = self.pa("P_HOST", sel);
+            let at = if !h.is_empty() {
+                h
+            } else {
+                match &self.c.p.agent_say_host {
+                    Some(a) if !a.is_empty() => a.clone(),
+                    _ => self.c.p.host.clone(),
+                }
+            };
+            cat(&[&pname, b"@", &at])
+        } else {
+            Vec::new()
+        };
         let remote = crate::collect::mail::remote_intros(&self.astate, &self.mail_lup);
-        let (ids, labels) = access_list(&self.astate, ttl, now, &remote);
-        if ids.is_empty() {
+        let acc = access_look(&self.astate, ttl, &me, &remote);
+        let mut at = self.now();
+        let first = access_build(&acc, &me, at);
+        if first.ids.is_empty() {
             return;
         }
-        if !self.pick(&mut PickOpts::default(), b"LINK AGENTS TOGETHER", &labels) {
+        // acc_tick: once a second, the list then; read otherwise, the items, PHI, and where the
+        // line highlighted is now, if it's still there. What it shows is what is picked from.
+        let cur = std::cell::RefCell::new(first.clone());
+        let mut tick = |s: &mut Ui, sel: usize| -> Option<modal::Ticked> {
+            let now = s.now();
+            if now == at {
+                return None;
+            }
+            at = now;
+            let n = access_build(&acc, &me, now);
+            let mut c = cur.borrow_mut();
+            let was = c.ids.get(sel).cloned().unwrap_or_default();
+            let same = n.labels == c.labels;
+            *c = n;
+            if same {
+                return None;
+            }
+            let psel = if was.is_empty() { None } else { c.ids.iter().rposition(|x| *x == was) };
+            Some(modal::Ticked { items: c.labels.clone(), sel: psel, hi: Some(c.hi) })
+        };
+        let mut o = PickOpts { hi: first.hi, tick: Some(&mut tick), ..Default::default() };
+        if !self.pick(&mut o, b"LINK AGENTS TOGETHER", &first.labels) {
             return;
         }
+        drop(o);
+        let AccList { ids, labels, .. } = cur.into_inner();
         let picked = num(&self.picked) as usize;
         let r = sh::read_ws(&ids[picked], 3, b" \t\n");
         let (g, a, b) = (r[0].clone(), r[1].clone(), r[2].clone());
@@ -773,6 +863,7 @@ impl Ui {
 mod tests {
     use super::*;
     use crate::compat::tests::{bash, setup};
+    use crate::collect::gather::tests::bash_fn;
     use crate::render::prim::tests::bash_prims;
     use crate::snapshot::Snapshot;
     use std::fs;
@@ -930,8 +1021,24 @@ mod tests {
         .unwrap();
         let stb = st.as_os_str().as_encoded_bytes().to_vec();
         let mut ours = String::new();
-        let (ids, labels) = access_list(&stb, 86400, now, &[]);
-        ours += &format!("{}--\n{}--\n", show(&ids), show(&labels));
+        // waiting on a linked computer: zed there, its own name for itself not the link's
+        let remote: Vec<[Bytes; 4]> = vec![[b"far.example".to_vec(), b"9999999999999999aaaaaaaaaaaaaaaa".to_vec(), b"zed@far-self".to_vec(), b"amy@far-self".to_vec()]];
+        // no one selected; ann's (others too); zed's on far.example; live-root's (both ways);
+        // one with nothing; ann's again with her approval a half minute from lapsing (not
+        // listed: the list as it was); then a minute and a half (listed, 0h 1m)
+        let cases: Vec<(&str, i64)> = vec![
+            ("", now),
+            ("ann@far.invalid", now),
+            ("zed@far.example", now),
+            ("live-root@far.invalid", now),
+            ("nobody@near.invalid", now),
+            ("ann@far.invalid", now + 82800 - 30),
+            ("ann@far.invalid", now + 82800 - 90),
+        ];
+        for (me, at) in &cases {
+            let l = access_build(&access_look(&stb, 86400, me.as_bytes(), &remote), me.as_bytes(), *at);
+            ours += &format!("{}--\n{}--\n{} {} {}\n--\n", show(&l.ids), show(&l.labels), l.hi, l.ng, l.nd);
+        }
         for id in [ia, ib, ic] {
             let dd = sh::path(&[&stb, b"/intros/", id.as_bytes()]);
             let f = clean(&head1(&sh::path(&[&dd, b"/from"])));
@@ -942,16 +1049,34 @@ mod tests {
             ours += "--\n";
         }
         let body = format!(
-            "{}\nNOTE=$'\\x1f' ASTATE=$1 now=$2 ttl=86400\nlst() {{ local ids=() labels=() dids=() dlabels=() d f t w g a b\n{}\nprintf '%s\\n' \"${{ids[@]}}\" -- \"${{labels[@]}}\" --; }}\nlst\n\
+            "{}\nNOTE=$'\\x1f' ASTATE=$1 now=$2\nremote_intros() {{ RINTROS=('far.example 9999999999999999aaaaaaaaaaaaaaaa zed@far-self amy@far-self'); }}\n{}\n{}\nlst() {{ ACC_ME=$1; acc_look 86400 \"$1\"; acc_build \"$2\"; printf '%s\\n' \"${{ACC_IDS[@]}}\" -- \"${{ACC_LABELS[@]}}\" -- \"$ACC_HI $ACC_NG $ACC_ND\" --; }}\nlst '' $now; lst ann@far.invalid $now; lst zed@far.example $now; lst live-root@far.invalid $now; lst nobody@near.invalid $now; lst ann@far.invalid $((now + 82800 - 30)); lst ann@far.invalid $((now + 82800 - 90))\n\
              one() {{ local labels=() d=$ASTATE/intros/$1 f t txt\nf=$(head -n 1 \"$d/from\") t=$(head -n 1 \"$d/to\") txt=$(head -c 180 \"$d/intro\")\nclean f t txt\n{}\nprintf '%s\\n' \"${{labels[@]}}\" --; }}\none {}; one {}; one {}",
             bash_prims(),
-            act_lines("for d in \"$ASTATE\"/intros/*/; do", "ids+=(\"all\")"),
+            bash_fn("acc_look"),
+            bash_fn("acc_build"),
             act_lines("\t\t\tlabels=()", "local nt=${#labels[@]}"),
             ia,
             ib,
             ic
         );
         let theirs = bash(&body, &[&stb, now.to_string().as_bytes()]);
+        assert_eq!(ours, String::from_utf8_lossy(&theirs));
+        // All of it the selected session's, no others: grouped still, its headings naming it,
+        // and Remove all last, not among its lines
+        let st2 = d.join("only");
+        fs::create_dir_all(&st2).unwrap();
+        fs::write(st2.join("grants"), format!("allow s:a s:b ann@far.invalid bob@near.invalid {now}\nallow s:c s:d cy@near.invalid ann@far.invalid {now}\ndeny s:e s:f ann@far.invalid dan@near.invalid {now}\n")).unwrap();
+        let stb2 = st2.as_os_str().as_encoded_bytes().to_vec();
+        let l = access_build(&access_look(&stb2, 86400, b"ann@far.invalid", &[]), b"ann@far.invalid", now);
+        assert_eq!(l.hi, 5);
+        let ours = format!("{}--\n{}--\n{} {} {}\n--\n", show(&l.ids), show(&l.labels), l.hi, l.ng, l.nd);
+        let body = format!(
+            "{}\nNOTE=$'\\x1f' ASTATE=$1\nremote_intros() {{ RINTROS=(); }}\n{}\n{}\nACC_ME=ann@far.invalid; acc_look 86400 ann@far.invalid; acc_build $2; printf '%s\\n' \"${{ACC_IDS[@]}}\" -- \"${{ACC_LABELS[@]}}\" -- \"$ACC_HI $ACC_NG $ACC_ND\" --",
+            bash_prims(),
+            bash_fn("acc_look"),
+            bash_fn("acc_build")
+        );
+        let theirs = bash(&body, &[&stb2, now.to_string().as_bytes()]);
         assert_eq!(ours, String::from_utf8_lossy(&theirs));
         let _ = fs::remove_dir_all(&d);
     }
