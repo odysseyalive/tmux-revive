@@ -1485,6 +1485,18 @@ SSH
 	check "G, one on far.example: Approve's popup runs remote_approve far.example ID, on both" "grep -q 'remote_approve.*far\\.example.*8888888888888888bbbbbbbbbbbbbbbb' $T/lvh/state/popup.log && grep -q 'remote_approve.*far\\.example.*8888888888888888bbbbbbbbbbbbbbbb' $T/lvi/state/popup.log"
 	lv_step "$H" "$I" 2 "answered there: deny" "G, Deny on far.example: "
 	check "G, Deny on far.example: _remote-answer far.example ID deny, on both" "grep -qx '_remote-answer far.example 8888888888888888bbbbbbbbbbbbbbbb deny' $T/lvh/state/asay.log && grep -qx '_remote-answer far.example 8888888888888888bbbbbbbbbbbbbbbb deny' $T/lvi/state/asay.log"
+	# G with a session selected (asker, here, as NAME@HOST by this computer's name, as both panels
+	# name it): its approval first, under a heading naming it, in green, then the others';
+	# colour included, on both.
+	flash_out # "answered there: deny"
+	local gh=${AGENT_SAY_HOST:-$(hostname -s 2>/dev/null || uname -n)}
+	for d in lvh lvi; do
+		printf "allow s:k1@$gh s:k2@far.example asker@$gh kay@far.example %s\nallow s:k3@far.example s:k4@far.example lee@far.example max@far.example %s\n" "$now" "$now" >>"$T/$d/state/grants"
+	done
+	lv_step "$H" "$I" Down "QUESTION · asker" "G grouped, asker selected: "
+	lv_step "$H" "$I" G "APPROVED · asker@$gh, the session you selected" "G grouped: "
+	check "G grouped: asker's approval first, the others' after, on both" "lvsays '1  asker@$gh → kay@far.example' && lvsays 'APPROVED · others' && lvsays 'lee@far.example → max@far.example'"
+	lv_step "$H" "$I" Escape "▸ PANES" "G grouped, closed: "
 	check "U, B and G did not go to the bash panel" "! lv_bash $I && [[ -e $T/lvi-shim/handoffs && ! -s $T/lvi-shim/handoffs ]]"
 }
 

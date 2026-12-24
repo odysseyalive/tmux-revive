@@ -531,15 +531,16 @@ it can send it again. While any approval is in force, MESSAGES ends with one lin
 counting them.
 
 **G** also lists what you've approved. Pick one to Refresh it for another 24 hours (with a code, as for Approve),
-or to Remove it. **G** lists what you declined too: pick one and Clear it, and the pair's next message asks you again. With two or more grants, or any decline, **Remove all grants** (or **Remove all grants and denies**) removes every one; agents still waiting for approval keep waiting. A deny you gave for a request waiting on a linked computer is kept on that computer, so clear it from the panel there. Esc closes without changing anything. The sending agent is
+or to Remove it. **G** lists what you declined too: pick one and Clear it, and the pair's next message asks you again. With two or more grants, or any decline, **Remove all grants** (or **Remove all grants and denies**) removes every one; agents still waiting for approval keep waiting. A deny you gave for a request waiting on a linked computer is kept on that computer, so clear it from the panel there. The session selected in PANES when you press **G** comes first, in green, under headings that name it; everyone else's follow under `· others`. The times count down while the box is open, and one with under a minute left is no longer listed. Esc closes without changing anything. The sending agent is
 told plainly what happened (`introduction sent`, `held`, `declined`). At most 5
 messages wait per pair, and 3 introductions per server. `agent-say intros` lists
 them from a terminal.
 
 A permission lapses a day after you gave or refreshed it (**G** shows how long each
 has left), and the next message between those two tabs is an introduction again. An
-introduction nobody answers lapses after a day, along with what it held. Each lapse
-is logged, and `agent-say intros` shows recent ones.
+introduction nobody answers lapses after a day, along with what it held. A permission
+or a decline whose tab is gone is cleared sooner, once another tab has that name.
+Each is logged, and `agent-say intros` shows recent ones.
 
 A message from another server is never typed into the agent's prompt as if you
 wrote it. The agent is told one is waiting and reads it with `agent-say show`,

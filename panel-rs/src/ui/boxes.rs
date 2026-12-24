@@ -116,10 +116,8 @@ pub trait BoxHost {
     /// (false) it's to be drawn, over the panel drawn clean if a box was on it; BOX_RE, what it
     /// had when it's the one gone back to.
     fn box_answered(&mut self, args: &[&[u8]]) -> bool {
-        // local s="$*"; s=${s//[0-9]/}: the same box, though a clock or a count in it has moved on
-        let s: Bytes = args.join(&b' ').into_iter().filter(|c| !c.is_ascii_digit()).collect();
+        self.box_sig(args);
         let b = self.bx();
-        b.sig = s.into_iter().filter(|&c| c != BOX_RS).collect();
         b.re.clear();
         // Going back, and still opening boxes: they go as if escaped, unseen.
         if b.back {
@@ -155,6 +153,13 @@ pub trait BoxHost {
             self.box_clean();
         }
         false
+    }
+
+    /// box_sig KIND ARGS... -> BOX_SIG: the box as box_answered knows it again, the same though
+    /// a clock or a count in it has moved on (pick_box's, after a PTICK: the items it shows now)
+    fn box_sig(&mut self, args: &[&[u8]]) {
+        let s: Bytes = args.join(&b' ').into_iter().filter(|c| !c.is_ascii_digit()).collect();
+        self.bx().sig = s.into_iter().filter(|&c| c != BOX_RS).collect();
     }
 
     /// box_out STATUS ANSWER [done]: a box closed, finished (0) with ANSWER, or escaped. done:

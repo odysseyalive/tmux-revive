@@ -207,7 +207,7 @@ impl Ui {
         let (rows, cols) = super::modal::tsize();
         let b = confirm_box(&self.c, title, wname, cmd, rows, cols);
         self.over(b);
-        let k = self.mkey(None).unwrap_or_else(|_| b"n".to_vec());
+        let k = self.mkey(None, 0).unwrap_or_else(|_| b"n".to_vec());
         self.over = None;
         self.prev.clear();
         k == b"y" || k == b"Y"
