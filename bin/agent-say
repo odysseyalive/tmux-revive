@@ -1943,6 +1943,19 @@ index_unlock() { rm -rf "$STATE/index.lock"; }
 # Clear what has lapsed. Cheap in the common case: one read of the stamp, and nothing more
 # within CULL_EVERY seconds of the last cull. Each one culled is logged in grants.log, which
 # is kept to its last 1000 lines and its last 7 days.
+# Cleared too, a permission or a decline nothing can use any more: one side is an agent's session
+# here (an older agent-say kept those; a tab has its own key now), or its tab is gone and another
+# has its name, here or on a linked machine as that last reported. A closed tab whose name no
+# one took keeps its own until it lapses: a restore brings that tab back.
+tabs_now() { # "NAME@HOST s:KEY@HOST" for each tab with a key, here (NAME - without one) and on each link
+	local d h
+	tmux list-panes -a -F '#{@agent-key} #{@agent}' 2>/dev/null | awk -v h="$LABEL" '$1 ~ /^tab-/ {print ($2 == "" ? "-" : $2) "@" h, "s:" $1 "@" h}' || true
+	for d in "$STATE"/links/*/; do
+		[[ -f "$d/sessions" ]] || continue
+		h="$(basename "$d")"
+		awk -v h="$h" '$2 ~ /^tab-/ {print $1 "@" h, "s:" $2 "@" h}' "$d/sessions" 2>/dev/null || true
+	done
+}
 cull_sessions() {
 	local stamp="$STATE/cull.stamp" now last="" cut f d t id iso fr to n
 	[[ -d "$STATE" ]] || return 0
@@ -1958,6 +1971,18 @@ cull_sessions() {
 			printf "%s expired after %s: %s %s and %s (%s %s)\n", d, t, ($1 == "allow" ? "allowed" : "declined"), $4, $5, $2, $3 }' \
 			"$GRANTS" >>"$GRANTS.log"
 		awk -v c="$cut" '$6 ~ /^[0-9]+$/ && $6 > c' "$GRANTS" >"$GRANTS.$$" && mv "$GRANTS.$$" "$GRANTS"
+		tabs_now | awk -v h="@$LABEL" -v d="$iso" -v o="$GRANTS.$$" -v lg="$GRANTS.log" '
+			function gone(k, n) {
+				if (k ~ /^s:[0-9a-f]+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+@/ && substr(k, 39) == h) return 1
+				return k ~ /^s:/ && !(k in here) && (n in named)
+			}
+			!g {here[$2] = 1; named[$1] = 1; next}
+			gone($2, $4) || gone($3, $5) {
+				printf "%s cleared, its tab is gone: %s %s and %s (%s %s)\n", d, ($1 == "allow" ? "allowed" : "declined"), $4, $5, $2, $3 >>lg
+				n++; next }
+			{print >o}
+			END {if (n) printf "" >>o; exit !n}' g=0 - g=1 "$GRANTS" && mv "$GRANTS.$$" "$GRANTS"
+		rm -f "$GRANTS.$$"
 	fi
 	for d in "$INTROS"/*/; do
 		[[ -d "$d" ]] || continue
