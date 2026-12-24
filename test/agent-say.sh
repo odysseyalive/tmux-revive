@@ -2255,6 +2255,34 @@ sleep 2.5
 AGENT_SAY_CULL_EVERY=0 tsay intros >/dev/null
 check "past it, it runs: and the permission given 2 s ago has lapsed too" "! grep -q ' e@h \| c@h ' $ts/grants && grep -q 'expired after 2s: allowed c@h and d@h' $ts/grants.log && [[ ! -e $ts/intros/$jid ]]"
 
+echo "a permission nothing can use any more is cleared"
+# One tab here, one on a linked machine (as it last reported); K keys a tab that's gone.
+tg=$T/gone me=$(bash -c 'source "$1"; echo "$LABEL"' _ "$ROOT/bin/agent-say") now=$(date +%s)
+K=tab-00000000000000000000000000000000 F=tab-11111111111111111111111111111111 H=tab-22222222222222222222222222222222
+u=01234567-89ab-cdef-0123-456789abcdef
+mkdir -p "$tg/links/far.example"
+gp=$(tmux new-window -dP -F '#{pane_id}' 'sleep 600')
+tmux set-option -p -t "$gp" @agent-key "$H"; tmux set-option -p -t "$gp" @agent gone-now
+echo "far-now $F" >"$tg/links/far.example/sessions"
+{
+	echo "allow s:$u@$me s:$H@$me uuid-here@$me gone-now@$me $now"
+	echo "deny s:$K@$me s:$F@far.example gone-now@$me far-now@far.example $now"
+	echo "allow s:$H@$me s:$K@far.example gone-now@$me far-now@far.example $now"
+	echo "allow s:$H@$me s:$F@far.example old-name@$me far-now@far.example $now"
+	echo "allow s:$K@$me s:$H@$me closed-tab@$me gone-now@$me $now"
+	echo "allow s:$u@old.example s:$H@$me older@old.example gone-now@$me $now"
+	echo "allow n:gone-now@$me s:$H@$me gone-now@$me gone-now@$me $now"
+} >"$tg/grants"
+AGENT_SAY_MAILBOX=$tg/mailbox.md "$ROOT/bin/agent-say" _cull >/dev/null
+check "one kept for an agent's session here goes" "! grep -q uuid-here $tg/grants"
+check "one whose tab is gone and its name another's goes, here (a decline too) and on a link" "! grep -q '^deny ' $tg/grants && ! grep -q 's:$K@far.example' $tg/grants"
+check "a renamed tab, a closed one whose name no one took, an older machine's session and one by name stay" "[[ \$(cut -d' ' -f4 $tg/grants | tr '\n' ' ') == 'old-name@$me closed-tab@$me older@old.example gone-now@$me ' ]]"
+check "each is logged" "[[ \$(grep -c 'cleared, its tab is gone: ' $tg/grants.log) == 3 ]]"
+echo "allow s:$u@$me s:$H@$me uuid-here@$me gone-now@$me $now" >"$tg/grants"
+AGENT_SAY_CULL_EVERY=0 AGENT_SAY_MAILBOX=$tg/mailbox.md "$ROOT/bin/agent-say" _cull >/dev/null
+check "and when none is left, the list is empty" "[[ -e $tg/grants && ! -s $tg/grants ]]"
+tmux kill-pane -t "$gp"
+
 echo "a way back through a computer that stopped checking in (one replaced by another)"
 # The computer a sender came through never checks in again, as when it is replaced by another:
 # a reply goes through one that checks in and hands us that very name@host, not refused for a
