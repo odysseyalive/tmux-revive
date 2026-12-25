@@ -141,12 +141,13 @@ pub struct AccEntry {
     pub mine: bool,
 }
 
-/// acc_build's list: ACC_IDS, ACC_LABELS, ACC_HI, ACC_NG, ACC_ND
+/// acc_build's list: ACC_IDS, ACC_LABELS, ACC_HI, ACC_HS, ACC_NG, ACC_ND
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AccList {
     pub ids: Vec<Bytes>,
     pub labels: Vec<Bytes>,
     pub hi: usize,
+    pub hs: usize,
     pub ng: usize,
     pub nd: usize,
 }
@@ -198,26 +199,34 @@ pub fn access_look(astate: &[u8], ttl: i64, me: &[u8], remote: &[[Bytes; 4]]) ->
     e
 }
 
-/// acc_build NOW: G's list at NOW. Waiting, approved, then declined, each under its heading,
-/// with the time each approval or decline has left; one with under a minute left isn't (it
-/// would read 0h 0m). ME's first, its headings naming it, when it has any (hi, how many lines
-/// are ME's: pick's PHI); the others' after, as others. Two or more approved, or any declined, a last line removes
-/// them all.
+/// acc_build NOW: G's list at NOW. All that waits first, here and on linked computers, under
+/// WAITING whichever session is selected (ME's first); then approved and declined, with the time
+/// each has left; one with under a minute left isn't (it would read 0h 0m). ME's approved and
+/// declined first, their headings naming it, when it has any (hi lines from hs: pick's PHI and
+/// PHS); the others' after, as others. Two or more approved, or any declined, a last line
+/// removes them all.
 pub fn access_build(e: &[AccEntry], me: &[u8], now: i64) -> AccList {
     let mut o = AccList::default();
     let on: Vec<&AccEntry> = e.iter().filter(|x| x.end.map_or(true, |end| end - now >= 60)).collect();
-    let grp = on.iter().any(|x| x.mine);
+    let grp = on.iter().any(|x| x.k != b'w' && x.mine);
     for p in [true, false] {
-        for k in [b'w', b'g', b'd'] {
+        for x in on.iter().filter(|x| x.k == b'w' && x.mine == p) {
+            if o.ids.is_empty() {
+                o.ids.push(Vec::new());
+                o.labels.push(cat(&[&[NOTE], b"WAITING"]));
+            }
+            o.ids.push(x.id.clone());
+            o.labels.push(x.lab.clone());
+        }
+    }
+    o.hs = o.ids.len();
+    for p in [true, false] {
+        for k in [b'g', b'd'] {
             let mut s = false;
             for x in on.iter().filter(|x| x.k == k && (!grp || x.mine == p)) {
                 if !s {
                     s = true;
-                    let mut h: Bytes = match k {
-                        b'w' => b"WAITING".to_vec(),
-                        b'g' => b"APPROVED".to_vec(),
-                        _ => b"DECLINED".to_vec(),
-                    };
+                    let mut h: Bytes = if k == b'g' { b"APPROVED".to_vec() } else { b"DECLINED".to_vec() };
                     if grp && p {
                         h = cat(&[&h, " · ".as_bytes(), me, b", the session you selected"]);
                     } else if grp {
@@ -226,15 +235,12 @@ pub fn access_build(e: &[AccEntry], me: &[u8], now: i64) -> AccList {
                     o.ids.push(Vec::new());
                     o.labels.push(cat(&[&[NOTE], &h]));
                 }
-                let mut l = x.lab.clone();
-                if let Some(end) = x.end {
-                    let w = end - now;
-                    l = cat(&[&l, " · ".as_bytes(), &itoa(w / 3600), b"h ", &itoa(w % 3600 / 60), b"m left"]);
-                }
-                match k {
-                    b'g' => o.ng += 1,
-                    b'd' => o.nd += 1,
-                    _ => {}
+                let w = x.end.unwrap_or(now) - now;
+                let l = cat(&[&x.lab, " · ".as_bytes(), &itoa(w / 3600), b"h ", &itoa(w % 3600 / 60), b"m left"]);
+                if k == b'g' {
+                    o.ng += 1;
+                } else {
+                    o.nd += 1;
                 }
                 o.ids.push(x.id.clone());
                 o.labels.push(l);
@@ -244,8 +250,11 @@ pub fn access_build(e: &[AccEntry], me: &[u8], now: i64) -> AccList {
             break;
         }
         if p {
-            o.hi = o.ids.len();
+            o.hi = o.ids.len() - o.hs;
         }
+    }
+    if o.hi == 0 {
+        o.hs = 0;
     }
     if o.ng > 1 || o.nd > 0 {
         o.ids.push(b"all".to_vec());
@@ -410,9 +419,9 @@ impl Ui {
                 return None;
             }
             let psel = if was.is_empty() { None } else { c.ids.iter().rposition(|x| *x == was) };
-            Some(modal::Ticked { items: c.labels.clone(), sel: psel, hi: Some(c.hi) })
+            Some(modal::Ticked { items: c.labels.clone(), sel: psel, hi: Some(c.hi), hs: Some(c.hs) })
         };
-        let mut o = PickOpts { hi: first.hi, tick: Some(&mut tick), ..Default::default() };
+        let mut o = PickOpts { hi: first.hi, hs: first.hs, tick: Some(&mut tick), ..Default::default() };
         if !self.pick(&mut o, b"LINK AGENTS TOGETHER", &first.labels) {
             return;
         }
@@ -1037,7 +1046,7 @@ mod tests {
         ];
         for (me, at) in &cases {
             let l = access_build(&access_look(&stb, 86400, me.as_bytes(), &remote), me.as_bytes(), *at);
-            ours += &format!("{}--\n{}--\n{} {} {}\n--\n", show(&l.ids), show(&l.labels), l.hi, l.ng, l.nd);
+            ours += &format!("{}--\n{}--\n{} {} {} {}\n--\n", show(&l.ids), show(&l.labels), l.hi, l.hs, l.ng, l.nd);
         }
         for id in [ia, ib, ic] {
             let dd = sh::path(&[&stb, b"/intros/", id.as_bytes()]);
@@ -1049,7 +1058,7 @@ mod tests {
             ours += "--\n";
         }
         let body = format!(
-            "{}\nNOTE=$'\\x1f' ASTATE=$1 now=$2\nremote_intros() {{ RINTROS=('far.example 9999999999999999aaaaaaaaaaaaaaaa zed@far-self amy@far-self'); }}\n{}\n{}\nlst() {{ ACC_ME=$1; acc_look 86400 \"$1\"; acc_build \"$2\"; printf '%s\\n' \"${{ACC_IDS[@]}}\" -- \"${{ACC_LABELS[@]}}\" -- \"$ACC_HI $ACC_NG $ACC_ND\" --; }}\nlst '' $now; lst ann@far.invalid $now; lst zed@far.example $now; lst live-root@far.invalid $now; lst nobody@near.invalid $now; lst ann@far.invalid $((now + 82800 - 30)); lst ann@far.invalid $((now + 82800 - 90))\n\
+            "{}\nNOTE=$'\\x1f' ASTATE=$1 now=$2\nremote_intros() {{ RINTROS=('far.example 9999999999999999aaaaaaaaaaaaaaaa zed@far-self amy@far-self'); }}\n{}\n{}\nlst() {{ ACC_ME=$1; acc_look 86400 \"$1\"; acc_build \"$2\"; printf '%s\\n' \"${{ACC_IDS[@]}}\" -- \"${{ACC_LABELS[@]}}\" -- \"$ACC_HI $ACC_HS $ACC_NG $ACC_ND\" --; }}\nlst '' $now; lst ann@far.invalid $now; lst zed@far.example $now; lst live-root@far.invalid $now; lst nobody@near.invalid $now; lst ann@far.invalid $((now + 82800 - 30)); lst ann@far.invalid $((now + 82800 - 90))\n\
              one() {{ local labels=() d=$ASTATE/intros/$1 f t txt\nf=$(head -n 1 \"$d/from\") t=$(head -n 1 \"$d/to\") txt=$(head -c 180 \"$d/intro\")\nclean f t txt\n{}\nprintf '%s\\n' \"${{labels[@]}}\" --; }}\none {}; one {}; one {}",
             bash_prims(),
             bash_fn("acc_look"),
@@ -1069,9 +1078,9 @@ mod tests {
         let stb2 = st2.as_os_str().as_encoded_bytes().to_vec();
         let l = access_build(&access_look(&stb2, 86400, b"ann@far.invalid", &[]), b"ann@far.invalid", now);
         assert_eq!(l.hi, 5);
-        let ours = format!("{}--\n{}--\n{} {} {}\n--\n", show(&l.ids), show(&l.labels), l.hi, l.ng, l.nd);
+        let ours = format!("{}--\n{}--\n{} {} {} {}\n--\n", show(&l.ids), show(&l.labels), l.hi, l.hs, l.ng, l.nd);
         let body = format!(
-            "{}\nNOTE=$'\\x1f' ASTATE=$1\nremote_intros() {{ RINTROS=(); }}\n{}\n{}\nACC_ME=ann@far.invalid; acc_look 86400 ann@far.invalid; acc_build $2; printf '%s\\n' \"${{ACC_IDS[@]}}\" -- \"${{ACC_LABELS[@]}}\" -- \"$ACC_HI $ACC_NG $ACC_ND\" --",
+            "{}\nNOTE=$'\\x1f' ASTATE=$1\nremote_intros() {{ RINTROS=(); }}\n{}\n{}\nACC_ME=ann@far.invalid; acc_look 86400 ann@far.invalid; acc_build $2; printf '%s\\n' \"${{ACC_IDS[@]}}\" -- \"${{ACC_LABELS[@]}}\" -- \"$ACC_HI $ACC_HS $ACC_NG $ACC_ND\" --",
             bash_prims(),
             bash_fn("acc_look"),
             bash_fn("acc_build")

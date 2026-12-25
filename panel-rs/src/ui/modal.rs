@@ -69,8 +69,7 @@ pub fn tsize() -> (i64, i64) {
 
 /// What pick takes for one call (bash sets these as PKEYS=… pick …): letters that also pick
 /// the highlighted item on the rows PKROWS lists (" 0 3 "); PHINT, the hint line; PSEL, the
-/// item highlighted first; PHI, how many items lead (G's: the selected session's), drawn in
-/// green; PTICK, run every 0.2 s with the item highlighted, Some(Ticked) when the items are new
+/// item highlighted first; PHI items from PHS (G's: the selected session's) drawn in green; PTICK, run every 0.2 s with the item highlighted, Some(Ticked) when the items are new
 /// (no wider); PBAR, "DONE TOTAL" drawn as a bar in the blank row; KROWS_AT, PKROWS as it is at
 /// the key (bash's pick reads the global, which U's PTICK rewrites), in place of krows.
 #[derive(Default)]
@@ -80,6 +79,8 @@ pub struct PickOpts<'a> {
     pub hint: Option<Bytes>,
     pub sel: Bytes,
     pub hi: usize,
+    /// PHS: where PHI's items start (0)
+    pub hs: usize,
     pub tick: Option<&'a mut dyn FnMut(&mut Ui, usize) -> Option<Ticked>>,
     pub bar: Option<&'a dyn Fn(&Ui) -> Bytes>,
     pub krows_at: Option<&'a dyn Fn(&Ui) -> Bytes>,
@@ -94,6 +95,7 @@ pub struct Ticked {
     pub items: Vec<Bytes>,
     pub sel: Option<usize>,
     pub hi: Option<usize>,
+    pub hs: Option<usize>,
 }
 
 /// pick_box's state: its items, which are choices (num, ch), the one highlighted, its place
@@ -108,8 +110,9 @@ pub struct PickBox {
     pub w: i64,
     pub top: i64,
     pub left: i64,
-    /// PHI
+    /// PHI and PHS
     pub hi: usize,
+    pub hs: usize,
 }
 
 /// A key as pick_box's loop has it
@@ -164,7 +167,7 @@ impl PickBox {
         let h = items.len() as i64 + 5;
         let top = ((rows - h) / 2).max(1);
         let left = ((cols - w) / 2).max(1);
-        Some(PickBox { title: title.to_vec(), items: items.to_vec(), num, ch, sel, hint, w, top, left, hi: 0 })
+        Some(PickBox { title: title.to_vec(), items: items.to_vec(), num, ch, sel, hint, w, top, left, hi: 0, hs: 0 })
     }
 
     /// pick_box's TICK: the new items, which are choices, and the one highlighted (PTSEL, else
@@ -211,8 +214,8 @@ impl PickBox {
         let n = self.items.len() as i64;
         for (i, it) in self.items.iter().enumerate() {
             let row = at(top + 2 + i as i64, left);
-            // PHI: the leading ones in green
-            let (hc, tc, te): (&[u8], &[u8], &[u8]) = if i < self.hi { (BGRN, BGRN, BWHT) } else { (BCYN, BWHT, b"") };
+            // PHI items from PHS in green
+            let (hc, tc, te): (&[u8], &[u8], &[u8]) = if i >= self.hs && i < self.hs + self.hi { (BGRN, BGRN, BWHT) } else { (BCYN, BWHT, b"") };
             if it.first() == Some(&NOTE) {
                 let f = c.fld(&it[1..], w - 6);
                 o.extend(cat(&[&row, bg, BWHT, "║  ".as_bytes(), hc, &f, BWHT, "  ║".as_bytes(), R, GRY, "░".as_bytes(), R]));
@@ -270,6 +273,9 @@ impl PickBox {
             PKey::Tick(t) => {
                 if let Some(h) = t.hi {
                     self.hi = h;
+                }
+                if let Some(h) = t.hs {
+                    self.hs = h;
                 }
                 if !self.renew(t.items, t.sel) {
                     return Some((1, None, vec![]));
@@ -615,6 +621,7 @@ impl Ui {
         let (rows, cols) = tsize();
         let Some(mut pb) = PickBox::new(title, items, o.hint.as_deref(), psel, rows, cols) else { return 1 };
         pb.hi = o.hi;
+        pb.hs = o.hs;
         self.modal_on = true;
         let st = loop {
             let bar = o.bar.map(|f| f(self)).unwrap_or_default();
@@ -908,22 +915,23 @@ mod tests {
         pb.key(PKey::Tick(Ticked { items: b(&["uno", "dos"]), ..Default::default() }), b"", b"");
         ours.extend(pb.paint(&c, b""));
         assert_eq!(String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs));
-        // G's: PHI's leading lines in green; a tick a line shorter (the highlighted one gone: the
+        // G's: PHI lines from PHS in green; a tick a line shorter (the highlighted one gone: the
         // next one takes its place, the panel drawn again under the box), then PTSEL and PHI anew
         let body = format!(
-            "{}\nbox_sig() {{ :; }}\nbox_clean() {{ printf CLEAN; }}\nn=0\ntk() {{ case $((n++)) in 0) PITEMS=($'\\x1fH' one three) ;; 1) PITEMS=($'\\x1fH' one three) PTSEL=1 PHI=1 ;; *) return 1 ;; esac; }}\nPHI=3 PSEL=2 PTICK=tk pick_box T $'\\x1fH' one two three < <(sleep 0.9); :",
+            "{}\nbox_sig() {{ :; }}\nbox_clean() {{ printf CLEAN; }}\nn=0\ntk() {{ case $((n++)) in 0) PITEMS=($'\\x1fH' one three) ;; 1) PITEMS=($'\\x1fH' one three) PTSEL=1 PHI=1 PHS=2 ;; *) return 1 ;; esac; }}\nPHI=2 PHS=1 PSEL=2 PTICK=tk pick_box T $'\\x1fH' one two three < <(sleep 0.9); :",
             bash_fn("pick_box")
         );
         let theirs = bash_with(&body, &[]);
         let items = b(&["\x1fH", "one", "two", "three"]);
         let mut pb = PickBox::new(b"T", &items, None, b"2", 30, 100).unwrap();
-        pb.hi = 3;
+        pb.hi = 2;
+        pb.hs = 1;
         let mut ours = pb.paint(&c, b"");
         pb.key(PKey::Tick(Ticked { items: b(&["\x1fH", "one", "three"]), ..Default::default() }), b"", b"");
         assert_eq!(pb.sel, 2);
         ours.extend(b"CLEAN");
         ours.extend(pb.paint(&c, b""));
-        pb.key(PKey::Tick(Ticked { items: b(&["\x1fH", "one", "three"]), sel: Some(1), hi: Some(1) }), b"", b"");
+        pb.key(PKey::Tick(Ticked { items: b(&["\x1fH", "one", "three"]), sel: Some(1), hi: Some(1), hs: Some(2) }), b"", b"");
         ours.extend(pb.paint(&c, b""));
         assert_eq!(String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs));
         // a tick with nothing left to choose closes the box
