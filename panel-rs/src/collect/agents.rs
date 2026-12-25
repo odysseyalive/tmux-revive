@@ -15,7 +15,7 @@ pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(
 pub const W_RE: &str = "esc to interrupt|ctrl\\+c to interrupt|esc interrupt";
 pub const UUID_RE: &str = "/claude-[0-9]+/[^/]+/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)";
 pub const LIM_MON: &[u8] = b" jan feb mar apr may jun jul aug sep oct nov dec";
-pub const LIM_RE: &str = "(resets|try again at)( at)? ((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ([0-9]{1,2})(st|nd|rd|th)?,( ([0-9]{4}),?)? )?([0-9]{1,2})(:([0-9]{2}))? ?([ap]m)?( \\(([A-Za-z][A-Za-z0-9_+/-]*)\\))?";
+pub const LIM_RE: &str = "(resets|try again at|automatically at)( at)? ((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ([0-9]{1,2})(st|nd|rd|th)?,( ([0-9]{4}),?)? )?([0-9]{1,2})(:([0-9]{2}))? ?([ap]m)?( \\(([A-Za-z][A-Za-z0-9_+/-]*)\\))?";
 
 /// `shopt -s nocasematch; [[ S =~ RE ]]`: compiled once with REG_ICASE
 pub fn re_i(pat: &str) -> &'static Ere {
@@ -344,7 +344,10 @@ pub fn lim_reset(at: i64, text: &[u8]) -> Option<i64> {
 /// claude_limit_file: a transcript -> "AT RESET -", or nothing
 pub fn claude_limit_file(f: &[u8]) -> Bytes {
     let data = sh::tail_c(f, 2_000_000);
-    let lines: Vec<&[u8]> = sh::split_lines(&data).into_iter().filter(|l| re("\"type\":\"(user|assistant)\"").is_match(l)).collect();
+    let lines: Vec<&[u8]> = sh::split_lines(&data)
+        .into_iter()
+        .filter(|l| re("\"type\":\"(user|assistant)\"|\"content\":\"Usage limit reached").is_match(l))
+        .collect();
     let out = jq::claude_limit(&lines).unwrap_or_default();
     let first = out.split('\n').next().unwrap_or("").as_bytes().to_vec();
     let fl = sh::read_delim(&first, 2, 0x1f);
@@ -743,6 +746,7 @@ impl G {
         if !self.oc_served(&self.uid.clone()) {
             return;
         }
+        let mut prov: Bytes = Vec::new();
         if t.len() > 5 && t.starts_with(b"OC | ") && !d.is_empty() {
             let out = Self::oc_run(pid, &[b"session", b"list", b"--format", b"json"]);
             let l = jq::oc_session(&out, &String::from_utf8_lossy(&t[5..]), &String::from_utf8_lossy(&d)).unwrap_or_default();
@@ -755,12 +759,13 @@ impl G {
                 let arg = sh::path(&[b"sessionID=", &sid]);
                 let out = Self::oc_run(pid, &[b"api", b"experimental.session.contextUsage", b"--param", &arg]);
                 let l = jq::oc_window(&out).unwrap_or_default();
-                let r = sh::read_ws(l.as_bytes(), 2, b" \t\n");
+                let r = sh::read_ws(l.as_bytes(), 3, b" \t\n");
                 self.oc_ctx.insert(pid.to_vec(), ctx_pct(&r[0], &r[1]));
+                prov = r[2].clone();
             }
         }
         let out = Self::oc_run(pid, &[b"api", b"experimental.usage.limits"]);
-        let l = jq::oc_limits(&out).unwrap_or_default();
+        let l = jq::oc_limits(&out, &String::from_utf8_lossy(&prov)).unwrap_or_default();
         let r = sh::read_delim(l.as_bytes(), 3, 0x1f);
         let mut e = r[0].clone();
         if let Some(i) = e.iter().position(|&c| c == b'@') {

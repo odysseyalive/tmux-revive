@@ -834,8 +834,9 @@ cat >"$T/ocbin/opencode" <<OCBIN
 d=\$(pwd -P)
 echo "\$*" >>"$T/oc-calls.log"
 case "\$*" in
-"session list --format json") printf '[{"id":"ses_fix1","title":"Fix the tests","updated":%s,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw1","title":"Twice","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw2","title":"Twice","updated":1,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_far","title":"Elsewhere","updated":1,"created":1,"projectId":"p","directory":"/elsewhere"}]\n' "\$(cat "$T/oc-upd")" "\$d" "\$d" "\$d" ;;
-"api experimental.session.contextUsage --param sessionID=ses_fix1") echo '{"data":{"sessionID":"ses_fix1","compacted":false,"window":{"measured":362305,"limit":1000000,"compactionTrigger":850000,"reserve":150000,"model":{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}}}}' ;;
+"session list --format json") printf '[{"id":"ses_fix1","title":"Fix the tests","updated":%s,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw1","title":"Twice","updated":2,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_tw2","title":"Twice","updated":1,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_or1","title":"Another model","updated":%s,"created":1,"projectId":"p","directory":"%s"},{"id":"ses_far","title":"Elsewhere","updated":1,"created":1,"projectId":"p","directory":"/elsewhere"}]\n' "\$(cat "$T/oc-upd")" "\$d" "\$d" "\$d" "\$(cat "$T/oc-upd")" "\$d" ;;
+"api experimental.session.contextUsage --param sessionID=ses_fix1") echo '{"data":{"sessionID":"ses_fix1","compacted":false,"window":{"measured":362305,"limit":1000000,"compactionTrigger":850000,"reserve":150000,"model":{"id":"m1","providerID":"opencode-go"}}}}' ;;
+"api experimental.session.contextUsage --param sessionID=ses_or1") echo '{"data":{"sessionID":"ses_or1","compacted":false,"window":{"measured":1000,"limit":10000,"model":{"id":"m2","providerID":"acme"}}}}' ;;
 "api experimental.session.contextUsage --param sessionID="*) echo '{"_tag":"SessionNotFoundError"}'; echo 'HTTP 404 Not Found' >&2; exit 1 ;;
 "api experimental.usage.limits") cat "$T/oc-limits.json" ;;
 *) exit 1 ;;
@@ -847,7 +848,8 @@ oclim false $(($(date +%s) + 7200))
 ocupd() { echo $((($(date +%s) - $1) * 1000 + 485)) >"$T/oc-upd"; }
 ocupd 7200
 for w in idle work ask; do tm new-window -d -t work -n "oc$w" -c "$ocw" "$T/bin/opencode -c 'cat $T/oc-$w.txt; sleep 300; :'"; done
-tm select-pane -t work:ocidle -T 'OC | Fix the tests'; tm select-pane -t work:ocwork -T 'OC | Twice'; tm select-pane -t work:ocask -T 'OC | Elsewhere'
+tm new-window -d -t work -n ocmodel -c "$ocw" "$T/bin/opencode -c 'cat $T/oc-idle.txt; sleep 300; :'"
+tm select-pane -t work:ocidle -T 'OC | Fix the tests'; tm select-pane -t work:ocwork -T 'OC | Twice'; tm select-pane -t work:ocask -T 'OC | Elsewhere'; tm select-pane -t work:ocmodel -T 'OC | Another model'
 # Its command starts OpenCode's background service when none runs: a panel asks it nothing
 # then. A ps that hides every service from it (this computer may run a real one).
 mkdir -p "$T/ocps"
@@ -872,11 +874,12 @@ ocupd 60
 out=$(ocframe)
 check "its session updated a minute ago: WAITING ON YOU, not ---" "grep -q 'opencode *◆ WAITING ON YOU *ocw ' <<<\"\$out\" && ! grep -q 'opencode *--- ' <<<\"\$out\""
 check "two sessions of its title in its folder, or none: a dash" "[[ \$(grep -c 'opencode .*·····    – ║' <<<\"\$out\") == 2 ]]"
-check "its account, the workspace its server names, under ACCOUNT" "[[ \$(grep -c ' Personal .* opencode ' <<<\"\$out\") == 3 ]]"
+check "its account, the workspace its server names, under ACCOUNT" "[[ \$(grep -c ' Personal .* opencode ' <<<\"\$out\") == 4 ]]"
 oclim true $(($(date +%s) + 3 * 86400))
 out=$(ocframe)
-check "its plan's weekly limit holding it, waiting: LIMIT and when it lifts ($(limlabel $(($(date +%s) + 3 * 86400))))" "grep -qE 'opencode *$(limre $(($(date +%s) + 3 * 86400)))' <<<\"\$out\" && grep -q 'opencode *. WORKING ' <<<\"\$out\""
-for w in idle work ask; do tm kill-window -t "work:oc$w"; done
+check "its plan's weekly limit holding it, waiting: LIMIT and when it lifts ($(limlabel $(($(date +%s) + 3 * 86400))))" "grep -qE 'opencode *$(limre $(($(date +%s) + 3 * 86400))).*64%' <<<\"\$out\" && grep -q 'opencode *. WORKING ' <<<\"\$out\""
+check "a session on another connection while the Go window is limited: WAITING ON YOU, not LIMIT" "grep -qE 'opencode *◆ WAITING ON YOU .*90%' <<<\"\$out\" && ! grep -qE 'opencode *◷.*90%' <<<\"\$out\""
+for w in idle work ask model; do tm kill-window -t "work:oc$w"; done
 # Seen working, then waiting, inside the 30 s its server's answer is kept for: it began to wait
 # when the panel saw it, not when its session was updated before that turn (two hours ago).
 oclim false $(($(date +%s) + 7200))
@@ -1298,12 +1301,24 @@ check "a Claude Code at its usage limit: LIMIT and when it lifts, in this comput
 llid=$(tm display -p -t work:cll '#{pane_id}')
 out=$(tm run-shell "HOME=$H REVIVE_PANEL_SEL=$llid COLUMNS=160 LINES=45 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain)
 check "and its peek says when the limit lifts, and how long that is" "grep -q 'PEEK · .*usage limit, back .* (in [0-9][0-9hmd ]*)' <<<\"\$out\""
+# Task notifications from background agents that died at the same limit are written after the
+# error as user messages; they are not the Claude going on, so the limit still holds.
+printf '{"parentUuid":"p","isSidechain":false,"type":"user","timestamp":"%s","message":{"role":"user","content":"<task-notification>\\n<task-id>a5</task-id>\\n<status>failed</status>\\n<summary>Agent failed: You'"'"'ve hit your session limit</summary>\\n</task-notification>"}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.500Z)" >>"$H/.claude/projects/-w/s-lim.jsonl"
+out=$(cframe 160)
+check "a <task-notification> written after the limit error does not hide it: still LIMIT" "grep -qE 'claude    $(limre "$lim")' <<<\"\$out\" && ! grep -q 'claude *◆ WAITING ON YOU *cll' <<<\"\$out\""
 printf '{"oauthAccount":{"emailAddress":"lim@example.com","planDisplayName":"Max","organizationRateLimitTier":"default_claude_max_5x","hasExtraUsageEnabled":false}}\n' >"$H/.claude.json"
 out=$(cframe 160)
 check "its account's plan changed since the panel saw the limit (Pro to Max): READY · NEW PLAN" "grep -q 'claude *◆ READY · NEW PLAN' <<<\"\$out\""
 printf '{"type":"user","message":{"role":"user","content":"continue"},"timestamp":"%s"}\n{"type":"assistant","message":{"model":"claude-opus-5-5","content":[],"usage":{"input_tokens":10}},"timestamp":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$(date -u +%Y-%m-%dT%H:%M:%S.500Z)" >>"$H/.claude/projects/-w/s-lim.jsonl"
 out=$(cframe 160)
 check "once it goes on after the limit: as before, WAITING ON YOU" "grep -q 'claude *◆ WAITING ON YOU *cll' <<<\"\$out\" && ! grep -q 'claude *◷ \|claude *◆ READY' <<<\"\$out\""
+# A stop that wrote no API error record: only the informational notice "Usage limit reached ·
+# set to continue automatically at <time>", in this computer's time.
+printf '{"oauthAccount":{"emailAddress":"lim@example.com","planDisplayName":"Pro","organizationRateLimitTier":"default_claude_pro","hasExtraUsageEnabled":false}}\n' >"$H/.claude.json"
+clt=$(date -d "@$lim" +%I:%M%p | tr 'A-Z' 'a-z') clt=${clt#0}
+printf '{"type":"system","subtype":"informational","content":"Usage limit reached · set to continue automatically at %s","isMeta":false,"timestamp":"%s"}\n' "$clt" "$(date -u +%Y-%m-%dT%H:%M:%S.200Z)" >>"$H/.claude/projects/-w/s-lim.jsonl"
+out=$(cframe 160)
+check "a session stopped with only the informational 'Usage limit reached · set to continue automatically at …' row: LIMIT" "grep -qE 'claude    $(limre "$lim")' <<<\"\$out\""
 tm kill-window -t work:cll
 rm -f "$H/.claude.json" "$H/.claude/sessions/$llpid.json"
 # A pane whose shell holds two Claude Codes: one stopped with Ctrl-Z first, its record frozen
