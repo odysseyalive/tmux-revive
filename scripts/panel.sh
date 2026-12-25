@@ -4492,10 +4492,10 @@ eb_draw() { # the box, centred over the panel, as pick draws its own; the cursor
 # is a line to read (a heading, some words), not a choice: unnumbered, and never picked.
 # Set for one call (PKEYS=u pick ...): PKEYS, letters that also pick the highlighted item
 # (-> PKEY, the letter; Enter leaves it empty), on the items PKROWS lists (" 0 3 ");
-# PHINT, the hint line instead of the usual one; PSEL, the item highlighted first; PHI, how many
-# items lead (G's: the selected session's), drawn in green; PTICK, a function run every 0.2 s that
-# returns 0 when PITEMS holds the items anew (no wider). It sees sel, the item highlighted, and
-# may set PTSEL, the item to highlight among the new ones, and PHI; otherwise the highlight stays
+# PHINT, the hint line instead of the usual one; PSEL, the item highlighted first; PHI items from
+# PHS (0 when unset) drawn in green (G's: the selected session's); PTICK, a function run every
+# 0.2 s that returns 0 when PITEMS holds the items anew (no wider). It sees sel, the item
+# highlighted, and may set PTSEL, the item to highlight among the new ones, PHI and PHS; otherwise the highlight stays
 # at its place among the choices, or on the last one. Fewer lines, the panel is drawn again under
 # the box; none left to choose, the box closes (returns 1).
 NOTE=$'\x1f' # clean takes control characters out of anything shown, so none can start with it
@@ -4536,12 +4536,13 @@ pick_box() {
 		rep ' ' $((w - 2))
 		local blank=$REP
 		printf '%s' "$e[$((top + 1));${left}H$bg$BWHT║$blank║$R$GRY░$R"
-		local phi=${PHI:-0} hc tc te
+		local phi=${PHI:-0} phs=${PHS:-0} hc tc te
 		[[ $phi =~ ^[0-9]{1,4}$ ]] || phi=0
+		[[ $phs =~ ^[0-9]{1,4}$ ]] || phs=0
 		for ((i = 0; i < ${#items[@]}; i++)); do
 			local key="  "
 			hc=$BCYN tc=$BWHT te=""
-			((i < phi)) && hc=$BGRN tc=$BGRN te=$BWHT
+			((i >= phs && i < phs + phi)) && hc=$BGRN tc=$BGRN te=$BWHT
 			if [[ ${items[i]} == "$NOTE"* ]]; then
 				fld "${items[i]#"$NOTE"}" $((w - 6))
 				printf '%s' "$e[$((top + 2 + i));${left}H$bg$BWHT║  $hc$FLD$BWHT  ║$R$GRY░$R"
@@ -5476,7 +5477,7 @@ notice_key() {
 # lapses (approved and declined: given + TTL), ACC_M 1 when it is ME's (NAME@HOST, the session
 # selected, or ""): ME on either side, whole; one waiting on a linked computer, ME's name on
 # either side and the computer ME's host (its own name for itself isn't the link's).
-ACC_K=() ACC_I=() ACC_L=() ACC_E=() ACC_M=() ACC_IDS=() ACC_LABELS=() ACC_HI=0 ACC_NG=0 ACC_ND=0 ACC_ME="" ACC_AT=0 PTSEL=""
+ACC_K=() ACC_I=() ACC_L=() ACC_E=() ACC_M=() ACC_IDS=() ACC_LABELS=() ACC_HI=0 ACC_HS=0 ACC_NG=0 ACC_ND=0 ACC_ME="" ACC_AT=0 PTSEL=""
 acc_look() {
 	local ttl=$1 me=$2 d f t ri rh a b g w m
 	ACC_K=() ACC_I=() ACC_L=() ACC_E=() ACC_M=()
@@ -5506,48 +5507,56 @@ acc_look() {
 		ACC_K+=("$g") ACC_I+=("$g $a $b") ACC_L+=("${f:0:30} → ${t:0:30}") ACC_E+=($((w + ttl))) ACC_M+=("$m")
 	done < <(cat "$ASTATE/grants" 2>/dev/null)
 }
-# acc_build NOW -> ACC_IDS, ACC_LABELS: G's list at NOW. Waiting, approved, then declined, each
-# under its heading, with the time each approval or decline has left; one with under a minute
-# left isn't (it would read 0h 0m). ME's first, its headings naming it, when it has any (ACC_HI,
-# how many lines are ME's: pick's PHI); the others' after, as others. Two or more approved, or any declined
-# (ACC_NG, ACC_ND), a last line removes them all.
+# acc_build NOW -> ACC_IDS, ACC_LABELS: G's list at NOW. All that waits first, here and on linked
+# computers, under WAITING whichever session is selected (ME's first); then approved and
+# declined, with the time each has left; one with under a minute left isn't (it would read 0h
+# 0m). ME's approved and declined first, their headings naming it, when it has any (ACC_HI lines
+# from ACC_HS: pick's PHI and PHS); the others' after, as others. Two or more approved, or any
+# declined (ACC_NG, ACC_ND), a last line removes them all.
 acc_build() {
 	local now=$1 i k p s l grp=0
 	local -a on=()
-	ACC_IDS=() ACC_LABELS=() ACC_HI=0 ACC_NG=0 ACC_ND=0
+	ACC_IDS=() ACC_LABELS=() ACC_HI=0 ACC_HS=0 ACC_NG=0 ACC_ND=0
 	for i in "${!ACC_K[@]}"; do
 		[[ -n ${ACC_E[i]} ]] && ((ACC_E[i] - now < 60)) && continue
 		on+=("$i")
-		((ACC_M[i])) && grp=1
+		[[ ${ACC_K[i]} != w ]] && ((ACC_M[i])) && grp=1
 	done
 	for p in 1 0; do
-		for k in w g d; do
+		for i in ${on[@]+"${on[@]}"}; do
+			[[ ${ACC_K[i]} == w ]] && ((ACC_M[i] == p)) || continue
+			((${#ACC_IDS[@]})) || ACC_IDS+=("") ACC_LABELS+=("${NOTE}WAITING")
+			ACC_IDS+=("${ACC_I[i]}") ACC_LABELS+=("${ACC_L[i]}")
+		done
+	done
+	ACC_HS=${#ACC_IDS[@]}
+	for p in 1 0; do
+		for k in g d; do
 			s=""
 			for i in ${on[@]+"${on[@]}"}; do
 				[[ ${ACC_K[i]} == "$k" ]] || continue
 				((!grp || ACC_M[i] == p)) || continue
 				if [[ -z $s ]]; then
-					case $k in w) s=WAITING ;; g) s=APPROVED ;; *) s=DECLINED ;; esac
+					[[ $k == g ]] && s=APPROVED || s=DECLINED
 					if ((grp && p)); then s+=" · $ACC_ME, the session you selected"
 					elif ((grp)); then s+=" · others"; fi
 					ACC_IDS+=("") ACC_LABELS+=("$NOTE$s")
 				fi
-				l=${ACC_L[i]}
-				[[ $k == w ]] || l+=" · $(((ACC_E[i] - now) / 3600))h $(((ACC_E[i] - now) % 3600 / 60))m left"
-				[[ $k == g ]] && ACC_NG=$((ACC_NG + 1))
-				[[ $k == d ]] && ACC_ND=$((ACC_ND + 1))
+				l="${ACC_L[i]} · $(((ACC_E[i] - now) / 3600))h $(((ACC_E[i] - now) % 3600 / 60))m left"
+				[[ $k == g ]] && ACC_NG=$((ACC_NG + 1)) || ACC_ND=$((ACC_ND + 1))
 				ACC_IDS+=("${ACC_I[i]}") ACC_LABELS+=("$l")
 			done
 		done
 		((grp)) || break
-		((p)) && ACC_HI=${#ACC_IDS[@]}
+		((p)) && ACC_HI=$((${#ACC_IDS[@]} - ACC_HS))
 	done
+	((ACC_HI)) || ACC_HS=0
 	if ((ACC_NG > 1 || ACC_ND)); then
 		ACC_IDS+=("all")
 		if ((ACC_ND)); then ACC_LABELS+=("Remove all grants and denies"); else ACC_LABELS+=("Remove all grants"); fi
 	fi
 }
-# acc_tick: G's box's PTICK. Once a second, the list then: read otherwise, PITEMS, PHI, and
+# acc_tick: G's box's PTICK. Once a second, the list then: read otherwise, PITEMS, PHI, PHS, and
 # PTSEL, where the line highlighted (pick_box's sel) is now, if it's still there.
 acc_tick() {
 	local was=${ACC_IDS[sel]:-} old="${ACC_LABELS[*]-}" i
@@ -5556,7 +5565,7 @@ acc_tick() {
 	ACC_AT=$NOW
 	acc_build "$NOW"
 	[[ ${ACC_LABELS[*]-} != "$old" ]] || return 1
-	PITEMS=(${ACC_LABELS[@]+"${ACC_LABELS[@]}"}) PHI=$ACC_HI
+	PITEMS=(${ACC_LABELS[@]+"${ACC_LABELS[@]}"}) PHI=$ACC_HI PHS=$ACC_HS
 	for i in "${!ACC_IDS[@]}"; do [[ -n $was && ${ACC_IDS[i]} == "$was" ]] && PTSEL=$i; done
 	return 0
 }
@@ -5830,7 +5839,7 @@ act() {
 		ACC_AT=$NOW
 		acc_build "$NOW"
 		((${#ACC_IDS[@]})) || return
-		PTICK=acc_tick PHI=$ACC_HI pick "LINK AGENTS TOGETHER" ${ACC_LABELS[@]+"${ACC_LABELS[@]}"} || return
+		PTICK=acc_tick PHI=$ACC_HI PHS=$ACC_HS pick "LINK AGENTS TOGETHER" ${ACC_LABELS[@]+"${ACC_LABELS[@]}"} || return
 		# What the box showed when it was picked from (PTICK keeps them so).
 		local -a ids=(${ACC_IDS[@]+"${ACC_IDS[@]}"}) labels=(${ACC_LABELS[@]+"${ACC_LABELS[@]}"})
 		ng=$ACC_NG nd=$ACC_ND

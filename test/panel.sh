@@ -2960,10 +2960,12 @@ check "the same version isn't in the warn colour" "grep -cF $'\\e[90m1.2.0' <<<\
 echo 1.1.0 >"$T/remote-version"
 raw=$(farv "$T/fakessh" no-such-file)
 check "with this computer's version unknown, none is in the warn colour" "grep -cF $'\\e[90m1.1.0' <<<\"\$raw\" >/dev/null && ! grep -cF $'\\e[93m1.1.0' <<<\"\$raw\" >/dev/null"
-# G, the selected session's first, live. The panel's selected row (NAME@HOST, as its grant state
-# reads it): its approvals and declines lead, under headings that name it, in green; everyone
-# else's after, as others. One with under a minute left isn't listed, nor counted in MESSAGES; one
-# that gets there while the box is open goes, and the highlight stays on the same one.
+# G, live. All that waits, here and on linked computers, is a section of its own at the top,
+# under WAITING whichever row is selected, the selected session's first. Then the panel's
+# selected row (NAME@HOST, as its grant state reads it): its approvals and declines, under
+# headings that name it, in green; everyone else's after, as others. One with under a minute
+# left isn't listed, nor counted in MESSAGES; one that gets there while the box is open goes,
+# and the highlight stays on the same one.
 gnow=$(date +%s)
 tm new-window -d -t work -n gn "sleep 900"; tm set -p -t work:gn @agent gsel
 printf 'allow s:x1@far.invalid s:y1@near.invalid ann@far.invalid bob@near.invalid %s\nallow s:g1@near.invalid s:g2@far.invalid gsel@near.invalid cat@far.invalid %s\ndeny s:g3@far.invalid s:g4@near.invalid dan@far.invalid gsel@near.invalid %s\nallow s:f1@far.example s:f2@near.invalid far-top@far.example eve@near.invalid %s\nallow s:z1@far.invalid s:z2@near.invalid old@far.invalid gsel@near.invalid %s\n' "$gnow" "$gnow" "$gnow" "$gnow" $((gnow - 86400 + 30)) >"$st/grants"
@@ -2976,27 +2978,42 @@ sgto() { for _ in $(seq 1 40); do sgscr | grep -cF "▶ $1" >/dev/null && return
 sgwait 'C O N T R O L' >/dev/null
 check "G: one with 30 s left isn't counted in MESSAGES: 3 approved, not 4" "sgwait '✓ 3 approved · [G] to see' && ! sgscr | grep -cF '✓ 4 approved' >/dev/null"
 check "G: the selected row is the session named gsel here" "sgto gsel"
+# Waiting: another session's here, gsel's own, and one on far.example (its link works).
+gw1=5555555555555555aaaaaaaaaaaaaaaa gw2=6666666666666666bbbbbbbbbbbbbbbb
+intro $gw1 kim@far.invalid lou@near.invalid 'may kim ask lou?'
+intro $gw2 gsel@near.invalid nia@far.invalid 'may gsel ask nia?'
+printf '%s\tzed@far-self\tamy@far-self\t1\t%s\n' 7777777777777777cccccccccccccccc "$gnow" >"$st/links/far.example/intros"
 # One with 75 s left: under a minute 15 s from now, while the box is open.
 sed -i "1i allow s:l1@near.invalid s:l2@far.invalid gsel@near.invalid fay@far.invalid $(($(date +%s) - 86400 + 75))" "$st/grants"
 sgkey g
-check "G: the selected session's first, its headings naming it, then the others" "sgwait 'APPROVED · gsel@near.invalid, the session you selected' && sgwait '1  gsel@near.invalid → fay@far.invalid · 0h 1m left' && sgwait '2  gsel@near.invalid → cat@far.invalid' && sgwait 'DECLINED · gsel@near.invalid, the session you selected' && sgwait '3  dan@far.invalid → gsel@near.invalid' && sgwait 'APPROVED · others' && sgwait '4  ann@far.invalid → bob@near.invalid' && sgwait '5  far-top@far.example → eve@near.invalid' && sgwait '6  Remove all grants and denies' && sgscr | awk '/session you selected/ {s = NR} /· others/ {o = NR} END {exit !(s && o > s)}'"
+check "G: all that waits on top under WAITING, gsel's first, then the far.example one with it" "sgwait 'WAITING' && sgwait '1  gsel@near.invalid → nia@far.invalid' && sgwait '2  kim@far.invalid → lou@near.invalid' && sgwait '3  zed → amy  on far.example' && ! sgscr | grep -cF 'WAITING ·' >/dev/null"
+check "G: under it, the selected session's, its headings naming it, then the others" "sgwait 'APPROVED · gsel@near.invalid, the session you selected' && sgwait '4  gsel@near.invalid → fay@far.invalid · 0h 1m left' && sgwait '5  gsel@near.invalid → cat@far.invalid' && sgwait 'DECLINED · gsel@near.invalid, the session you selected' && sgwait '6  dan@far.invalid → gsel@near.invalid' && sgwait 'APPROVED · others' && sgwait '7  ann@far.invalid → bob@near.invalid' && sgwait '8  far-top@far.example → eve@near.invalid' && sgwait '9  Remove all grants and denies' && sgscr | awk '/WAITING/ && !w {w = NR} /session you selected/ && !s {s = NR} /· others/ {o = NR} END {exit !(w && s > w && o > s)}'"
 check "G: one with 30 s left isn't listed (it would read 0h 0m)" "! sgscr | grep -cE 'old@far.invalid|0h 0m left' >/dev/null"
-check "G: the selected session's headings and lines are green, the others' not" "sgscr -e | grep -cF $'\\e[92mAPPROVED · gsel@near.invalid, the session you selected' >/dev/null && sgscr -e | grep -cF $'\\e[92mgsel@near.invalid → cat@far.invalid' >/dev/null && sgscr -e | grep -cF $'\\e[96mAPPROVED · others' >/dev/null && sgscr -e | grep -cF $'\\e[97mann@far.invalid → bob' >/dev/null"
-sgkey Down
-check "G: the second one highlighted" "sgwait '▶ 2  gsel@near.invalid → cat@far.invalid'"
-check "G: the one under a minute from lapsing goes while the box is open, and the highlight stays on the same grant" "sggone 'fay@far.invalid' 150 && sgwait '▶ 1  gsel@near.invalid → cat@far.invalid' && sgwait '4  far-top@far.example → eve@near.invalid' && sgwait '5  Remove all grants and denies'"
+check "G: the selected session's approvals and declines are green; WAITING above them and the others not" "sgscr -e | grep -cF $'\\e[92mAPPROVED · gsel@near.invalid, the session you selected' >/dev/null && sgscr -e | grep -cF $'\\e[92mgsel@near.invalid → cat@far.invalid' >/dev/null && sgscr -e | grep -cF $'\\e[96mWAITING' >/dev/null && sgscr -e | grep -cF $'\\e[97mkim@far.invalid → lou' >/dev/null && sgscr -e | grep -cF $'\\e[96mAPPROVED · others' >/dev/null && sgscr -e | grep -cF $'\\e[97mann@far.invalid → bob' >/dev/null"
+sgkey Down Down Down Down
+check "G: the fifth one highlighted" "sgwait '▶ 5  gsel@near.invalid → cat@far.invalid'"
+check "G: the one under a minute from lapsing goes while the box is open, and the highlight stays on the same grant" "sggone 'fay@far.invalid' 150 && sgwait '▶ 4  gsel@near.invalid → cat@far.invalid' && sgwait '7  far-top@far.example → eve@near.invalid' && sgwait '8  Remove all grants and denies'"
+check "G: and after it, still green from the right line, under WAITING" "sgscr -e | grep -cF $'\\e[92mAPPROVED · gsel@near.invalid, the session you selected' >/dev/null && sgscr -e | grep -cF $'\\e[92mdan@far.invalid → gsel' >/dev/null && sgscr -e | grep -cF $'\\e[96mWAITING' >/dev/null && sgscr -e | grep -cF $'\\e[97mzed → amy' >/dev/null && sgscr -e | grep -cF $'\\e[96mAPPROVED · others' >/dev/null"
 sgkey Enter
-check "G: Enter then acts on that grant" "sgwait 'gsel@near.invalid → cat@far.invalid · ' && sgwait '1  Refresh' && sgwait '2  Remove'"
+check "G: Enter then acts on that green grant" "sgwait 'gsel@near.invalid → cat@far.invalid · ' && sgwait '1  Refresh' && sgwait '2  Remove'"
 sgkey 2
 check "G: and Remove takes that one away, and only it" "sgwait 'removed: gsel@near.invalid → cat@far.invalid' && ! grep -q 'cat@far.invalid' $st/grants && grep -q 'dan@far.invalid' $st/grants && grep -q 'ann@far.invalid' $st/grants && grep -q 'far-top@far.example' $st/grants"
+sgkey g; sgwait '2  kim@far.invalid → lou@near.invalid' >/dev/null; sgkey 2
+check "G: picking a waiting row opens that one" "sgwait 'may kim ask lou?' && sgwait '2  Deny'"
+sgkey 2
+check "G: and Deny declines that one, and only it" "sgwait \"declined: kim@far.invalid and lou@near.invalid can't talk\" && [[ ! -e $st/intros/$gw1 && -e $st/intros/$gw2 ]] && grep -q '^deny .* kim@far.invalid lou@near.invalid ' $st/grants"
+rm -rf "$st/intros/$gw2"
 # A linked computer's selected row: far-top@far.example, as its approvals carry it, and one waiting
 # there by its name on that computer.
 printf '%s\tfar-top@far-self\tzed@far-self\t1\t%s\n' 7777777777777777cccccccccccccccc "$gnow" >"$st/links/far.example/intros"
 check "G: a linked computer's row selected" "sgwait 'far-top' 50 && sgto far-top"
 sgkey g
-check "G: a linked computer's session first: its waiting one, then its approval, then the others" "sgwait 'WAITING · far-top@far.example, the session you selected' && sgwait '1  far-top → zed  on far.example' && sgwait 'APPROVED · far-top@far.example, the session you selected' && sgwait '2  far-top@far.example → eve@near.invalid' && sgwait 'APPROVED · others' && sgwait '3  ann@far.invalid → bob@near.invalid' && sgwait 'DECLINED · others' && sgwait '4  dan@far.invalid → gsel@near.invalid'"
+check "G: a linked computer's session: its waiting one on top under WAITING, then its approval, then the others" "sgwait '1  far-top → zed  on far.example' && ! sgscr | grep -cF 'WAITING ·' >/dev/null && sgwait 'APPROVED · far-top@far.example, the session you selected' && sgwait '2  far-top@far.example → eve@near.invalid' && sgwait 'APPROVED · others' && sgwait '3  ann@far.invalid → bob@near.invalid' && sgwait 'DECLINED · others' && sgwait '4  dan@far.invalid → gsel@near.invalid'"
 sgkey 2; sgwait '2  Remove' >/dev/null; sgkey 2
 check "G: picking its regrouped approval acts on that one" "sgwait 'removed: far-top@far.example → eve@near.invalid' && ! grep -q 'far-top@far.example' $st/grants && grep -q 'ann@far.invalid' $st/grants && grep -q 'dan@far.invalid' $st/grants"
+sgkey g
+check "G: a selected session with only a waiting one: it's first under WAITING, the headings below plain, nothing green" "sgwait '1  far-top → zed  on far.example' && sgwait 'APPROVED' && sgwait '2  ann@far.invalid → bob@near.invalid' && ! sgscr | grep -cE 'session you selected|· others' >/dev/null && sgscr -e | grep -cF $'\\e[96mAPPROVED' >/dev/null && ! sgscr -e | grep -cF $'\\e[92mann@far.invalid' >/dev/null && ! sgscr -e | grep -cF $'\\e[92mdan@far.invalid' >/dev/null"
+sgkey Escape; sggone 'LINK AGENTS TOGETHER' >/dev/null
 rm -f "$st/links/far.example/intros"
 # No match: the selected row's name is on none of them: the list as it always was.
 tm set -p -t work:gn @agent gnone
@@ -3005,7 +3022,7 @@ sgkey g
 check "G: with no match, the list and headings as before: no group, no green" "sgwait 'LINK AGENTS TOGETHER' && sgwait '1  ann@far.invalid → bob@near.invalid' && sgwait 'DECLINED' && sgwait '2  dan@far.invalid → gsel@near.invalid' && ! sgscr | grep -cE 'session you selected|· others' >/dev/null && sgscr -e | grep -cF $'\\e[96mAPPROVED' >/dev/null && ! sgscr -e | grep -cF $'\\e[92mann@far.invalid' >/dev/null"
 sgkey Escape; sggone 'LINK AGENTS TOGETHER' >/dev/null
 tm kill-window -t work:grp 2>/dev/null; tm kill-window -t work:gn 2>/dev/null
-rm -f "$st/grants"
+rm -rf "$st/grants" "$st/intros"
 # One from before users (1.2.4): rows with no #owner or #user lines. Its rows show [U] in VER, in
 # the warn colour, with no user, and U updates it over ssh, as it does every linked computer.
 printf '#!/bin/bash\nif [[ ${!#} == *--rows ]]; then %q "$@" | grep -v "^#owner \\|^#user "; else exec %q "$@"; fi\n' "$T/fakessh" "$T/fakessh" >"$T/preuserssh"
