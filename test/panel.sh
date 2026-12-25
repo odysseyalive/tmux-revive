@@ -3021,6 +3021,51 @@ check "G: a selected session with none of them" "sgwait 'gnone' 50 && sgto gnone
 sgkey g
 check "G: with no match, the list and headings as before: no group, no green" "sgwait 'LINK AGENTS TOGETHER' && sgwait '1  ann@far.invalid → bob@near.invalid' && sgwait 'DECLINED' && sgwait '2  dan@far.invalid → gsel@near.invalid' && ! sgscr | grep -cE 'session you selected|· others' >/dev/null && sgscr -e | grep -cF $'\\e[96mAPPROVED' >/dev/null && ! sgscr -e | grep -cF $'\\e[92mann@far.invalid' >/dev/null"
 sgkey Escape; sggone 'LINK AGENTS TOGETHER' >/dev/null
+# B, grouped as G is: what needs you (a login, a link paused or failing) on top under NEEDS
+# YOU, whichever row is selected, the selected server's first; then the selected server's line,
+# green, under a heading naming it (its pane's ssh, its pane on a linked computer, or its
+# heading); then the rest under OTHERS; a blank line before Unlink all and other host….
+# Nothing needs you and no server selected: the list as it always was, no headings.
+check "B: nothing needs you, no server selected: no headings" "sgto gnone"
+sgkey B
+check "B: the list as before: no NEEDS YOU, OTHERS or selected server" "sgwait 'ATTACH SERVERS' && sgwait '1  far.example  · linked · link again' && sgwait '2  other host' && ! sgscr | grep -cE 'NEEDS YOU|OTHERS|server you selected' >/dev/null"
+sgkey Escape; sggone 'ATTACH SERVERS' >/dev/null
+mkdir -p "$st/links/x.invalid" "$st/links/slow.invalid"; touch "$st/links/x.invalid/on" "$st/links/x.invalid/login" "$st/links/slow.invalid/on" "$st/links/slow.invalid/paused"
+echo "can't reach (connection timed out) · B to try again" >"$st/links/slow.invalid/error"
+tm new-window -d -t work -n bs "bash -c 'exec -a \"ssh y.invalid\" sleep 300'"; tm set -p -t work:bs @agent bsel
+tm new-window -d -t work -n bs2 "bash -c 'exec -a \"ssh slow.invalid\" sleep 300'"; tm set -p -t work:bs2 @agent bsl
+sgwait 'bsel' 50 >/dev/null; sgwait 'bsl' 50 >/dev/null
+bsorder() { sgscr | awk '/NEEDS YOU/ && !n {n = NR} /server you selected/ && !s {s = NR} /OTHERS/ && !o {o = NR} END {exit !(n && o > n && (!s || (s > n && o > s)))}'; }
+check "B: a row with no server selected" "sgto gnone"
+sgkey B
+check "B: the login and the paused link on top under NEEDS YOU, the rest under OTHERS, nothing green" "sgwait 'NEEDS YOU' && sgwait '1  x.invalid  · needs login: type its password' && sgwait \"2  slow.invalid  · can't reach (connection timed out) · try again\" && sgwait 'OTHERS' && sgwait '3  y.invalid  · ssh in bsel' && sgwait '4  far.example  · linked · link again' && sgwait '5  Unlink all' && sgwait '6  other host' && ! sgscr | grep -cF 'server you selected' >/dev/null && bsorder"
+check "B: Unlink all and other host… stand apart: the line above them is no host's" "sgscr | grep -B1 -E '[0-9]  Unlink all' | head -n 1 | grep -vcE '[0-9]  [a-z]' >/dev/null"
+sgkey Escape; sggone 'ATTACH SERVERS' >/dev/null
+check "B: far-top, a pane on far.example, selected" "sgto far-top"
+sgkey B
+check "B: far.example next, under a heading naming it, between NEEDS YOU and OTHERS" "sgwait 'far.example, the server you selected' && sgwait '1  x.invalid' && sgwait '2  slow.invalid' && sgwait '3  far.example  · linked · link again' && sgwait '4  y.invalid  · ssh in bsel' && bsorder"
+check "B: its heading and line green; NEEDS YOU, OTHERS and the others not" "sgscr -e | grep -cF $'\\e[92mfar.example, the server you selected' >/dev/null && sgscr -e | grep -cF $'\\e[92mfar.example  · linked' >/dev/null && sgscr -e | grep -cF $'\\e[96mNEEDS YOU' >/dev/null && sgscr -e | grep -cF $'\\e[96mOTHERS' >/dev/null && sgscr -e | grep -cF $'\\e[97my.invalid' >/dev/null && sgscr -e | grep -cF $'\\e[97mx.invalid' >/dev/null"
+sgkey 3
+check "B: picking the green line acts on far.example" "sgwait 'LINK far.example AGAIN?'"
+sgkey Escape; sgwait 'ATTACH SERVERS' >/dev/null; sgkey Escape; sggone 'ATTACH SERVERS' >/dev/null
+sgkey f # far.example folded to its heading, which the selection moves to
+check "B: far.example's heading selected" "sgwait '▶▒░ FAR.EXAMPLE' && ! sgscr | grep -cF '▶ far-top' >/dev/null"
+sgkey B
+check "B: with its heading selected, far.example is the server selected too" "sgwait 'far.example, the server you selected' && sgwait '3  far.example  · linked' && sgscr -e | grep -cF $'\\e[92mfar.example  · linked' >/dev/null"
+sgkey Escape; sggone 'ATTACH SERVERS' >/dev/null
+sgkey f; sgwait 'far-top' >/dev/null # and opened again
+check "B: a pane with ssh open to y.invalid, not linked, selected" "sgto bsel"
+sgkey B
+check "B: y.invalid next, green, under a heading naming it; far.example under OTHERS" "sgwait 'y.invalid, the server you selected' && sgwait '3  y.invalid  · ssh in bsel' && sgwait '4  far.example  · linked' && sgscr -e | grep -cF $'\\e[92my.invalid  · ssh in bsel' >/dev/null && sgscr -e | grep -cF $'\\e[97mfar.example  · linked' >/dev/null && bsorder"
+sgkey Escape; sggone 'ATTACH SERVERS' >/dev/null
+check "B: a pane with ssh open to slow.invalid, its link paused, selected" "sgto bsl"
+sgkey B
+check "B: slow.invalid first under NEEDS YOU, once, with no green heading for it" "sgwait '1  slow.invalid  · ' && sgwait '2  x.invalid  · needs login' && [[ \$(sgscr | grep -c 'slow.invalid  · ') == 1 ]] && ! sgscr | grep -cF 'server you selected' >/dev/null"
+sgkey u
+check "B: U on it, under NEEDS YOU, unlinks slow.invalid, and only it" "for _ in \$(seq 1 50); do [[ -e $st/links/slow.invalid ]] || break; sleep 0.2; done; [[ ! -e $st/links/slow.invalid && -e $st/links/x.invalid/on && -e $st/links/far.example/on ]]"
+sggone 'ATTACH SERVERS' >/dev/null
+tm kill-window -t work:bs 2>/dev/null; tm kill-window -t work:bs2 2>/dev/null
+rm -rf "$st/links/x.invalid" "$st/links/slow.invalid"
 tm kill-window -t work:grp 2>/dev/null; tm kill-window -t work:gn 2>/dev/null
 rm -rf "$st/grants" "$st/intros"
 # One from before users (1.2.4): rows with no #owner or #user lines. Its rows show [U] in VER, in

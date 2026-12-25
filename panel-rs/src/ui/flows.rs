@@ -40,16 +40,38 @@ fn all_links(astate: &[u8]) -> Vec<Bytes> {
         .collect()
 }
 
-/// What B lists: links waiting for their login first, then every ssh host not linked yet (the
-/// selected pane's first), then the links there are to link again (one that fails first), then
-/// "other host...", with "Unlink all" ("*") above it when two or more are linked. -> (hosts,
-/// labels, kr: the lines U unlinks (" 0 3 "), the hint)
-pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, Bytes) {
-    let mut hosts: Vec<Bytes> = Vec::new();
-    let mut labels: Vec<Bytes> = Vec::new();
+/// B's list: hosts (what each line picks: a host, "*" for "Unlink all", "" for "other host…"
+/// and the headings), labels, kr (the lines U unlinks, " 0 3 "), the hint, and hi lines from hs
+/// in green (pick's PHI and PHS)
+#[derive(Debug, Default)]
+pub struct LinkList {
+    pub hosts: Vec<Bytes>,
+    pub labels: Vec<Bytes>,
+    pub kr: Bytes,
+    pub hint: Bytes,
+    pub hi: usize,
+    pub hs: usize,
+}
+
+/// What B lists. What needs you first, under NEEDS YOU: links waiting for their login, then
+/// those paused or failing, the selected server's first. Then the selected server's line, in
+/// green under a heading naming it: its heading's host, else its pane's linked computer, else
+/// where that pane has ssh open. Then the rest, under OTHERS when a section is above them: every
+/// ssh host not linked yet (the selected pane's first), then the working links. Then, apart (a
+/// blank line when there are sections), "Unlink all" ("*") when two or more are linked and
+/// "other host...". With no section above the rest, no headings.
+pub fn link_hosts(astate: &[u8], p: &State) -> LinkList {
+    // each line: its host, its words, a link (U unlinks it), it needs you
+    let mut e: Vec<(Bytes, Bytes, bool, bool)> = Vec::new();
     let mut seen: Bytes = b" ".to_vec();
-    let mut kr: Bytes = b" ".to_vec();
     let has = |seen: &Bytes, h: &[u8]| sh::contains(seen, &cat(&[b" ", h, b" "]));
+    let srv: Bytes = if !p.hsel.is_empty() {
+        p.hsel.clone()
+    } else if !p.a("P_HOST", p.sel).is_empty() {
+        p.a("P_HOST", p.sel).to_vec()
+    } else {
+        p.a("P_SSH", p.sel).to_vec()
+    };
     let links = sh::path(&[astate, b"/links"]);
     for d in glob_dirs(&links) {
         if !(sh::is_file(&sh::path(&[&d, b"/on"])) && sh::is_file(&sh::path(&[&d, b"/login"]))) {
@@ -59,10 +81,9 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
         if !m(HOST_RE, &h) {
             continue;
         }
-        kr.extend(cat(&[&itoa(hosts.len() as i64), b" "]));
         seen.extend(cat(&[&h, b" "]));
-        labels.push(cat(&[&h, "  · needs login: type its password".as_bytes()]));
-        hosts.push(h);
+        let l = cat(&[&h, "  · needs login: type its password".as_bytes()]);
+        e.push((h, l, true, true));
     }
     let mut js: Vec<i64> = vec![-1];
     js.extend(p.snap.arrays.get("P_SSH").map(|a| a.keys().copied().collect::<Vec<_>>()).unwrap_or_default());
@@ -74,8 +95,8 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
         }
         let w = if !p.a("P_NAME", i).is_empty() { p.a("P_NAME", i) } else { p.a("P_LOC", i) };
         seen.extend(cat(&[&h, b" "]));
-        labels.push(cat(&[&h, "  · ssh in ".as_bytes(), w]));
-        hosts.push(h);
+        let l = cat(&[&h, "  · ssh in ".as_bytes(), w]);
+        e.push((h, l, false, false));
     }
     let xs: Vec<i64> = p.snap.arrays.get("X_SSH").map(|a| a.keys().copied().collect()).unwrap_or_default();
     for i in xs {
@@ -84,8 +105,8 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
             continue;
         }
         seen.extend(cat(&[&h, b" "]));
-        labels.push(cat(&[&h, "  · ssh in ".as_bytes(), p.a("X_WHERE", i)]));
-        hosts.push(h);
+        let l = cat(&[&h, "  · ssh in ".as_bytes(), p.a("X_WHERE", i)]);
+        e.push((h, l, false, false));
     }
     for pass in [&b"error"[..], b"ok"] {
         for d in glob_dirs(&links) {
@@ -112,21 +133,58 @@ pub fn link_hosts(astate: &[u8], p: &State) -> (Vec<Bytes>, Vec<Bytes>, Bytes, B
                 Vec::new()
             };
             if !l.is_empty() {
-                kr.extend(cat(&[&itoa(hosts.len() as i64), b" "]));
                 seen.extend(cat(&[&h, b" "]));
-                hosts.push(h);
-                labels.push(l);
+                e.push((h, l, true, pass == b"error"));
             }
         }
     }
-    if all_links(astate).len() > 1 {
-        hosts.push(b"*".to_vec()); // no host is named that
-        labels.push(b"Unlink all".to_vec());
+    let mut o = LinkList { kr: b" ".to_vec(), ..Default::default() };
+    let add = |o: &mut LinkList, x: &(Bytes, Bytes, bool, bool)| {
+        if x.2 {
+            o.kr.extend(cat(&[&itoa(o.hosts.len() as i64), b" "]));
+        }
+        o.hosts.push(x.0.clone());
+        o.labels.push(x.1.clone());
+    };
+    for mine in [true, false] {
+        for x in e.iter().filter(|x| x.3 && (x.0 == srv) == mine) {
+            if o.hosts.is_empty() {
+                o.hosts.push(Vec::new());
+                o.labels.push(cat(&[&[NOTE], b"NEEDS YOU"]));
+            }
+            add(&mut o, x);
+        }
     }
-    hosts.push(Vec::new());
-    labels.push("other host… (type its name)".as_bytes().to_vec());
-    let hint = if kr != b" " { "↑↓ choose · Enter picks · U unlinks · Esc closes".as_bytes().to_vec() } else { Vec::new() };
-    (hosts, labels, kr, hint)
+    for x in e.iter().filter(|x| !x.3 && x.0 == srv) {
+        o.hs = o.hosts.len();
+        o.hi = 2;
+        o.hosts.push(Vec::new());
+        o.labels.push(cat(&[&[NOTE], &srv, b", the server you selected"]));
+        add(&mut o, x);
+    }
+    let above = o.hosts.len();
+    for x in e.iter().filter(|x| !x.3 && x.0 != srv) {
+        if above > 0 && o.hosts.len() == above {
+            o.hosts.push(Vec::new());
+            o.labels.push(cat(&[&[NOTE], b"OTHERS"]));
+        }
+        add(&mut o, x);
+    }
+    if above > 0 {
+        // the last two apart from any section
+        o.hosts.push(Vec::new());
+        o.labels.push(vec![NOTE]);
+    }
+    if all_links(astate).len() > 1 {
+        o.hosts.push(b"*".to_vec()); // no host is named that
+        o.labels.push(b"Unlink all".to_vec());
+    }
+    o.hosts.push(Vec::new());
+    o.labels.push("other host… (type its name)".as_bytes().to_vec());
+    if o.kr != b" " {
+        o.hint = "↑↓ choose · Enter picks · U unlinks · Esc closes".as_bytes().to_vec();
+    }
+    o
 }
 
 /// One line of G's list as acc_look reads it: K its kind (w waiting, g approved, d declined),
@@ -621,9 +679,9 @@ impl Ui {
     /// scan is a connection that never logs in, which servers count against you.
     pub(super) fn link(&mut self) {
         let scan = cat(&[b"b", &itoa(std::process::id() as i64), &itoa((unsafe { libc::rand() } % 32768) as i64), &itoa(self.secs())]);
-        let (hosts, labels, kr, hint) = link_hosts(&self.astate, &self.c.p);
+        let LinkList { hosts, labels, kr, hint, hi, hs } = link_hosts(&self.astate, &self.c.p);
         let all = all_links(&self.astate); // what "Unlink all" unlinks, as the list had them
-        let mut o = PickOpts { keys: b"u".to_vec(), krows: kr, hint: Some(hint), ..Default::default() };
+        let mut o = PickOpts { keys: b"u".to_vec(), krows: kr, hint: Some(hint), hi, hs, ..Default::default() };
         if !self.pick(&mut o, b"ATTACH SERVERS", &labels) {
             return;
         }
@@ -929,7 +987,9 @@ mod tests {
     /// B's list against bash's: links needing their login, ssh hosts (the selected pane's first,
     /// none twice, none linked), outside ones, links to link again (failing first, an older
     /// agent-say's "· L to try again" dropped, a long error cut), "Unlink all" and the "other host…"
-    /// line, which lines U unlinks and the hint
+    /// line, which lines U unlinks and the hint. Grouped: what needs you on top (the selected
+    /// server's first), then the selected server in green, by its pane's ssh, its pane on a linked
+    /// computer or its heading, then the others; with neither section, no headings
     #[test]
     fn link_hosts_as_bash() {
         setup();
@@ -970,18 +1030,82 @@ mod tests {
             ("X_WHERE", "2", "foot"),
         ];
         let stb = st.as_os_str().as_encoded_bytes().to_vec();
-        for (recs, sel) in [(recs.clone(), 2), (recs.clone(), 0), (vec![("P_SSH", "0", "")], 0)] {
-            let (hosts, labels, kr, hint) = link_hosts(&stb, &state(&recs, sel));
-            let ours = format!("{}--\n{}--\n[{}] [{}]\n", show(&hosts), show(&labels), String::from_utf8_lossy(&kr), String::from_utf8_lossy(&hint));
+        // Only working links and no server selected: no section, so no headings.
+        let st2 = d.join("state2");
+        for h in ["ok.example", "ok2.example"] {
+            fs::create_dir_all(st2.join("links").join(h)).unwrap();
+            fs::write(st2.join("links").join(h).join("on"), "").unwrap();
+        }
+        let stb2 = st2.as_os_str().as_encoded_bytes().to_vec();
+        let mut far = recs.clone();
+        far.push(("P_HOST", "5", "ok.example"));
+        far.push(("P_HOST", "6", "slow.example"));
+        let only = vec![("P_SSH", "0", ""), ("X_SSH", "0", "away.example"), ("X_WHERE", "0", "kitty")];
+        let cases: Vec<(&[u8], Vec<(&str, &str, &str)>, i64, &str)> = vec![
+            (&stb, recs.clone(), 2, ""),
+            (&stb, recs.clone(), 0, ""),
+            (&stb, vec![("P_SSH", "0", "")], 0, ""),
+            (&stb, recs.clone(), 4, ""),
+            (&stb, far.clone(), 5, ""),
+            (&stb, far.clone(), 6, ""),
+            (&stb, far.clone(), 0, "ok.example"),
+            (&stb, far.clone(), 2, "Bad.example"),
+            (&stb2, only.clone(), 0, ""),
+            (&stb2, recs.clone(), 4, ""),
+        ];
+        for (k, (astate, recs, sel, hsel)) in cases.iter().enumerate() {
+            let mut p = state(recs, *sel);
+            p.hsel = hsel.as_bytes().to_vec();
+            let l = link_hosts(astate, &p);
+            let ours = format!(
+                "{}--\n{}--\n[{}] [{}] {} {}\n",
+                show(&l.hosts),
+                show(&l.labels),
+                String::from_utf8_lossy(&l.kr),
+                String::from_utf8_lossy(&l.hint),
+                l.hs,
+                l.hi
+            );
             let body = format!(
-                "{}\nNOTE=$'\\x1f' ASTATE=$1 SEL={}\nlinked() {{ [[ -f $ASTATE/links/$1/on ]]; }}\nP_SSH=() P_NAME=() P_LOC=() X_SSH=() X_WHERE=()\n{}\nf() {{\n{}\nprintf '%s\\n' \"${{hosts[@]}}\" -- \"${{labels[@]}}\" --; echo \"[$kr] [$hint]\"; }}\nf",
+                "{}\nNOTE=$'\\x1f' ASTATE=$1 SEL={} HSEL={}\nlinked() {{ [[ -f $ASTATE/links/$1/on ]]; }}\nP_SSH=() P_NAME=() P_LOC=() P_HOST=() X_SSH=() X_WHERE=()\n{}\nf() {{\n{}\nprintf '%s\\n' \"${{hosts[@]}}\" -- \"${{labels[@]}}\" --; echo \"[$kr] [$hint] $phs $phi\"; }}\nf",
                 bash_prims(),
                 sel,
-                decl(&recs),
+                hsel,
+                decl(recs),
                 act_lines("local hosts=() labels=() seen=", "[[ $kr != \" \" ]] && hint=")
             );
-            let theirs = bash(&body, &[&stb]);
-            assert_eq!(ours, String::from_utf8_lossy(&theirs), "sel {}", sel);
+            let theirs = bash(&body, &[astate]);
+            assert_eq!(ours, String::from_utf8_lossy(&theirs), "case {}", k);
+            let has_note = l.labels.iter().any(|x| x.first() == Some(&NOTE));
+            match k {
+                // sel.example (ssh, not linked) selected: green under its heading, after NEEDS YOU
+                0 => {
+                    assert_eq!(l.labels[0], cat(&[&[NOTE], b"NEEDS YOU"]));
+                    assert_eq!(l.labels[l.hs], cat(&[&[NOTE], b"sel.example, the server you selected"]));
+                    assert_eq!(l.hosts[l.hs + 1], b"sel.example");
+                    assert_eq!(l.hi, 2);
+                }
+                // ok.example, a working link, by the selected pane's ssh, its pane there, its heading
+                3 | 4 | 6 => {
+                    assert_eq!(l.labels[l.hs], cat(&[&[NOTE], b"ok.example, the server you selected"]), "case {}", k);
+                    assert_eq!(l.hosts[l.hs + 1], b"ok.example");
+                }
+                // slow.example (paused) and Bad.example (failing) selected: first under NEEDS YOU,
+                // nothing green, not twice
+                5 | 7 => {
+                    let h: &[u8] = if k == 5 { b"slow.example" } else { b"Bad.example" };
+                    assert_eq!(l.hosts[1], h);
+                    assert_eq!((l.hs, l.hi), (0, 0));
+                    assert_eq!(l.hosts.iter().filter(|x| x.as_slice() == h).count(), 1);
+                }
+                8 => assert!(!has_note && l.hi == 0, "no section: no headings"),
+                _ => {}
+            }
+            // U's rows are links, each on the host it shows
+            for r in String::from_utf8_lossy(&l.kr).split_whitespace() {
+                let r: usize = r.parse().unwrap();
+                assert!(l.labels[r].starts_with(&cat(&[&l.hosts[r], "  · ".as_bytes()])), "case {} row {}", k, r);
+            }
         }
         let _ = fs::remove_dir_all(&d);
     }

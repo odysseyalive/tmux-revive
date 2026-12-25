@@ -750,6 +750,8 @@ import re, sys
 esc = r"(?:\x1b\[[0-9;:]*m)*"
 cell = "[█▓▒░·]" + esc
 meter = re.compile(esc.join([cell] * 5) + esc + r" +[0-9]+%" + esc + r" +[0-9.]+[KMG]")
+# A box over a row can hide its meter, or some of it: the numbers right after the box's edge.
+cut = re.compile(r"([╗║╝]" + esc + ")(?:" + cell + r"){0,4} +[0-9]+%" + esc + r" +[0-9.]+[KMG]")
 sys.stdout.reconfigure(errors="surrogateescape")
 for line in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\n"):
     plain = re.sub(r"\x1b\[[0-9;:]*m", "", line)
@@ -757,7 +759,7 @@ for line in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\n
         print("<the cpu graph>"); continue
     if "C O N T R O L" in plain:
         line = re.sub(r"(\$" + esc + " " + esc + r")[█ ]", r"\1<cursor>", line, count=1)
-    print(meter.sub("<cpu mem>", line))
+    print(cut.sub(r"\1<cpu mem>", meter.sub("<cpu mem>", line)))
 PY
 cat >"$T/box.py" <<'PY'
 import re, sys
@@ -1396,10 +1398,11 @@ SSH
 	check "U, I: the command is in tmux's paste buffer on both" "[[ \$(tmux -S $H show-buffer) == 'tmux-revive update' && \$(tmux -S $I show-buffer) == 'tmux-revive update' ]]"
 	lv_step "$H" "$I" x "I: command" "U, I, a key: "
 	lv_step "$H" "$I" Escape "▸ PANES" "U: "
-	# B: the list (a link waiting for its login first, the failing one, the linked ones, Unlink
-	# all, other host…); LINK AGAIN? for a link, and Esc there brings the list back as it was (going back:
+	# B: the list (under NEEDS YOU a link waiting for its login, the failing one; the linked
+	# ones; a blank line, Unlink all, other host…); LINK AGAIN? for a link, and Esc there brings the list back as it was (going back:
 	# act runs again, the list answered as it was, unseen).
 	lv_step "$H" "$I" B "ATTACH SERVERS" "B: "
+	check "B: grouped, in colour on both: the login and the failing link under NEEDS YOU, the rest under OTHERS" "grep -aqF 'NEEDS YOU' $T/shot.b && grep -aqF 'OTHERS' $T/shot.b && grep -aqF 'pw.example  · needs login' $T/shot.b"
 	lv_step "$H" "$I" "Down Down" "ATTACH SERVERS" "B: "
 	lv_step "$H" "$I" Enter "LINK far.example AGAIN?" "B, relink: "
 	lv_step "$H" "$I" Escape "ATTACH SERVERS" "B, going back: "
