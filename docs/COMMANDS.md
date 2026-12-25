@@ -238,6 +238,8 @@ and **B** on it tries it once more. **B** on a working link links it again or
 unlinks it, and on a link not yet on the link key (see Linking computers) it offers
 **Use the link key**, which moves it there without unlinking. With two or more
 computers linked, **Unlink all** unlinks every one and lists any it can't reach.
+What needs you (a login, a link that stopped) comes first in **B**, under NEEDS YOU,
+whichever row is selected. The server you selected in PANES comes next, in green.
 
 Once linked, that computer's panes show up in the list too, grouped under its
 name, with their USER and VER. **U** updates tmux-revive there over ssh, along

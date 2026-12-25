@@ -4493,7 +4493,7 @@ eb_draw() { # the box, centred over the panel, as pick draws its own; the cursor
 # Set for one call (PKEYS=u pick ...): PKEYS, letters that also pick the highlighted item
 # (-> PKEY, the letter; Enter leaves it empty), on the items PKROWS lists (" 0 3 ");
 # PHINT, the hint line instead of the usual one; PSEL, the item highlighted first; PHI items from
-# PHS (0 when unset) drawn in green (G's: the selected session's); PTICK, a function run every
+# PHS (0 when unset) drawn in green (G's: the selected session's; B's: the server); PTICK, a function run every
 # 0.2 s that returns 0 when PITEMS holds the items anew (no wider). It sees sel, the item
 # highlighted, and may set PTSEL, the item to highlight among the new ones, PHI and PHS; otherwise the highlight stays
 # at its place among the choices, or on the last one. Fewer lines, the panel is drawn again under
@@ -5632,28 +5632,32 @@ act() {
 		# Every step of this B (its key shown, the link, a login) shares one ssh-keyscan of the
 		# host: each scan is a connection that never logs in, which servers count against you.
 		export AGENT_SAY_SCAN_ID="b$$$RANDOM$SECONDS"
-		# Links waiting for their login first, then every ssh host not linked yet (the selected
-		# pane's first), then the links there are to link again (one that fails first), then
-		# "other host...", with "Unlink all" above it when two or more are linked (all: them).
-		# U on a link's line unlinks it (kr: those lines).
-		local hosts=() labels=() seen=" " h i j d why pass l kr=" " hint="" all=()
+		# What needs you first, under NEEDS YOU: links waiting for their login, then those paused
+		# or failing, the selected server's first. Then the selected server's line, in green
+		# under a heading naming it (PHI lines from PHS): its heading's host, else its pane's
+		# linked computer, else where that pane has ssh open. Then the rest, under OTHERS when a
+		# section is above them: every ssh host not linked yet (the selected pane's first), then
+		# the working links. Then, apart (a blank line when there are sections), "Unlink all"
+		# when two or more are linked (all: them) and "other host...". With no section above
+		# the rest, no headings. U on a link's line unlinks it (kr: those lines).
+		local hosts=() labels=() seen=" " h i j d why pass l kr=" " hint="" all=() srv=${HSEL:-${P_HOST[SEL]:-${P_SSH[SEL]:-}}} p mine phs=0 phi=0
+		local -a eh=() el=() ek=() en=() # each line's host, words, 1 when a link (U), 1 when it needs you
 		for d in "$ASTATE"/links/*/; do
 			[[ -f $d/on && -f $d/login ]] || continue
 			h=$(basename "$d")
 			[[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
-			kr+="${#hosts[@]} "
-			seen+="$h " hosts+=("$h") labels+=("$h  · needs login: type its password")
+			seen+="$h " eh+=("$h") el+=("$h  · needs login: type its password") ek+=(1) en+=(1)
 		done
 		for j in -1 "${!P_SSH[@]}"; do
 			((j < 0)) && i=$SEL || i=$j
 			h=${P_SSH[i]:-}
 			[[ -n $h && $seen != *" $h "* ]] && ! linked "$h" || continue
-			seen+="$h " hosts+=("$h") labels+=("$h  · ssh in ${P_NAME[i]:-${P_LOC[i]}}")
+			seen+="$h " eh+=("$h") el+=("$h  · ssh in ${P_NAME[i]:-${P_LOC[i]}}") ek+=(0) en+=(0)
 		done
 		for i in "${!X_SSH[@]}"; do
 			h=${X_SSH[i]}
 			[[ $seen != *" $h "* ]] && ! linked "$h" || continue
-			seen+="$h " hosts+=("$h") labels+=("$h  · ssh in ${X_WHERE[i]}")
+			seen+="$h " eh+=("$h") el+=("$h  · ssh in ${X_WHERE[i]}") ek+=(0) en+=(0)
 		done
 		for pass in error ok; do
 			for d in "$ASTATE"/links/*/; do
@@ -5666,9 +5670,35 @@ act() {
 				if [[ $pass == error && -f $d/paused ]]; then l="$h  · ${why:0:40} · try again"
 				elif [[ $pass == error && -n $why ]]; then l="$h  · ${why:0:40} · link again"
 				elif [[ $pass == ok && -z $why ]]; then l="$h  · linked · link again"; fi
-				[[ -n $l ]] && kr+="${#hosts[@]} " seen+="$h " hosts+=("$h") labels+=("$l")
+				[[ -n $l ]] || continue
+				seen+="$h " eh+=("$h") el+=("$l") ek+=(1)
+				[[ $pass == error ]] && en+=(1) || en+=(0)
 			done
 		done
+		for p in 1 0; do
+			for i in "${!eh[@]}"; do
+				mine=0; [[ ${eh[i]} == "$srv" ]] && mine=1
+				((en[i] && mine == p)) || continue
+				((${#hosts[@]})) || hosts+=("") labels+=("${NOTE}NEEDS YOU")
+				((ek[i])) && kr+="${#hosts[@]} "
+				hosts+=("${eh[i]}") labels+=("${el[i]}")
+			done
+		done
+		for i in "${!eh[@]}"; do
+			((!en[i])) && [[ ${eh[i]} == "$srv" ]] || continue
+			phs=${#hosts[@]} phi=2
+			hosts+=("") labels+=("$NOTE$srv, the server you selected")
+			((ek[i])) && kr+="${#hosts[@]} "
+			hosts+=("${eh[i]}") labels+=("${el[i]}")
+		done
+		p=${#hosts[@]}
+		for i in "${!eh[@]}"; do
+			((!en[i])) && [[ ${eh[i]} != "$srv" ]] || continue
+			((p && ${#hosts[@]} == p)) && hosts+=("") labels+=("${NOTE}OTHERS")
+			((ek[i])) && kr+="${#hosts[@]} "
+			hosts+=("${eh[i]}") labels+=("${el[i]}")
+		done
+		((p)) && hosts+=("") labels+=("$NOTE") # the last two apart from any section
 		for d in "$ASTATE"/links/*/; do
 			h=$(basename "$d")
 			[[ -f $d/on && $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && all+=("$h")
@@ -5676,7 +5706,7 @@ act() {
 		((${#all[@]} > 1)) && hosts+=("*") labels+=("Unlink all") # "*": no host is named that
 		hosts+=("") labels+=("other host… (type its name)")
 		[[ $kr != " " ]] && hint="↑↓ choose · Enter picks · U unlinks · Esc closes"
-		PKEYS=u PKROWS=$kr PHINT=$hint pick "ATTACH SERVERS" ${labels[@]+"${labels[@]}"} || return
+		PHI=$phi PHS=$phs PKEYS=u PKROWS=$kr PHINT=$hint pick "ATTACH SERVERS" ${labels[@]+"${labels[@]}"} || return
 		h=${hosts[PICKED]}
 		[[ $PKEY == u ]] && { unlink_host "$h"; return; }
 		if [[ $h == "*" ]]; then

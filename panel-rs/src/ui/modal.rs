@@ -69,7 +69,7 @@ pub fn tsize() -> (i64, i64) {
 
 /// What pick takes for one call (bash sets these as PKEYS=… pick …): letters that also pick
 /// the highlighted item on the rows PKROWS lists (" 0 3 "); PHINT, the hint line; PSEL, the
-/// item highlighted first; PHI items from PHS (G's: the selected session's) drawn in green; PTICK, run every 0.2 s with the item highlighted, Some(Ticked) when the items are new
+/// item highlighted first; PHI items from PHS (G's: the selected session's; B's: the server) drawn in green; PTICK, run every 0.2 s with the item highlighted, Some(Ticked) when the items are new
 /// (no wider); PBAR, "DONE TOTAL" drawn as a bar in the blank row; KROWS_AT, PKROWS as it is at
 /// the key (bash's pick reads the global, which U's PTICK rewrites), in place of krows.
 #[derive(Default)]
