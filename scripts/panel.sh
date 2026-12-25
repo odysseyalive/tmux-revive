@@ -1124,7 +1124,7 @@ oc_local() { # oc_local PID TITLE FOLDER: OC_CTX and OC_UPD for PID from its own
 	return 0
 }
 opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD for PID
-	local t d sid up u w r e pl
+	local t d sid up u w prov r e pl
 	[[ $1 =~ ^[0-9]+$ && ${PUID[$1]:-} == "$UID" ]] || return 0
 	[[ -z ${OC_AT[$1]:-} ]] || ((SECONDS - OC_AT[$1] >= 30)) || return 0
 	OC_AT[$1]=$SECONDS OC_CTX[$1]="" OC_ACCT[$1]="" OC_LIM[$1]="" OC_UPD[$1]=""
@@ -1138,15 +1138,18 @@ opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD fo
 				| "\([.updated | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor] | first // "-") \(.id | strings)" else empty end' 2>/dev/null)
 		if [[ $sid =~ ^ses_[A-Za-z0-9]{1,64}$ ]]; then
 			[[ $up =~ ^[0-9]{1,12}$ ]] && OC_UPD[$1]=$up
-			read -r u w < <(oc_run "$1" api experimental.session.contextUsage --param "sessionID=$sid" | jq -r '.data.window | objects
+			read -r u w prov < <(oc_run "$1" api experimental.session.contextUsage --param "sessionID=$sid" | jq -r '.data.window | objects
 				| select((.measured | type) == "number" and (.limit | type) == "number" and .measured >= 0 and .measured < 1e15 and .limit < 1e15)
-				| "\(.measured | floor) \(.limit | floor)"' 2>/dev/null)
+				| "\(.measured | floor) \(.limit | floor) \(.model.providerID // "" | strings)"' 2>/dev/null)
 			OC_CTX[$1]=$(ctx_pct "${u:-}" "${w:-}")
 		fi
 	fi
-	IFS=$'\x1f' read -r e r pl < <(oc_run "$1" api experimental.usage.limits | jq -r '.data | objects | . as $d
-		| ([keys[] as $k | select($k != "workspace" and ($d[$k] | type) == "object" and ([$d[$k][] | objects | select(has("limited"))] | length) > 0) | $k] | first // "") as $p
-		| ([($d[$p] // {})[] | objects | select(.limited == true) | .resetsAt | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor] | max // "") as $r
+	IFS=$'\x1f' read -r e r pl < <(oc_run "$1" api experimental.usage.limits | jq -r --arg ar "${prov:-}" '.data | objects | . as $d
+		| ([keys[] as $k | select($k != "workspace" and (($d[$k] | type) == "object" or ($d[$k] | type) == "array")
+			and ([$d[$k][] | objects | select(.limited == true) | .resetsAt | numbers | select(. > 0 and . < 1e16)] | length) > 0) | $k]) as $ks
+		| ([$ks[] | select($ar == "" or . == $ar or ("opencode-" + .) == $ar)]) as $m
+		| ($m | first // "") as $p
+		| ([$m[] as $k | $d[$k][] | objects | select(.limited == true) | .resetsAt | numbers | select(. > 0 and . < 1e16) | . / 1000 | floor] | max // "") as $r
 		| [($d.workspace | objects | .name | strings) // "", ($r | tostring), $p] | map(gsub("[\u0000-\u001f]"; "")) | join("\u001f")' 2>/dev/null)
 	e=${e:-} e=${e%%@*} e=${e:0:12}
 	[[ $e =~ ^[A-Za-z0-9._+-]+$ ]] && OC_ACCT[$1]=$e
@@ -1746,7 +1749,7 @@ declare -A LIM_STAMP=() LIM_VAL=() LIM_BASE=()
 declare -a P_LIM=() P_LWHY=() # by row: when its limit lifts (epoch), "plan" when its plan changed since,
 # "login" on a names-only row whose link waits for its login
 LIM_MON=" jan feb mar apr may jun jul aug sep oct nov dec"
-LIM_RE='(resets|try again at)( at)? ((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ([0-9]{1,2})(st|nd|rd|th)?,( ([0-9]{4}),?)? )?([0-9]{1,2})(:([0-9]{2}))? ?([ap]m)?( \(([A-Za-z][A-Za-z0-9_+/-]*)\))?'
+LIM_RE='(resets|try again at|automatically at)( at)? ((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ([0-9]{1,2})(st|nd|rd|th)?,( ([0-9]{4}),?)? )?([0-9]{1,2})(:([0-9]{2}))? ?([ap]m)?( \(([A-Za-z][A-Za-z0-9_+/-]*)\))?'
 tz_off() { # tz_off EPOCH -> TZO: the offset from UTC then, in seconds, in the zone TZ names
 	local z
 	printf -v z '%(%z)T' "$1"
@@ -1808,13 +1811,22 @@ lim_at() { # lim_at ISO-TIME -> ISO_S, as iso_epoch, its fraction of a second dr
 # when it was hit or -) when the last turn ended at the limit, or nothing.
 claude_limit_file() { # a transcript ->
 	local at t
-	IFS=$'\x1f' read -r at t < <(tail -c 2000000 "$1" 2>/dev/null | grep -E '"type":"(user|assistant)"' |
-		jq -Rnr 'last(inputs | fromjson? | select(type == "object" and (.type == "user" or .type == "assistant") and .isSidechain != true and .isMeta != true
-				and ((.message.content | type) != "string" or (.message.content | test("^\\s*<(command-|local-command-)") | not))))
-			| select(.type == "assistant" and .isApiErrorMessage == true)
-			| ([.message.content[]? | select(.type == "text") | .text] | join(" ")) as $t
-			| select($t | test("^(You.ve hit your|You.ve reached your|You.re out of (usage|extra usage)|Your org is out of usage|Claude AI usage limit reached)"; "i"))
-			| [(.timestamp // ""), ($t | gsub("[\u0000-\u001f]"; " "))] | join("\u001f")' 2>/dev/null)
+	IFS=$'\x1f' read -r at t < <(tail -c 2000000 "$1" 2>/dev/null | grep -E '"type":"(user|assistant)"|"content":"Usage limit reached' |
+		jq -Rnr '[inputs | fromjson? | select(type == "object" and (
+				((.type == "user" or .type == "assistant") and .isSidechain != true and .isMeta != true
+					and ((.message.content | type) != "string" or (.message.content | test("^\\s*<(command-|local-command-|task-notification)") | not)))
+				or (.type == "system" and .subtype == "informational" and (.content | type) == "string" and (.content | test("^Usage limit reached")))
+			))] as $l
+			| (if ($l | length) > 1 and ($l | last | .type == "system") and ($l[($l | length) - 2] | (.type == "assistant" and .isApiErrorMessage == true))
+				then $l[($l | length) - 2] else ($l | last) end) // empty
+			| if .type == "system" then
+				[(.timestamp // ""), (.content | gsub("[\u0000-\u001f]"; " "))] | join("\u001f")
+			else
+				select(.type == "assistant" and .isApiErrorMessage == true)
+				| ([.message.content[]? | select(.type == "text") | .text] | join(" ")) as $t
+				| select($t | test("^(You.ve hit your|You.ve reached your|You.re out of (usage|extra usage)|Your org is out of usage|Claude AI usage limit reached|Usage limit reached)"; "i"))
+				| [(.timestamp // ""), ($t | gsub("[\u0000-\u001f]"; " "))] | join("\u001f")
+			end' 2>/dev/null)
 	lim_at "${at:-}"
 	[[ -n $ISO_S ]] || return 0
 	lim_reset "$ISO_S" "$t"

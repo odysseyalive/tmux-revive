@@ -568,48 +568,61 @@ pub fn codex_meta(line: &[u8]) -> Option<String> {
 /// claude_limit_file's -n program over the grep'd lines: "AT\x1fTEXT" when the last turn ended
 /// at a usage limit, else nothing
 pub fn claude_limit(lines: &[&[u8]]) -> Option<String> {
-    let lead = crate::compat::Ere::new(b"^[[:space:]]*<(command-|local-command-)", false)?;
-    let lim = crate::compat::Ere::new("^(You.ve hit your|You.ve reached your|You.re out of (usage|extra usage)|Your org is out of usage|Claude AI usage limit reached)".as_bytes(), true)?;
-    let mut last: Option<V> = None;
+    let lead = crate::compat::Ere::new(b"^[[:space:]]*<(command-|local-command-|task-notification)", false)?;
+    let lim = crate::compat::Ere::new("^(You.ve hit your|You.ve reached your|You.re out of (usage|extra usage)|Your org is out of usage|Claude AI usage limit reached|Usage limit reached)".as_bytes(), true)?;
+    let info = crate::compat::Ere::new(b"^Usage limit reached", false)?;
+    let mut kept: Vec<V> = Vec::new();
     for l in lines {
         let Some(v) = fromjson(l) else { continue };
         if jtype(&v) != "object" {
             continue;
         }
         let ty = idx(&v, "type").ok()?;
-        if !(ty == "user" || ty == "assistant") {
-            continue;
+        let mut keep = false;
+        if ty == "user" || ty == "assistant" {
+            if idx(&v, "isSidechain").ok()? == &V::Bool(true) || idx(&v, "isMeta").ok()? == &V::Bool(true) {
+                continue;
+            }
+            let c = path(&v, &["message", "content"]).ok()?;
+            keep = if jtype(c) != "string" { true } else { !lead.is_match(c.as_str().unwrap().as_bytes()) };
+        } else if ty == "system" {
+            let st = idx(&v, "subtype").ok()?;
+            let c = idx(&v, "content").ok()?;
+            keep = st == "informational" && c.is_string() && info.is_match(c.as_str().unwrap().as_bytes());
         }
-        if idx(&v, "isSidechain").ok()? == &V::Bool(true) || idx(&v, "isMeta").ok()? == &V::Bool(true) {
-            continue;
+        if keep {
+            kept.push(v);
+        }
+    }
+    let mut v = kept.last()?.clone();
+    if idx(&v, "type").ok()? == "system" && kept.len() > 1 {
+        let prev = &kept[kept.len() - 2];
+        if idx(prev, "type").ok()? == "assistant" && idx(prev, "isApiErrorMessage").ok()? == &V::Bool(true) {
+            v = prev.clone();
+        }
+    }
+    let t: String = if idx(&v, "type").ok()? == "system" {
+        let c = idx(&v, "content").ok()?;
+        let V::String(s) = c else { return None };
+        s.clone()
+    } else {
+        if idx(&v, "type").ok()? != "assistant" || idx(&v, "isApiErrorMessage").ok()? != &V::Bool(true) {
+            return None;
         }
         let c = path(&v, &["message", "content"]).ok()?;
-        let keep = if jtype(c) != "string" {
-            true
-        } else {
-            !lead.is_match(c.as_str().unwrap().as_bytes())
+        let parts: Vec<&V> = match c {
+            V::Array(a) => a.iter().collect(),
+            V::Object(m) => m.values().collect(),
+            _ => Vec::new(),
         };
-        if keep {
-            last = Some(v);
+        let mut texts = Vec::new();
+        for it in parts {
+            if idx(it, "type").ok()? == "text" {
+                texts.push(idx(it, "text").ok()?.clone());
+            }
         }
-    }
-    let v = last?;
-    if idx(&v, "type").ok()? != "assistant" || idx(&v, "isApiErrorMessage").ok()? != &V::Bool(true) {
-        return None;
-    }
-    let c = path(&v, &["message", "content"]).ok()?;
-    let items: Vec<&V> = match c {
-        V::Array(a) => a.iter().collect(),
-        V::Object(m) => m.values().collect(),
-        _ => Vec::new(),
+        join(&texts, " ").ok()?
     };
-    let mut texts = Vec::new();
-    for it in items {
-        if idx(it, "type").ok()? == "text" {
-            texts.push(idx(it, "text").ok()?.clone());
-        }
-    }
-    let t = join(&texts, " ").ok()?;
     if !lim.is_match(t.as_bytes()) {
         return None;
     }
@@ -875,12 +888,21 @@ mod tests {
             let ours: Vec<String> = codex_wait(&ls).into_iter().collect();
             assert_eq!(ours, lines_of(&theirs), "{}", c);
         }
-        let cl = r#"last(inputs | fromjson? | select(type == "object" and (.type == "user" or .type == "assistant") and .isSidechain != true and .isMeta != true
-				and ((.message.content | type) != "string" or (.message.content | test("^\\s*<(command-|local-command-)") | not))))
-			| select(.type == "assistant" and .isApiErrorMessage == true)
-			| ([.message.content[]? | select(.type == "text") | .text] | join(" ")) as $t
-			| select($t | test("^(You.ve hit your|You.ve reached your|You.re out of (usage|extra usage)|Your org is out of usage|Claude AI usage limit reached)"; "i"))
-			| [(.timestamp // ""), ($t | gsub("[\u0000-\u001f]"; " "))] | join("\u001f")"#;
+        let cl = r#"[inputs | fromjson? | select(type == "object" and (
+				((.type == "user" or .type == "assistant") and .isSidechain != true and .isMeta != true
+					and ((.message.content | type) != "string" or (.message.content | test("^\\s*<(command-|local-command-|task-notification)") | not)))
+				or (.type == "system" and .subtype == "informational" and (.content | type) == "string" and (.content | test("^Usage limit reached")))
+			))] as $l
+			| (if ($l | length) > 1 and ($l | last | .type == "system") and ($l[($l | length) - 2] | (.type == "assistant" and .isApiErrorMessage == true))
+				then $l[($l | length) - 2] else ($l | last) end) // empty
+			| if .type == "system" then
+				[(.timestamp // ""), (.content | gsub("[\u0000-\u001f]"; " "))] | join("\u001f")
+			else
+				select(.type == "assistant" and .isApiErrorMessage == true)
+				| ([.message.content[]? | select(.type == "text") | .text] | join(" ")) as $t
+				| select($t | test("^(You.ve hit your|You.ve reached your|You.re out of (usage|extra usage)|Your org is out of usage|Claude AI usage limit reached|Usage limit reached)"; "i"))
+				| [(.timestamp // ""), ($t | gsub("[\u0000-\u001f]"; " "))] | join("\u001f")
+			end"#;
         let cases = [
             concat!(r#"{"type":"assistant","timestamp":"2026-11-23T21:00:00.000Z","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You've hit your session limit · resets 10pm (Europe/Paris)"}]}}"#, "\n"),
             concat!(
@@ -890,6 +912,20 @@ mod tests {
             concat!(
                 r#"{"type":"assistant","timestamp":"t","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"Claude AI usage limit reached|1763000000"}]}}"#, "\n",
                 r#"{"type":"user","message":{"content":"go on"}}"#, "\n",
+            ),
+            concat!(
+                r#"{"type":"assistant","timestamp":"2026-11-23T21:00:00.000Z","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You've hit your session limit · resets 10pm (Europe/Paris)"}]}}"#, "\n",
+                r#"{"type":"user","timestamp":"2026-11-23T21:00:01.000Z","isSidechain":false,"message":{"role":"user","content":"<task-notification>\n<task-id>a1</task-id>\n<status>failed</status>\n</task-notification>"}}"#, "\n",
+                r#"{"type":"user","timestamp":"2026-11-23T21:00:02.000Z","isSidechain":false,"message":{"role":"user","content":"<task-notification>\n<task-id>a2</task-id>\n<status>failed</status>\n</task-notification>"}}"#, "\n",
+            ),
+            concat!(
+                r#"{"type":"user","timestamp":"2026-11-23T20:50:00.000Z","message":{"role":"user","content":"continue"}}"#, "\n",
+                r#"{"type":"assistant","timestamp":"2026-11-23T20:51:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Your usage limit has been reached, so I'm stopping here."}]}}"#, "\n",
+                r#"{"type":"system","subtype":"informational","content":"Usage limit reached · set to continue automatically at 10pm","isMeta":false,"timestamp":"2026-11-23T20:51:01.000Z"}"#, "\n",
+            ),
+            concat!(
+                r#"{"type":"assistant","timestamp":"2026-11-23T21:00:00.000Z","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You've hit your session limit · resets 10pm (Europe/Paris)"}]}}"#, "\n",
+                r#"{"type":"system","subtype":"informational","content":"Usage limit reached · set to continue automatically at 10pm","isMeta":false,"timestamp":"2026-11-23T21:00:00.100Z"}"#, "\n",
             ),
             concat!(r#"{"type":"assistant","timestamp":5,"isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You've reached your limit"}]}}"#, "\n"),
             concat!(r#"{"type":"assistant","message":"str"}"#, "\n"),
@@ -985,7 +1021,7 @@ fn floor_str(f: f64) -> String {
 }
 
 /// opencode_look's context: `.data.window | objects | select(measured, limit numbers, measured
-/// >= 0 and < 1e15, limit < 1e15) | "\(.measured | floor) \(.limit | floor)"`
+/// >= 0 and < 1e15, limit < 1e15) | "\(.measured | floor) \(.limit | floor) \(.model.providerID // "" | strings)"`
 pub fn oc_window(data: &[u8]) -> Option<String> {
     let v = parse(data)?;
     let d = match &v {
@@ -1000,7 +1036,12 @@ pub fn oc_window(data: &[u8]) -> Option<String> {
     if !(w.is_object() && mm >= 0.0 && mm < 1e15 && l < 1e15) {
         return None;
     }
-    Some(format!("{} {}", floor_str(mm), floor_str(l)))
+    let p = match path(w, &["model", "providerID"]) {
+        Ok(V::String(s)) => s.clone(),
+        Ok(V::Null) | Ok(V::Bool(false)) => String::new(),
+        _ => return None,
+    };
+    Some(format!("{} {} {}", floor_str(mm), floor_str(l), p))
 }
 
 /// OC_LOCAL_JQ: a session as oc_local's query gives it, then its TUI's own config, and $g its
@@ -1030,9 +1071,9 @@ pub fn oc_local(data: &[u8], g: &[u8]) -> Option<String> {
 }
 
 /// opencode_look's limits: the workspace's name, when the last of the plan's limits that hold
-/// it lifts (its resetsAt, the latest, in seconds) and the plan (the first key, workspace
-/// aside, holding windows with "limited"), joined by \x1f
-pub fn oc_limits(data: &[u8]) -> Option<String> {
+/// it lifts (its resetsAt, the latest, in seconds) and the plan (the first limited key, workspace
+/// aside, matching the session's provider `prov` when one is known), joined by \x1f
+pub fn oc_limits(data: &[u8], prov: &str) -> Option<String> {
     let v = parse(data)?;
     let d = match &v {
         V::Object(o) => match o.get("data")? {
@@ -1041,26 +1082,32 @@ pub fn oc_limits(data: &[u8]) -> Option<String> {
         },
         _ => return None,
     };
-    let p = d
-        .iter()
-        .find(|(k, x)| *k != "workspace" && x.as_object().is_some_and(|w| w.values().any(|y| y.as_object().is_some_and(|y| y.contains_key("limited")))))
-        .map(|(k, _)| k.clone())
-        .unwrap_or_default();
-    let wins: Vec<&V> = match d.get(&p) {
-        None | Some(V::Null) | Some(V::Bool(false)) => Vec::new(),
-        Some(V::Object(o)) => o.values().collect(),
-        Some(V::Array(a)) => a.iter().collect(),
-        Some(_) => return None,
+    let resets = |x: &V| -> i64 {
+        let wins: Vec<&V> = match x {
+            V::Object(o) => o.values().collect(),
+            V::Array(a) => a.iter().collect(),
+            _ => Vec::new(),
+        };
+        wins.iter()
+            .filter(|w| w.is_object() && w.get("limited") == Some(&V::Bool(true)))
+            .filter_map(|w| w.get("resetsAt").and_then(as_f))
+            .filter(|x| *x > 0.0 && *x < 1e16)
+            .map(|x| (x / 1000.0).floor() as i64)
+            .max()
+            .unwrap_or(0)
     };
-    let r = wins
+    let keys: Vec<(String, i64)> = d
         .iter()
-        .filter(|w| w.is_object() && w.get("limited") == Some(&V::Bool(true)))
-        .filter_map(|w| w.get("resetsAt").and_then(as_f))
-        .filter(|x| *x > 0.0 && *x < 1e16)
-        .map(|x| (x / 1000.0).floor() as i64)
-        .max()
-        .map(|x| x.to_string())
-        .unwrap_or_default();
+        .filter(|(k, x)| *k != "workspace" && (x.is_object() || x.is_array()))
+        .map(|(k, x)| (k.clone(), resets(x)))
+        .filter(|(_, r)| *r > 0)
+        .collect();
+    let matched: Vec<&(String, i64)> = keys
+        .iter()
+        .filter(|(k, _)| prov.is_empty() || k == prov || format!("opencode-{}", k) == prov)
+        .collect();
+    let p = matched.first().map(|(k, _)| k.clone()).unwrap_or_default();
+    let r = matched.iter().map(|(_, r)| *r).max().map(|x| x.to_string()).unwrap_or_default();
     let name = d.get("workspace").and_then(|w| w.as_object()).and_then(|w| w.get("name")).and_then(|x| x.as_str()).unwrap_or("").to_string();
     Some([name, r, p].iter().map(|x| gsub_ctrl(x, "")).collect::<Vec<_>>().join("\u{1f}"))
 }
@@ -1089,12 +1136,18 @@ mod oc_tests {
         assert_eq!(sid("nope"), None);
         assert_eq!(sid(""), None);
         let w = |j: &str| oc_window(j.as_bytes());
-        assert_eq!(w(r#"{"data":{"window":{"measured":17288.7,"limit":1000000}}}"#).as_deref(), Some("17288 1000000"));
+        assert_eq!(w(r#"{"data":{"window":{"measured":17288.7,"limit":1000000}}}"#).as_deref(), Some("17288 1000000 "));
         assert_eq!(w(r#"{"data":{"window":{"measured":-1,"limit":5}}}"#), None);
         assert_eq!(w(r#"{"data":{"window":{"measured":"1","limit":5}}}"#), None);
         assert_eq!(w(r#"{"data":"x"}"#), None);
         assert_eq!(w("[1]"), None);
-        assert_eq!(w(r#"{"data":{"window":{"measured":1e14,"limit":2e14}}}"#).as_deref(), Some("100000000000000 200000000000000"));
+        assert_eq!(w(r#"{"data":{"window":{"measured":1e14,"limit":2e14}}}"#).as_deref(), Some("100000000000000 200000000000000 "));
+        assert_eq!(
+            w(r#"{"data":{"window":{"measured":362305,"limit":1000000,"model":{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}}}}"#).as_deref(),
+            Some("362305 1000000 opencode-go")
+        );
+        assert_eq!(w(r#"{"data":{"window":{"measured":1,"limit":5,"model":{"providerID":null}}}}"#).as_deref(), Some("1 5 "));
+        assert_eq!(w(r#"{"data":{"window":{"measured":1,"limit":5,"model":{"providerID":5}}}}"#), None);
         // What jq 1.8.2 printed for OC_LOCAL_JQ, by hand on 2026-12-19
         let cfg = r#"{"providers":{"k":{"models":{"m":{"limit":{"context":1048576.5}}}}}}"#;
         let ses = r#"{"updated":1797724187646,"tokens":{"input":68296,"output":5,"cache":{"read":1,"write":0}},"model":{"id":"m","providerID":"k"},"compacted":0}"#;
@@ -1135,13 +1188,17 @@ mod oc_tests {
         ] {
             assert_eq!(g(c, gl).as_deref(), Some(want), "{} / {}", c, gl);
         }
-        let l = |j: &str| oc_limits(j.as_bytes());
+        let l = |j: &str, p: &str| oc_limits(j.as_bytes(), p);
+        let go = r#"{"data":{"workspace":{"name":"Personal"},"go":{"rolling":{"limited":true,"resetsAt":1797149810000},"weekly":{"limited":true,"resetsAt":1797206400999}},"budgets":[]}}"#;
+        assert_eq!(l(go, "").as_deref(), Some("Personal\u{1f}1797206400\u{1f}go"));
+        assert_eq!(l(go, "opencode-go").as_deref(), Some("Personal\u{1f}1797206400\u{1f}go"));
+        assert_eq!(l(go, "openrouter").as_deref(), Some("Personal\u{1f}\u{1f}"));
+        assert_eq!(l(r#"{"data":{"workspace":"x","b":{"w":{"limited":false}},"a":{"w":{"limited":true,"resetsAt":5000}}}}"#, "").as_deref(), Some("\u{1f}5\u{1f}a"));
         assert_eq!(
-            l(r#"{"data":{"workspace":{"name":"Personal"},"go":{"rolling":{"limited":true,"resetsAt":1797149810000},"weekly":{"limited":true,"resetsAt":1797206400999}},"budgets":[]}}"#).as_deref(),
-            Some("Personal\u{1f}1797206400\u{1f}go")
+            l(r#"{"data":{"workspace":{"name":"W"},"go":{"rolling":{"limited":true,"resetsAt":1000000}},"anthropic":{"w":{"limited":false,"resetsAt":2000000}}}}"#, "anthropic").as_deref(),
+            Some("W\u{1f}\u{1f}")
         );
-        assert_eq!(l(r#"{"data":{"workspace":"x","b":{"w":{"limited":false}},"a":{"w":{"limited":true,"resetsAt":5000}}}}"#).as_deref(), Some("\u{1f}5\u{1f}a"));
-        assert_eq!(l(r#"{"data":{"workspace":{"name":"a\tb"}}}"#).as_deref(), Some("ab\u{1f}\u{1f}"));
-        assert_eq!(l(r#"{"data":[]}"#), None);
+        assert_eq!(l(r#"{"data":{"workspace":{"name":"a\tb"}}}"#, "").as_deref(), Some("ab\u{1f}\u{1f}"));
+        assert_eq!(l(r#"{"data":[]}"#, ""), None);
     }
 }
