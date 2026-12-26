@@ -44,6 +44,10 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
             continue;
         }
         cnt += 1;
+        // Claude Code's wait-out-a-usage-limit footer: its "esc to cancel" cancels the retry.
+        if re("^[[:space:]]*Continuing automatically at .*esc to cancel").is_match(s) {
+            continue;
+        }
         tail.extend_from_slice(s);
         tail.push(b'\n');
         // ${L[i]//$'\xc2\xa0'/ }
@@ -1844,6 +1848,7 @@ mod tests {
             "Would you like to?\n  ┃\n  ┃  Build · Model\n  ╹▀▀▀▀\n  ~/w   17.4K (2%)  ctrl+p commands",
             "x\n  ╹▀▀▀\n   ■■⬝⬝ esc interrupt   ctrl+p commands",
             "a\nb\nc\nd\ne\nf\n  ╹▀▀▀\ng\nh\ni\nj\nk\nl\nwould you like to",
+            "∷ Usage limit reached · set to continue automatically at 8:30pm\n────────────────────────────────────\n❯ \n────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 8:30pm\n    Continuing automatically at 8:30pm · esc to cancel · /usage-credits to continue now\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage\n\n  ● main\n  ◯ helper  waiting on 1 shell · First task · since 5:35 PM",
         ];
         for c in cases {
             let theirs = bash(&format!("{}\nmapfile -t L <<<\"$1\"; lines_state L; printf %s \"$LSTATE\"", f), &[c.as_bytes()]);

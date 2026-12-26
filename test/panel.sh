@@ -2232,6 +2232,11 @@ printf '%s\n' '• Finished waiting' '' '  Approaching rate limits' '  Switch to
 check "a Codex choice, its footer key hints, is asking" "[[ \$(msq | head -1) == asking ]]"
 sed -i 's/enter select · esc back/enter confirm · esc cancel/' "$T/msq.txt"
 check "and so is one that confirms" "[[ \$(msq | head -1) == asking ]]"
+printf '%s\n' '∷ Usage limit reached · set to continue automatically at 8:30pm' '──────────────────────────────────────' '❯ ' '──────────────────────────────────────' \
+	'  ⚠ Usage limit reached · limit resets 8:30pm' \
+	'    Continuing automatically at 8:30pm · esc to cancel · /usage-credits to continue now' \
+	'  ⏵⏵ auto mode on · 1 shell · ↓ to manage' '' '  ● main' '  ◯ helper  waiting on 1 shell · First task · since 5:35 PM' >"$T/msq.txt"
+check "a Claude Code waiting out a usage limit (Continuing automatically at … · esc to cancel) is not asking" "[[ \$(msq | head -1) == waiting ]]"
 printf '%s\n' '• Done.' '' '› Write tests for @filename' '' '  ? for shortcuts' >"$T/msq.txt"
 check "Codex at its own prompt is not asking" "[[ \$(msq | head -1) == waiting ]]"
 # Coloured as Claude Code's are (captured): the history above the two blank lines grey, the
