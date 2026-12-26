@@ -1761,7 +1761,7 @@ impl G {
             let pane = super::at(&self.p.id, i).to_vec();
             let ctx = self.ctx_left(&kind, &apid, &pane, &tree);
             let mut lst: Bytes = Vec::new();
-            if st == b"waiting" {
+            if st == b"waiting" || (kind == b"claude" && st == b"agents") {
                 lst = self.limit_look(&kind, &apid, i);
             }
             if lst.is_empty() && kind == b"codex" && st == b"waiting" && !self.cx_file.is_empty() {

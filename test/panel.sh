@@ -1321,6 +1321,22 @@ out=$(cframe 160)
 check "a session stopped with only the informational 'Usage limit reached · set to continue automatically at …' row: LIMIT" "grep -qE 'claude    $(limre "$lim")' <<<\"\$out\""
 tm kill-window -t work:cll
 rm -f "$H/.claude.json" "$H/.claude/sessions/$llpid.json"
+# Stopped at its usage limit with a background shell still running: its record is idle and
+# the shell makes it look busy, but the limit ended its turn, so LIMIT outranks WORKING.
+mkdir -p "$T/clb"
+tm new-window -d -t work -n clb -c "$T/clb" "env HOME=$H $T/bin/claude -c 'bash -c \"sleep 300\" zsh -c \"source /h/.claude/shell-snapshots/snapshot-zsh-1.sh\" & sleep 300'"
+sleep 0.5
+bpid=$(tm display -p -t work:clb '#{pane_pid}')
+printf '{"pid":%s,"sessionId":"s-limb","status":"idle","statusUpdatedAt":%s000}\n' "$bpid" "$(date +%s)" >"$H/.claude/sessions/$bpid.json"
+printf '{"oauthAccount":{"emailAddress":"lim@example.com","planDisplayName":"Pro","organizationRateLimitTier":"default_claude_pro","hasExtraUsageEnabled":false}}\n' >"$H/.claude.json"
+{
+	printf '{"type":"user","message":{"role":"user","content":"go on"},"timestamp":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+	cllimit "$lim"
+} >"$H/.claude/projects/-w/s-limb.jsonl"
+out=$(cframe 160)
+check "a Claude Code stopped at its usage limit with a background shell still running: LIMIT, not WORKING" "grep -qE 'claude    $(limre "$lim")' <<<\"\$out\" && ! grep -q 'claude *. WORKING ' <<<\"\$out\""
+tm kill-window -t work:clb
+rm -f "$H/.claude.json" "$H/.claude/sessions/$bpid.json"
 # A pane whose shell holds two Claude Codes: one stopped with Ctrl-Z first, its record frozen
 # at busy, and one running after it, idle. The row is the running one's. The shell runs a
 # script, so its own command line doesn't name claude.

@@ -2147,9 +2147,10 @@ agents_look() {
 		# shellcheck disable=SC2086
 		ctx_left "$kind" "$apid" "${P_ID[i]}" ${A_TREE[j]}
 		# Stopped at its usage limit: that, though a Codex's rollout says it was waiting on its
-		# agents (the limit ended that turn), and said once the rest is worked out, as waiting.
+		# agents, or Claude Code has a background shell still running (the limit ended that
+		# turn), and said once the rest is worked out, as waiting.
 		LST=""
-		[[ $st == waiting ]] && limit_look "$kind" "$apid" "$i"
+		{ [[ $st == waiting ]] || [[ $kind == claude && $st == agents ]]; } && limit_look "$kind" "$apid" "$i"
 		[[ -z $LST && $kind == codex && $st == waiting && -n $CX_FILE ]] && codex_waits "$CX_FILE" "$apid" && st=working
 		P_STATE[i]=$st P_CTX[i]=$CTX
 		case $kind in claude) claude_acct "$apid" && P_ACCT[i]=$ACCT ;; codex) codex_acct "$apid" && P_ACCT[i]=$ACCT ;; opencode) P_ACCT[i]=${OC_ACCT[$apid]:-} ;; esac
