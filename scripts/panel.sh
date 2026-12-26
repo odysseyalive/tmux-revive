@@ -1966,6 +1966,9 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 	for ((i = ${#_LS_L[@]} - 1; i >= 0 && n < 12; i--)); do
 		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] && continue
 		((n++))
+		# Claude Code's wait-out-a-usage-limit footer ("Continuing automatically at … · esc to
+		# cancel · /usage-credits to continue now") is not a question: its esc cancels the retry.
+		if [[ ${_LS_L[i]} =~ ^[[:space:]]*Continuing\ automatically\ at\ .*esc\ to\ cancel ]]; then continue; fi
 		tail+="${_LS_L[i]}"$'\n'
 		# The agent's own input prompt near the bottom: it is waiting for you, not asking.
 		# A menu's cursor isn't it: on a numbered choice, or set apart by a gap, as on a
