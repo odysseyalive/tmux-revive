@@ -447,14 +447,10 @@ impl G {
         self.pi_ctx.remove(pid);
         self.pi_upd.remove(pid);
         let cap = sh::tm(&[b"capture-pane", b"-p", b"-t", pane]).out;
-        if let Some(line) = sh::mapfile(&cap).into_iter().rev().find(|l| !re("^[[:space:]]*$").is_match(l)) {
-            if let Some(mm) = re("([0-9]{1,3}([.][0-9]+)?)%").matches(&line) {
-                if let Ok(p) = std::str::from_utf8(&mm[1]).unwrap_or("").parse::<f64>() {
-                    let mut l = 100 - (p + 0.5).floor() as i64;
-                    l = l.clamp(0, 100);
-                    self.pi_ctx.insert(pid.to_vec(), l.to_string().into_bytes());
-                }
-            }
+        // The footer's figure, in its last three lines: an extension's status line can sit under it.
+        let fl: Vec<Bytes> = sh::mapfile(&cap).into_iter().filter(|l| !re("^[[:space:]]*$").is_match(l)).collect();
+        if let Some(l) = fl.iter().rev().take(3).find_map(|l| footer_left(l)) {
+            self.pi_ctx.insert(pid.to_vec(), l.to_string().into_bytes());
         }
         let uid = self.t.uid.get(pid).cloned().unwrap_or_default();
         if uid != self.uid {
@@ -469,10 +465,12 @@ impl G {
     }
 }
 
-/// Parse the footer's percent used into percent left, as panel.sh does (for tests).
+/// A footer line's percent used, as percent left: "0.3%/1.0M" or "155K (15.5%)", never its
+/// cache-hit rate (CH85.3%), a bare percent or "?/1.0M" (pi_look's ctx)
 pub fn footer_left(line: &[u8]) -> Option<i64> {
-    let mm = re("([0-9]{1,3}([.][0-9]+)?)%").matches(line)?;
-    let p = std::str::from_utf8(&mm[1]).ok()?.parse::<f64>().ok()?;
+    let mm = re(r"(^|[[:space:]])([0-9]{1,3}([.][0-9]+)?)%/|\(([0-9]{1,3}([.][0-9]+)?)%\)").matches(line)?;
+    let pct = if mm[2].is_empty() { &mm[4] } else { &mm[2] };
+    let p = std::str::from_utf8(pct).ok()?.parse::<f64>().ok()?;
     Some((100 - (p + 0.5).floor() as i64).clamp(0, 100))
 }
 
@@ -489,6 +487,33 @@ mod tests {
         assert_eq!(footer_left(b"\xe2\x86\x913.1k \xe2\x86\x9324 $0.006 0.3%/1.0M (auto)  model"), Some(100));
         assert_eq!(footer_left(b"100K (100%)"), Some(0));
         assert_eq!(footer_left(b"no percentage here"), None);
+        assert_eq!(footer_left(b"\xe2\x86\x913.1k R12k CH85.3% 54.1%/1.0M (auto)  model"), Some(46));
+        assert_eq!(footer_left(b"?/1.0M (auto)  model"), None);
+        assert_eq!(footer_left(b"i3: build 40% done"), None);
+        assert_eq!(footer_left(b"567K (54.1%) \xe2\x80\xa2 232 tok/s     (radius) model \xe2\x80\xa2 high"), Some(46));
+    }
+
+    /// pi_look's figure, bash's own: its last three lines, from the bottom, each shape
+    #[test]
+    fn pi_look_figure_as_bash() {
+        crate::compat::tests::setup();
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/panel.sh")).unwrap();
+        let ctx = src.lines().find(|l| l.trim_start().starts_with("local ctx='")).expect("pi_look's ctx").trim_start().to_string();
+        let f = format!("f() {{ {ctx}\nlocal pct=\"\" l\nlocal -a FL=()\nmapfile -t FL < <(printf '%s\\n' \"$1\" | grep -v '^[[:space:]]*$' | tail -n 3)\nfor ((l = ${{#FL[@]}} - 1; l >= 0; l--)); do [[ ${{FL[l]}} =~ $ctx ]] && {{ pct=${{BASH_REMATCH[2]:-${{BASH_REMATCH[4]}}}}; break; }}; done\n[[ -n $pct ]] && awk -v p=\"$pct\" 'BEGIN {{ n = 100 - int(p + 0.5); if (n < 0) n = 0; if (n > 100) n = 100; printf \"%d\", n }}'; }}\nf \"$1\"; true");
+        for c in [
+            "/tmp/pi\n0.3%/1.0M (auto)  model",
+            "/tmp/pi\n567K (54.1%) \u{2022} 232 tok/s   (radius) model \u{2022} high\ni3: 1 open \u{b7} 1 agent \u{b7} 1 script",
+            "/tmp/pi\nR12k CH85.3% 12.5%/1.0M (auto)  model\ni3: build 40% done",
+            "/tmp/pi\n?/1.0M (auto)  model\ni3: 1 open",
+            "x 9.9%/1M\n/tmp/pi\nno figure\nstatus",
+            "100K (100%)",
+            "",
+        ] {
+            let theirs = crate::compat::tests::bash(&f, &[c.as_bytes()]);
+            let fl: Vec<Bytes> = sh::here(c.as_bytes()).into_iter().filter(|l| !re("^[[:space:]]*$").is_match(l)).collect();
+            let ours = fl.iter().rev().take(3).find_map(|l| footer_left(l)).map(|n| n.to_string()).unwrap_or_default();
+            assert_eq!(ours.as_bytes(), theirs.as_slice(), "{:?}", c);
+        }
     }
 
     #[test]

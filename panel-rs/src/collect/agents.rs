@@ -38,6 +38,7 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
     let mut prompt = false;
     let mut pi_rule = false;
     let mut pi_footer = false;
+    let (mut pi_low, mut pi_dlg) = (0, false);
     let mut i = l.len() as i64 - 1;
     while i >= 0 && cnt < 12 {
         let s = &l[i as usize];
@@ -52,8 +53,17 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
         }
         tail.extend_from_slice(s);
         tail.push(b'\n');
-        if cnt == 1 && sh::contains(s, b"%") {
+        // Pi's footer gives its context use ("0.0%/200k", "155K (15.5%)", "?/200k"), in its last
+        // three lines (an extension's status line can sit under it), as pi_look reads it.
+        if cnt <= 3 && re(r"(^|[[:space:]])([0-9]{1,3}([.][0-9]+)?%|\?)/|\([0-9]{1,3}([.][0-9]+)?%\)").is_match(s) {
             pi_footer = true;
+        }
+        // A Pi dialog: its key hint the first line over the bottom rule. Asking, footer or not,
+        // and a "> " in it is its text box (ctx.ui.input), not the prompt.
+        if pi_low == 0 && cnt <= 6 && re("^[[:space:]]*─{3,}[[:space:]]*$").is_match(s) {
+            pi_low = cnt;
+        } else if pi_low != 0 && cnt == pi_low + 1 && re("[Ee]nter( to)? (select|submit|confirm) .*[Ee]sc").is_match(s) {
+            pi_dlg = true;
         }
         // ${L[i]//$'\xc2\xa0'/ }
         let nb = crate::render::panes::sub_all(s, b"\xc2\xa0", b" ");
@@ -78,7 +88,7 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
             pi_rule = false;
         }
     }
-    if !prompt && re_i(Q_RE).is_match(&tail) {
+    if pi_dlg || (!prompt && re_i(Q_RE).is_match(&tail)) {
         b"asking"
     } else if re_i(W_RE).is_match(&tail) {
         b"working"
@@ -1877,8 +1887,17 @@ mod tests {
             "Trust project folder?\n/path\n\n → Trust\n   Trust parent folder (/tmp)\n   Do not trust\n\n ↑↓ navigate  enter select  escape/ctrl+c cancel\n\n────────────────────────────────────",
             "→ ✓ model [provider] · default\n    other model\n\n  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel\n────────────────────────────────────\n/tmp\n0.3%/1.0M (auto)  model • high",
             "∷ Usage limit reached · set to continue automatically at 8:30pm\n────────────────────────────────────\n❯ \n────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 8:30pm\n    Continuing automatically at 8:30pm · esc to cancel · /usage-credits to continue now\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage\n\n  ● main\n  ◯ helper  waiting on 1 shell · First task · since 5:35 PM",
+            "Would you like to proceed?\n──────────────────────────────────\n❯ \n──────────────────────────────────\n  ctx 45.3% · model",
+            "x\n────────────────\n Pick?\n\n> 2. Pear\n\n Enter to submit • Esc to go back\n────────────────",
         ];
-        for c in cases {
+        // Pi 1.12's dialogs, captured (test/panel.sh's), and each with its status line gone
+        let piq = crate::collect::gather::tests::piq_fixtures();
+        let mut cases: Vec<String> = cases.iter().map(|c| c.to_string()).collect();
+        for (_, scr) in &piq {
+            cases.push(scr.clone());
+            cases.push(scr.trim_end_matches("\ni3: 1 open").to_string());
+        }
+        for c in &cases {
             let theirs = bash(&format!("{}\nmapfile -t L <<<\"$1\"; lines_state L; printf %s \"$LSTATE\"", f), &[c.as_bytes()]);
             let ours = lines_state(&sh::here(c.as_bytes()));
             assert_eq!(ours, theirs.as_slice(), "{:?}", c);

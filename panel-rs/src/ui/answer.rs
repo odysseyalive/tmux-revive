@@ -188,6 +188,35 @@ pub fn q_predict(q: &mut Q, down: bool) -> bool {
 /// in newer Claude Code, "3. Type something else", or the last choice in the box an "Ask" header
 /// opens, but not on the review's "Submit answers"), as this look sees it. QFREE, once set, stays.
 pub fn question_free(q: &mut Q) {
+    // A Pi dialog (its key hint the first line over the bottom rule, as lines_state finds it)
+    // has none: letters go to its own text box, Enter as it is.
+    {
+        let (mut n, mut low) = (0, 0);
+        for l in q.ql.iter().rev() {
+            if n >= 12 {
+                break;
+            }
+            if re("^[[:space:]]*$").is_match(l) {
+                continue;
+            }
+            n += 1;
+            if low == 0 && n <= 6 && re("^[[:space:]]*─{3,}[[:space:]]*$").is_match(l) {
+                low = n;
+            } else if low != 0 {
+                if re("[Ee]nter( to)? (select|submit|confirm) .*[Ee]sc").is_match(l) {
+                    q.qfree = false;
+                    q.qfreen.clear();
+                    q.qon = false;
+                    q.qempty = false;
+                    q.qhas = false;
+                    q.qcur.clear();
+                    q.qftxt.clear();
+                    return;
+                }
+                break;
+            }
+        }
+    }
     let ph_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type something(\.| else)?[[:space:]]*$");
     let chat_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*Chat about this");
     let num_re = re(r"^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.");
@@ -1730,7 +1759,9 @@ mod tests {
             let b = |x: bool| if x { "1" } else { "0" };
             assert_eq!(format!("{}|{}|{}|{}", String::from_utf8_lossy(&q.qfreen), b(q.qon), b(q.qempty), String::from_utf8_lossy(&q.qftxt)), want, "{}", scr.join("/"));
         }
-        let seqs: Vec<Vec<&Vec<String>>> = vec![
+        // Pi's dialogs (test/panel.sh's captures) have none, and clear one an earlier look set
+        let piq: Vec<Vec<String>> = crate::collect::gather::tests::piq_fixtures().into_iter().map(|(_, s)| s.lines().map(String::from).collect()).collect();
+        let mut seqs: Vec<Vec<&Vec<String>>> = vec![
             vec![&field, &field_off],
             vec![&one, &one_on, &one_w, &one_woff],
             vec![&wrapped],
@@ -1747,6 +1778,10 @@ mod tests {
             vec![&boxed],
             vec![&empty],
         ];
+        for p in &piq {
+            seqs.push(vec![&ask, p, &ask5]);
+            seqs.push(vec![&msq, p]);
+        }
         let f = bash_fn("question_free");
         for s in seqs {
             let mut args: Vec<Bytes> = Vec::new();

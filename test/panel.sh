@@ -820,6 +820,220 @@ check "a Pi at its prompt, its transcript asking a question, is waiting, not ask
 check "a Pi saying Working in its border is working" "[[ \$(pistate $T/pi-work.txt) == working ]]"
 check "Pi's trust dialog (escape/ctrl+c cancel) is asking" "[[ \$(pistate $T/pi-trust.txt) == asking ]]"
 check "Pi's model picker (Enter to select / Escape/Ctrl+C to cancel) is asking, not its prompt" "[[ \$(pistate $T/pi-model.txt) == asking ]]"
+# Pi 1.12.0's own dialogs (captured; its folder and model made up): ctx.ui.select (qsel, and
+# qlong: 14 choices, one wrapped, a scroll counter), confirm (qcon), input (qinp: "> typed" is
+# its text box), editor (qedi: rules inside it), an idle Pi (an extension's status line under
+# its footer, a question in its transcript), and the dialogs of Pi's example tools, which
+# extensions copy (eq*: "> 2." its cursor, "Type something." opening a box of its own).
+awk -v d="$T" '/^=== /{f = d "/piq-" $2 ".txt"; next} {print >f}' <<'PIQ'
+=== qsel
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+
+ Which fruit should I use for the demo?
+
+   Apple
+ → Banana
+   Cherry
+   Type something...
+
+ ↑↓ navigate  enter select  escape/ctrl+c cancel
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+i3: 1 open
+=== qlong
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+
+ Long question. Long question. Long question. Long question. Long question. Long question. Long question.
+ Long question. Long question. Long question. Long question. Long question. Long question. Long question.
+ Long question. Long question. Long question. Long question. Long question. Long question.
+
+ Second paragraph?
+
+ → Option 1: words that go on words that go on
+   Option 2: words that go on words that go on
+   Option 3: words that go on words that go on words that go on words that go on words that go on words that
+ go on words that go on words that go on words that go on words that go on words that go on words that go on
+   Option 4: words that go on words that go on
+   Option 5: words that go on words that go on
+   Option 6: words that go on words that go on
+   Option 7: words that go on words that go on
+   Option 8: words that go on words that go on
+   Option 9: words that go on words that go on
+   Option 10: words that go on words that go on
+  (1/14)
+
+ ↑↓ navigate  enter select  escape/ctrl+c cancel
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+i3: 1 open
+=== qcon
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+
+ Delete it?
+ This removes the file.
+
+ → Yes
+   No
+
+ ↑↓ navigate  enter select  escape/ctrl+c cancel
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+i3: 1 open
+=== qinp
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+
+ Which fruit should I use for the demo?
+
+> typed
+
+ enter submit  escape/ctrl+c cancel
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+i3: 1 open
+=== qedi
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+
+ Edit the text
+
+────────────────────────────────────────────────────────────
+hello
+world
+────────────────────────────────────────────────────────────
+
+ enter submit  shift+enter/ctrl+j newline  escape/ctrl+c cancel  ctrl+g external editor
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+i3: 1 open
+=== idle
+ Done. Would you like to run the full suite?
+
+────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+i3: 1 open
+=== eq
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+ Pick a fruit?
+
+  1. Apple
+     A sweet fruit
+> 2. Pear
+  3. Type something.
+
+ ↑↓ navigate • Enter to select • Esc to cancel
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+=== eq-type
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+ Pick a fruit?
+
+  1. Apple
+     A sweet fruit
+  2. Pear
+> 3. Type something. ✎
+
+ Your answer:
+ ──────────────────────────────────────────────────────────
+
+ ──────────────────────────────────────────────────────────
+
+ Enter to submit • Esc to go back
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+=== eqq
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+ ←  □ Fruit   □ Color   ✓ Submit  →
+
+ Pick a fruit?
+
+  1. Apple
+     A sweet fruit
+> 2. Pear
+  3. Type something.
+
+ Tab/←→ navigate • ↑↓ select • Enter confirm • Esc cancel
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+=== eqq-type
+ Pi is ready.
+
+────────────────────────────────────────────────────────────
+ ←  □ Fruit   □ Color   ✓ Submit  →
+
+ Pick a fruit?
+
+  1. Apple
+     A sweet fruit
+  2. Pear
+> 3. Type something. ✎
+
+ Your answer:
+ ──────────────────────────────────────────────────────────
+
+ ──────────────────────────────────────────────────────────
+
+ Enter to submit • Esc to cancel
+
+────────────────────────────────────────────────────────────
+/tmp/pi
+0.0%/200k (auto)                                      model
+PIQ
+for f in qsel qlong qcon qinp qedi eq eq-type eqq eqq-type; do
+	check "Pi 1.12's $f dialog is asking" "[[ \$(pistate $T/piq-$f.txt) == asking ]]"
+done
+check "an idle Pi, an extension's status line under its footer, its transcript asking, is waiting" "[[ \$(pistate $T/piq-idle.txt) == waiting ]]"
+printf '%s\n' 'Would you like to proceed?' "$(printf '─%.0s' {1..50})" '❯ ' "$(printf '─%.0s' {1..50})" '  ctx 45.3% · model' >"$T/piq-claude.txt"
+check "a Claude Code at its prompt, a percent in its status line, is still waiting" "[[ \$(pistate $T/piq-claude.txt) == waiting ]]"
+# piqs FILE: question_parts on it, each line "STYLE|LINE" (QBAND Q, B B, BWHT W...).
+piqs() { bash -c 'e=$'"'"'\e'"'"' B=B BYEL=Y GRY=g DIM=d MAG=m BWHT=W BCYN=C BGRN=G QBAND=Q
+	source <(sed -n "/^question_parts() {/,/^}/p" "$1")
+	mapfile -t L <"$2"; question_parts
+	for i in "${!L[@]}"; do printf "%s|%s\n" "${QSTYLE[i]}" "${L[i]}"; done' _ "$ROOT/scripts/panel.sh" "$1"; }
+pirule=$(printf '─%.0s' {1..60})
+check "Pi's select: history grey, rules magenta, its question bold yellow" "o=\$(piqs $T/piq-qsel.txt) && grep -qxF 'gd| Pi is ready.' <<<\"\$o\" && grep -qxF 'm|$pirule' <<<\"\$o\" && grep -qxF 'BY| Which fruit should I use for the demo?' <<<\"\$o\""
+check "its → choice bright on the band, the others white, its key hints and footer grey" "o=\$(piqs $T/piq-qsel.txt) && grep -qxF 'QBW| → Banana' <<<\"\$o\" && grep -qxF 'W|   Apple' <<<\"\$o\" && grep -qxF 'W|   Type something...' <<<\"\$o\" && grep -qxF 'g| ↑↓ navigate  enter select  escape/ctrl+c cancel' <<<\"\$o\" && grep -qxF 'g|/tmp/pi' <<<\"\$o\" && grep -qxF 'g|i3: 1 open' <<<\"\$o\""
+check "a long select: its scroll counter grey, a wrapped choice white like the one it goes on" "o=\$(piqs $T/piq-qlong.txt) && grep -qxF 'g|  (1/14)' <<<\"\$o\" && grep -qx 'W| go on words.*' <<<\"\$o\" && grep -qxF 'BY| Second paragraph?' <<<\"\$o\""
+sed 's/^ → Option 1:/   Option 1:/; s/^   Option 3:/ → Option 3:/' "$T/piq-qlong.txt" >"$T/piq-qlong3.txt"
+check "the highlighted choice wrapped: both its lines on the band" "o=\$(piqs $T/piq-qlong3.txt) && grep -qx 'QBW| → Option 3: .*' <<<\"\$o\" && grep -qx 'QBW| go on words.*' <<<\"\$o\" && grep -qx 'W|   Option 1: .*' <<<\"\$o\""
+check "Pi's confirm, input and editor: the question yellow, the answer white or on the band" "o=\$(piqs $T/piq-qcon.txt) && grep -qxF 'BY| This removes the file.' <<<\"\$o\" && grep -qxF 'QBW| → Yes' <<<\"\$o\" && o=\$(piqs $T/piq-qinp.txt) && grep -qxF 'QBW|> typed' <<<\"\$o\" && grep -qxF 'g| enter submit  escape/ctrl+c cancel' <<<\"\$o\" && o=\$(piqs $T/piq-qedi.txt) && grep -qxF 'BY| Edit the text' <<<\"\$o\" && grep -qxF 'W|hello' <<<\"\$o\" && grep -qxF 'gd| Pi is ready.' <<<\"\$o\""
+check "an example tool's > 2. on the band, its other choices white, descriptions and hints grey" "o=\$(piqs $T/piq-eq.txt) && grep -qxF 'QBW|> 2. Pear' <<<\"\$o\" && grep -qxF 'W|  3. Type something.' <<<\"\$o\" && grep -qxF 'g|     A sweet fruit' <<<\"\$o\" && grep -qxF 'g| ↑↓ navigate • Enter to select • Esc to cancel' <<<\"\$o\" && o=\$(piqs $T/piq-eqq-type.txt) && grep -qxF 'QBW|> 3. Type something. ✎' <<<\"\$o\" && grep -qxF 'BY| ←  □ Fruit   □ Color   ✓ Submit  →' <<<\"\$o\""
+# piqfree FILE...: question_free on each in turn (QFREE kept between them, as answer() keeps it).
+piqfree() { bash -c 'f=$1; shift; source <(sed -n "/^question_free() {/,/^}/p" "$f"); QFREE=0 QFREEN=""
+	for s; do mapfile -t QL <"$s"; question_free; printf "%s|%s|%s " "$QFREE" "$QFREEN" "$QON"; done' _ "$ROOT/scripts/panel.sh" "$@"; }
+printf '%s\n' "$(printf '─%.0s' {1..50})" ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' '   3. Type something.' '' ' Enter to select · Esc to cancel' >"$T/piq-cc.txt"
+check "a Pi dialog has no free-text choice for the panel: letters go to Pi as typed, Enter as it is" "[[ \$(piqfree $T/piq-eq.txt $T/piq-eq-type.txt $T/piq-eqq.txt $T/piq-qinp.txt $T/piq-qsel.txt) == '0||0 0||0 0||0 0||0 0||0 ' ]]"
+check "and one a Claude Code question set is cleared by it; Claude Code's own still found" "[[ \$(piqfree $T/piq-cc.txt $T/piq-eq.txt $T/piq-cc.txt) == '1|3|0 0||0 1|3|0 ' ]]"
 tm new-window -d -t work -n pi -c "$piw" "env PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi -c 'cat $T/pi-idle.txt; sleep 300; :'"
 sleep 0.4
 piid=$(tm display -p -t work:pi '#{pane_id}')
@@ -831,6 +1045,22 @@ check "a Pi waiting before the panel started, its session old: IDLE, not ---" "g
 touch "$T/pi-store/2026-01-02T03-04-05-678Z_pi-fixture-id.jsonl"
 out=$(piframe)
 check "its session written a moment ago: WAITING ON YOU, not ---" "grep -q 'pi *◆ WAITING ON YOU *piw ' <<<\"\$out\" && ! grep -q 'pi *--- ' <<<\"\$out\""
+# Its context figure in its own shape, with an extension's status line under the footer (its
+# own bare percent), and Pi's cache-hit rate before it: 12.5% used, 87% left.
+printf '%s\n' 'Would you like to proceed?' "$(printf '─%.0s' {1..56})" '' "$(printf '─%.0s' {1..56})" '/tmp/pi' \
+	'↑3.1k R12k CH85.3% 12.5%/1.0M (auto)  model' 'i3: build 40% done' >"$T/pi-ctx.txt"
+sed 's|CH85.3% 12.5%/1.0M|?/1.0M|' "$T/pi-ctx.txt" >"$T/pi-ctxq.txt"
+check "a Pi at its prompt, a status line under its footer, is waiting; and with no figure yet" "[[ \$(pistate $T/pi-ctx.txt) == waiting && \$(pistate $T/pi-ctxq.txt) == waiting ]]"
+tm respawn-pane -k -t "$piid" -c "$piw" "env PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi -c 'cat $T/pi-ctx.txt; sleep 300; :'"
+sleep 0.4
+tm select-pane -t "$piid" -T 'π - Pi fixture - piw'
+out=$(piframe)
+check "its CTX LEFT from the footer over a status line, not its cache-hit rate or the status's percent (87%)" "grep -q 'pi .* 87% ║' <<<\"\$out\""
+tm respawn-pane -k -t "$piid" -c "$piw" "env PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi -c 'cat $T/pi-ctxq.txt; sleep 300; :'"
+sleep 0.4
+tm select-pane -t "$piid" -T 'π - Pi fixture - piw'
+out=$(piframe)
+check "?/1.0M (not known yet): no figure, not the status line's 40%" "grep -q 'pi .* piw ' <<<\"\$out\" && ! grep -q 'pi .* 60% ║' <<<\"\$out\""
 tm kill-window -t work:pi
 
 # OpenCode (v2.4.6): a stand-in TUI (a copy of bash named opencode) showing screens captured

@@ -406,6 +406,34 @@ pub mod tests {
     use super::*;
     use crate::compat::tests::bash;
 
+    /// test/panel.sh's captured Pi 1.12 dialogs (its <<'PIQ' block): each (NAME, SCREEN)
+    pub fn piq_fixtures() -> Vec<(String, String)> {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../test/panel.sh")).unwrap();
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut on = false;
+        for l in src.lines() {
+            if !on {
+                on = l.ends_with("<<'PIQ'");
+                continue;
+            }
+            if l == "PIQ" {
+                break;
+            }
+            match l.strip_prefix("=== ") {
+                Some(n) => out.push((n.to_string(), String::new())),
+                None => {
+                    let s = &mut out.last_mut().expect("a fixture's name first").1;
+                    if !s.is_empty() {
+                        s.push('\n');
+                    }
+                    s.push_str(l);
+                }
+            }
+        }
+        assert!(out.len() >= 10, "test/panel.sh's PIQ block");
+        out
+    }
+
     /// The bash function NAME's body, as scripts/panel.sh has it (sed, as test/panel.sh does)
     pub fn bash_fn(name: &str) -> String {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/panel.sh")).unwrap();

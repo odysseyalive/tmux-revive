@@ -240,9 +240,70 @@ impl Ctx {
         let n = l.len() as i64;
         let at = |i: i64| -> &[u8] { if i >= 0 { l.get(i as usize).map(|v| v.as_slice()).unwrap_or(b"") } else { l.get((n + i) as usize).map(|v| v.as_slice()).unwrap_or(b"") } };
         let (mut first, mut top, mut last) = (-1i64, -1i64, -1i64);
+        let rule = re("^[[:space:]]*[─━═╌]{8,}");
+        let blank = re("^[[:space:]]*$");
+        let hint = re(r"(Esc to|Enter to|to navigate|to cancel|[Ee]nter (select|confirm|submit|choose|toggle|edit|done)|[Ee]sc (back|cancel|close|dismiss)|escape/ctrl\+c cancel)");
         let mut i = n - 1;
         while i >= 0 {
-            if re(r"^[[:space:]│┃]*([❯›][[:space:]]*)?1\.[[:space:]]").is_match(at(i)) {
+            if hint.is_match(at(i)) {
+                last = i;
+                break;
+            }
+            i -= 1;
+        }
+        // Pi's own dialogs number nothing: over their key hint ("escape/ctrl+c cancel") and the
+        // blank line on it, a run of choices, "→" on the highlighted one, or "> typed".
+        if last > 0 && crate::collect::sh::contains(at(last), b"escape/ctrl+c cancel") {
+            let mut i = last - 1;
+            while i >= 0 && blank.is_match(at(i)) {
+                i -= 1;
+            }
+            while i >= 0 && !blank.is_match(at(i)) {
+                first = i;
+                i -= 1;
+            }
+            if first >= 0 {
+                let mut i = first - 1;
+                while i >= 0 {
+                    if rule.is_match(at(i)) {
+                        top = i;
+                        break;
+                    }
+                    i -= 1;
+                }
+                if top < 0 {
+                    top = if first > 6 { first - 6 } else { 0 };
+                }
+                let mut qs: BTreeMap<i64, Bytes> = BTreeMap::new();
+                for i in 0..n {
+                    let s = at(i);
+                    let st: Bytes = if i < top {
+                        cat(&[GRY, DIM])
+                    } else if rule.is_match(s) {
+                        MAG.to_vec()
+                    } else if i < first {
+                        cat(&[B, BYEL])
+                    } else if i >= last {
+                        GRY.to_vec()
+                    } else if re(r"^[[:space:]]*\([0-9]+/[0-9]+\)[[:space:]]*$").is_match(s) {
+                        GRY.to_vec()
+                    } else if re("^( → |>( |$))").is_match(s) {
+                        cat(&[QBAND, B, BWHT])
+                    } else if i > first && re("^ [^[:space:]]").is_match(s) {
+                        qs.get(&(i - 1)).cloned().unwrap_or_default()
+                    } else {
+                        BWHT.to_vec()
+                    };
+                    qs.insert(i, st);
+                }
+                self.p.qstyle = qs;
+                return;
+            }
+        }
+        last = -1;
+        let mut i = n - 1;
+        while i >= 0 {
+            if re(r"^[[:space:]│┃]*([❯›][[:space:]]*|>[[:space:]]+)?1\.[[:space:]]").is_match(at(i)) {
                 first = i;
                 break;
             }
@@ -251,8 +312,6 @@ impl Ctx {
         if first < 0 {
             return;
         }
-        let rule = re("^[[:space:]]*[─━═╌]{8,}");
-        let blank = re("^[[:space:]]*$");
         // OpenCode's dialog has no rule over it: its box's ┃ runs down its left side from the top.
         let bar = re("^[[:space:]]*┃");
         if bar.is_match(at(first)) {
@@ -305,9 +364,9 @@ impl Ctx {
                 cat(&[B, BYEL])
             } else if last >= 0 && i >= last {
                 GRY.to_vec()
-            } else if re(r"^[[:space:]│┃]*[❯›].*\[[^[:space:]]\]").is_match(s) {
+            } else if re(r"^[[:space:]│┃]*([❯›]|>[[:space:]]+[0-9]+\.).*\[[^[:space:]]\]").is_match(s) {
                 cat(&[QBAND, B, BGRN])
-            } else if re("^[[:space:]│┃]*[❯›]").is_match(s) {
+            } else if re(r"^[[:space:]│┃]*([❯›]|>[[:space:]]+[0-9]+\.)").is_match(s) {
                 cat(&[QBAND, B, BWHT])
             } else if re(r"^[[:space:]│┃]*[0-9]+\.[[:space:]]*\[[^[:space:]]\]").is_match(s) {
                 cat(&[B, BGRN])
@@ -321,5 +380,56 @@ impl Ctx {
             qs.insert(i, st);
         }
         self.p.qstyle = qs;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::gather::tests::{bash_fn, piq_fixtures};
+    use crate::compat::tests::{bash, setup};
+
+    /// question_parts, colour for colour, against bash's own: Pi 1.12's dialogs (test/panel.sh's
+    /// captures, its highlighted choice wrapped too), Claude Code's, Codex's, OpenCode's, none
+    #[test]
+    fn question_parts_as_bash() {
+        setup();
+        let mut cases: Vec<String> = piq_fixtures().into_iter().map(|(_, s)| s).collect();
+        let long = cases.iter().find(|s| s.contains("(1/14)")).unwrap().clone();
+        cases.push(long.replace("\n → Option 1:", "\n   Option 1:").replace("\n   Option 3:", "\n → Option 3:"));
+        // Its text box with nothing typed yet: the bare ">" is on the band too.
+        let empty = cases.iter().find(|s| s.contains("\n> typed")).unwrap().replace("\n> typed", "\n>");
+        let mut x = Ctx::new();
+        x.p.l = crate::collect::sh::here(empty.as_bytes());
+        x.question_parts();
+        let at = x.p.l.iter().position(|l| l == b">").unwrap() as i64;
+        assert_eq!(x.p.qstyle[&at], cat(&[QBAND, B, BWHT]));
+        cases.push(empty);
+        let rule = "─".repeat(50);
+        for c in [
+            format!("history\n{rule}\n←  ☐ Fruit  ✔ Submit  →\n\n Do you want to proceed?\n\n ❯ 1. Yes\n      what it does\n   2. [✔] No\n   3. Type something.\n\n Enter to select · ↑/↓ to navigate · Esc to cancel"),
+            "■ limit\n\n\n  Switch model?\n\n› 1. Switch\n  2. Keep\n\n  enter select · esc back".to_string(),
+            "  ┃  Which one?\n  ┃  1. a\n  ┃     first\n  ┃  2. b\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss".to_string(),
+            "> 1. quoted\n> notes\n  2. two\nEsc to cancel".to_string(),
+            "plain shell $".to_string(),
+            String::new(),
+        ] {
+            cases.push(c);
+        }
+        let f = format!("{}\n{}", crate::render::prim::tests::bash_prims(), bash_fn("question_parts"));
+        for c in &cases {
+            let theirs = bash(&format!("{}\nL=(); [[ -n $1 ]] && mapfile -t L <<<\"$1\"; question_parts; for i in \"${{!L[@]}}\"; do printf '%s|%s\\n' \"${{QSTYLE[i]}}\" \"${{L[i]}}\"; done", f), &[c.as_bytes()]);
+            let mut x = Ctx::new();
+            x.p.l = if c.is_empty() { Vec::new() } else { crate::collect::sh::here(c.as_bytes()) };
+            x.question_parts();
+            let mut ours: Bytes = Vec::new();
+            for (i, l) in x.p.l.iter().enumerate() {
+                ours.extend_from_slice(x.p.qstyle.get(&(i as i64)).map(|v| v.as_slice()).unwrap_or(b""));
+                ours.push(b'|');
+                ours.extend_from_slice(l);
+                ours.push(b'\n');
+            }
+            assert_eq!(String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs), "{:?}", c);
+        }
     }
 }

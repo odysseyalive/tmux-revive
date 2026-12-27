@@ -390,6 +390,22 @@ snaps() {
 	# Keys on their way to a linked computer: the spinner, and where they're going, in the title.
 	snapedit "$T/snap/question" "$T/snap/answering-spin" ANSWERING=1 QSPIN=far.example "${ql[@]}"
 	snapedit "$T/snap/question" "$T/snap/answering-spin-free" ANSWERING=1 QON=1 QEMPTY=1 QSPIN=a-much-longer-name.far.example "${ql[@]}"
+	# A Pi asking (1.12's own select, captured): no numbered choices, "→" on the highlighted one,
+	# an extension's status line under its footer. And answering its text box (ctx.ui.input).
+	local pr
+	pr=$(printf '─%.0s' {1..60})
+	ql=()
+	for n in ' Pi is ready.' '' "$pr" '' ' Which fruit should I use for the demo?' '' '   Apple' ' → Banana' '   Cherry' \
+		'   Type something...' '' ' ↑↓ navigate  enter select  escape/ctrl+c cancel' '' "$pr" /tmp/pi '0.0%/200k (auto)          model' 'i3: 1 open'; do
+		ql+=("SCREEN+=$n")
+	done
+	snapedit "$T/snap/question" "$T/snap/question-pi" "SCREEN=()" "${ql[@]}"
+	ql=()
+	for n in ' Pi is ready.' '' "$pr" '' ' Which fruit should I use for the demo?' '' '> my own answer' '' \
+		' enter submit  escape/ctrl+c cancel' '' "$pr" /tmp/pi '0.0%/200k (auto)          model' 'i3: 1 open'; do
+		ql+=("QL+=$n")
+	done
+	snapedit "$T/snap/question" "$T/snap/answering-pi" ANSWERING=1 "QL=()" "${ql[@]}"
 	snapedit "$T/snap/shell" "$T/snap/flash" "FLASH=saved · 3 sessions" FLASH_T=0
 	snapedit "$T/snap/shell" "$T/snap/focus-messages" FOCUS=2 MMAN=1 MO=1
 	snapedit "$T/snap/shell" "$T/snap/focus-links" FOCUS=3 SO=1
@@ -461,6 +477,8 @@ snaps() {
 	sframe() { env "${RENV[@]}" COLUMNS=${2:-130} LINES=${3:-45} REVIVE_PANEL_SNAP="load:$T/snap/$1" bash "$ROOT/scripts/panel.sh" --once </dev/null | plain; }
 	check "outside: two ssh sessions to one host and one to another, sorted (by host, then where)" "sframe outside | grep -ao '[a-z]*\.example · ssh in [a-z ]*' | tr '\n' '|' | grep -cx 'alpha.example · ssh in a terminal |zeta.example · ssh in a terminal |' >/dev/null"
 	check "question: the question shows" "sframe question | grep -ac 'QUESTION · asker' >/dev/null"
+	check "question-pi: a Pi's question painted, its → choice on the band" "env \"\${RENV[@]}\" COLUMNS=130 LINES=45 REVIVE_PANEL_SNAP=load:$T/snap/question-pi bash $ROOT/scripts/panel.sh --once </dev/null | grep -ac \$'\\e\\[48;5;31m.*→ Banana' >/dev/null"
+	check "answering-pi: its text box's line on the band" "env \"\${RENV[@]}\" COLUMNS=130 LINES=45 REVIVE_PANEL_SNAP=load:$T/snap/answering-pi bash $ROOT/scripts/panel.sh --once </dev/null | grep -ac \$'\\e\\[48;5;31m.*> my own answer' >/dev/null"
 	check "answering: the ANSWERING bar" "sframe answering | grep -ac 'ANSWERING asker' >/dev/null"
 	check "answering-spin: keys on their way, in the question's title, where 'keys go to' was" "sframe answering-spin | grep -a 'QUESTION · asker' | grep -acF '⟳ sending to far.example…  [Enter] select' >/dev/null && ! sframe answering-spin | grep -a 'QUESTION · asker' | grep -ac 'keys go to' >/dev/null"
 	check "answering-spin-free: short of room, the spinner alone" "sframe answering-spin-free 80 24 | grep -a 'QUESTION · asker' | grep -acF '⟳  [Enter] type  [E]dit' >/dev/null"

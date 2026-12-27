@@ -1179,19 +1179,25 @@ opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD fo
 	return 0
 }
 # Pi's context and session: the footer it draws shows the percent of its window used (for
-# example "155K (15.5%)" or "0.3%/1.0M"); its JSONL session (pi_session_locate in common.sh)
+# example "155K (15.5%)" or "0.3%/1.0M", "?/1.0M" not known yet), in its last three lines: an
+# extension's status line can sit under it, and its own cache-hit rate (CH85.3%) or a status
+# line's bare percent is not it. Its JSONL session (pi_session_locate in common.sh)
 # gives the time its last turn was written. Asked at most every 30 s per Pi process. PI_CTX:
 # percent left; PI_UPD: when its session file was last written (epoch). Only this user's
 # session file is read.
 declare -A PI_AT=() PI_CTX=() PI_UPD=()
 pi_look() { # pi_look PID PANE -> PI_CTX, PI_UPD for PID
-	local line pct l title cwd
+	local line pct="" l title cwd
+	local ctx='(^|[[:space:]])([0-9]{1,3}([.][0-9]+)?)%/|\(([0-9]{1,3}([.][0-9]+)?)%\)'
+	local -a FL=()
 	[[ $1 =~ ^[0-9]+$ ]] || return 0
 	[[ -z ${PI_AT[$1]:-} ]] || ((SECONDS - PI_AT[$1] >= 30)) || return 0
 	PI_AT[$1]=$SECONDS PI_CTX[$1]="" PI_UPD[$1]=""
-	line=$(tm capture-pane -p -t "$2" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1)
-	if [[ $line =~ ([0-9]{1,3}([.][0-9]+)?)% ]]; then
-		pct=${BASH_REMATCH[1]}
+	mapfile -t FL < <(tm capture-pane -p -t "$2" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3)
+	for ((l = ${#FL[@]} - 1; l >= 0; l--)); do
+		[[ ${FL[l]} =~ $ctx ]] && { pct=${BASH_REMATCH[2]:-${BASH_REMATCH[4]}}; break; }
+	done
+	if [[ -n $pct ]]; then
 		l=$(awk -v p="$pct" 'BEGIN { n = 100 - int(p + 0.5); if (n < 0) n = 0; if (n > 100) n = 100; printf "%d", n }')
 		[[ $l =~ ^[0-9]+$ ]] && PI_CTX[$1]=$l
 	fi
@@ -2014,7 +2020,8 @@ screen_state() { # screen_state PANE -> LSTATE: asking / working / waiting, read
 lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already read (a linked computer's peek)
 	local _ls_r="$1[@]"
 	local -a _LS_L=(${!_ls_r+"${!_ls_r}"})
-	local n=0 i tail="" prompt=0 pi_rule=0 pi_footer=0
+	local n=0 i tail="" prompt=0 pi_rule=0 pi_footer=0 pi_low=0 pi_dlg=0
+	local hint='[Ee]nter( to)? (select|submit|confirm) .*[Ee]sc'
 	for ((i = ${#_LS_L[@]} - 1; i >= 0 && n < 12; i--)); do
 		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] && continue
 		((n++))
@@ -2022,7 +2029,14 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 		# cancel · /usage-credits to continue now") is not a question: its esc cancels the retry.
 		if [[ ${_LS_L[i]} =~ ^[[:space:]]*Continuing\ automatically\ at\ .*esc\ to\ cancel ]]; then continue; fi
 		tail+="${_LS_L[i]}"$'\n'
-		((n == 1)) && [[ ${_LS_L[i]} == *%* ]] && pi_footer=1 # Pi's footer gives its context use
+		# Pi's footer gives its context use ("0.0%/200k", "155K (15.5%)", "?/200k"), in its last
+		# three lines (an extension's status line can sit under it), as pi_look reads it.
+		((n <= 3)) && [[ ${_LS_L[i]} =~ (^|[[:space:]])([0-9]{1,3}([.][0-9]+)?%|\?)/|\([0-9]{1,3}([.][0-9]+)?%\) ]] && pi_footer=1
+		# A Pi dialog: its key hint ("enter select  escape/ctrl+c cancel", "Enter to submit • Esc
+		# to go back") the first line over the bottom rule. Asking, footer or not, and a "> "
+		# in it is its text box (ctx.ui.input), not the prompt.
+		if ((!pi_low && n <= 6)) && [[ ${_LS_L[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then pi_low=$n
+		elif ((pi_low && n == pi_low + 1)) && [[ ${_LS_L[i]} =~ $hint ]]; then pi_dlg=1; fi
 		# The agent's own input prompt near the bottom: it is waiting for you, not asking.
 		# A menu's cursor isn't it: on a numbered choice, or set apart by a gap, as on a
 		# multi-select's "❯    Submit" (read as the prompt, Enter there left the question).
@@ -2039,7 +2053,7 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 		fi
 	done
 	shopt -s nocasematch
-	if ((!prompt)) && [[ $tail =~ $Q_RE ]]; then LSTATE=asking
+	if ((pi_dlg)) || { ((!prompt)) && [[ $tail =~ $Q_RE ]]; }; then LSTATE=asking
 	elif [[ $tail =~ $W_RE ]]; then LSTATE=working
 	else LSTATE=waiting; fi
 	shopt -u nocasematch
@@ -3536,13 +3550,39 @@ fg_at() {
 # colours are chosen here, nothing is cut, so a dialog shaped some other way just looks
 # plainer. Codex marks its highlighted choice with a › where Claude Code has a ❯, draws no
 # rule over its dialog (two blank lines set it apart instead), and ends it in key hints,
-# "enter select · esc back". -> QSTYLE[i]
+# "enter select · esc back". Pi's example tools mark theirs "> 2.". Pi's own dialogs number
+# nothing: over their key hint ("escape/ctrl+c cancel") and the blank line on it, a run of
+# choices, "→" on the highlighted one (a wrapped one goes on, one space in, in its colour), or
+# its text box's "> typed" line. -> QSTYLE[i]
 question_parts() {
 	local i first=-1 top=-1 last=-1
+	local hint='(Esc to|Enter to|to navigate|to cancel|[Ee]nter (select|confirm|submit|choose|toggle|edit|done)|[Ee]sc (back|cancel|close|dismiss)|escape/ctrl\+c cancel)'
 	QSTYLE=()
-	# The first choice: "1." (or "❯ 1.") nearest the bottom that starts a run of choices.
+	for ((i = ${#L[@]} - 1; i >= 0; i--)); do [[ ${L[i]} =~ $hint ]] && { last=$i; break; }; done
+	if ((last > 0)) && [[ ${L[last]} == *escape/ctrl+c\ cancel* ]]; then
+		i=$((last - 1))
+		while ((i >= 0)) && [[ ${L[i]} =~ ^[[:space:]]*$ ]]; do ((i--)); done
+		while ((i >= 0)) && ! [[ ${L[i]} =~ ^[[:space:]]*$ ]]; do first=$i; ((i--)); done
+		if ((first >= 0)); then
+			for ((i = first - 1; i >= 0; i--)); do [[ ${L[i]} =~ ^[[:space:]]*[─━═╌]{8,} ]] && { top=$i; break; }; done
+			((top < 0)) && top=$((first > 6 ? first - 6 : 0))
+			for ((i = 0; i < ${#L[@]}; i++)); do
+				if ((i < top)); then QSTYLE[i]=$GRY$DIM
+				elif [[ ${L[i]} =~ ^[[:space:]]*[─━═╌]{8,} ]]; then QSTYLE[i]=$MAG
+				elif ((i < first)); then QSTYLE[i]=$B$BYEL
+				elif ((i >= last)); then QSTYLE[i]=$GRY
+				elif [[ ${L[i]} =~ ^[[:space:]]*\([0-9]+/[0-9]+\)[[:space:]]*$ ]]; then QSTYLE[i]=$GRY # its scroll counter
+				elif [[ ${L[i]} =~ ^(\ →\ |\>(\ |$)) ]]; then QSTYLE[i]=$QBAND$B$BWHT
+				elif ((i > first)) && [[ ${L[i]} =~ ^\ [^[:space:]] ]]; then QSTYLE[i]=${QSTYLE[i - 1]} # a wrapped choice
+				else QSTYLE[i]=$BWHT; fi
+			done
+			return 0
+		fi
+	fi
+	last=-1
+	# The first choice: "1." (or "❯ 1.", "> 1.") nearest the bottom that starts a run of choices.
 	for ((i = ${#L[@]} - 1; i >= 0; i--)); do
-		[[ ${L[i]} =~ ^[[:space:]│┃]*([❯›][[:space:]]*)?1\.[[:space:]] ]] && { first=$i; break; }
+		[[ ${L[i]} =~ ^[[:space:]│┃]*([❯›][[:space:]]*|\>[[:space:]]+)?1\.[[:space:]] ]] && { first=$i; break; }
 	done
 	((first < 0)) && return 0
 	# OpenCode's dialog has no rule over it: its box's ┃ runs down its left side from the top.
@@ -3573,8 +3613,8 @@ question_parts() {
 		elif ((i < first)); then QSTYLE[i]=$B$BYEL                         # the question
 		elif ((last >= 0 && i >= last)); then QSTYLE[i]=$GRY                # the footer
 		# The highlighted choice brighter than the rest, on the QBAND.
-		elif [[ ${L[i]} =~ ^[[:space:]│┃]*[❯›].*\[[^[:space:]]\] ]]; then QSTYLE[i]=$QBAND$B$BGRN # highlighted, and ticked
-		elif [[ ${L[i]} =~ ^[[:space:]│┃]*[❯›] ]]; then QSTYLE[i]=$QBAND$B$BWHT # the highlighted choice
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*([❯›]|\>[[:space:]]+[0-9]+\.).*\[[^[:space:]]\] ]]; then QSTYLE[i]=$QBAND$B$BGRN # highlighted, and ticked
+		elif [[ ${L[i]} =~ ^[[:space:]│┃]*([❯›]|\>[[:space:]]+[0-9]+\.) ]]; then QSTYLE[i]=$QBAND$B$BWHT # the highlighted choice
 		elif [[ ${L[i]} =~ ^[[:space:]│┃]*[0-9]+\.[[:space:]]*\[[^[:space:]]\] ]]; then QSTYLE[i]=$B$BGRN # a ticked choice ([✔], as Claude Code greens it)
 		elif [[ ${L[i]} =~ ^[[:space:]│┃]*(\[.\][[:space:]]*)?[0-9]+\. ]]; then QSTYLE[i]=$BWHT # a choice
 		# A multi-select's Next or Submit, a choice too though it has no number: white like
@@ -4981,7 +5021,18 @@ question_look() {
 # As this look sees it: QCUR, the cursor's choice (x: a row with no number); QON, on it; QEMPTY, it still says "Type something"
 # (Enter there declines the whole question: see answer); QHAS, its row is there at all.
 question_free() {
-	local i cur="" ph="" chat="" nums=" " last="" sub=0 ask=0
+	local i cur="" ph="" chat="" nums=" " last="" sub=0 ask=0 n=0 low=0
+	# A Pi dialog (its key hint the first line over the bottom rule, as lines_state finds it)
+	# has none: letters go to its own text box, Enter as it is.
+	for ((i = ${#QL[@]} - 1; i >= 0 && n < 12; i--)); do
+		[[ ${QL[i]} =~ ^[[:space:]]*$ ]] && continue
+		((n++))
+		if ((!low && n <= 6)) && [[ ${QL[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then low=$n
+		elif ((low)); then
+			[[ ${QL[i]} =~ [Ee]nter(\ to)?\ (select|submit|confirm)\ .*[Ee]sc ]] && { QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QCUR="" QFTXT=""; return 0; }
+			break
+		fi
+	done
 	for ((i = ${#QL[@]} - 1; i >= 0; i--)); do
 		if [[ ${QL[i]} =~ ^[[:space:]│┃]*(❯[[:space:]]*)?([0-9]+)\.[[:space:]]*(\[.\][[:space:]]*)?Type\ something(\.|\ else)?[[:space:]]*$ ]]; then
 			ph=${BASH_REMATCH[2]}
