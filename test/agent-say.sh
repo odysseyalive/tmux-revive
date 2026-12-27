@@ -901,12 +901,61 @@ PIT=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T
 panes PIT
 sleep 0.4
 check "Pi's trust dialog (escape/ctrl+c cancel) counts as busy" "bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PIT"
+# The question and questionnaire tools Pi ships as examples (which extensions copy) end in
+# their own key hints, over the bottom rule: those count as busy too. From Pi 1.12's screens.
+pirule='────────────────────────────────────────────────────────────────────────────'
+pibox=' ──────────────────────────────────────────────────────────────────────────'
+printf '%s\n' ' Pick a fruit?' '' '  1. Apple' '  2. Pear' '> 3. Type something. ✎' '' ' Your answer:' "$pibox" '' "$pibox" '' ' Enter to submit • Esc to go back' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' >"$T/pi-q1.txt"
+printf '\033[9;2H' >>"$T/pi-q1.txt"
+printf '%s\n' ' ←  □ Fruit   □ Color   ✓ Submit  →' '' ' Pick a fruit?' '' '  1. Apple' '> 2. Pear' '  3. Type something.' '' ' Tab/←→ navigate • ↑↓ select • Enter confirm • Esc cancel' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' >"$T/pi-q2.txt"
+printf '%s\n' ' Pick a fruit?' '' '> 3. Type something. ✎' '' ' Your answer:' "$pibox" '' "$pibox" '' ' Enter to submit • Esc to cancel' '' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' 'i3: 1 open' >"$T/pi-q3.txt"
+printf '\033[7;2H' >>"$T/pi-q3.txt"
+# A stand-in Pi that shows a dialog (if given one) until told to close it, logging any line
+# typed meanwhile as "dialog LINE", then sits at its prompt, its last reply quoting those key
+# hints, and logs each line sent to it as "sent LINE".
+cat >"$T/bin/pidlg" <<PIBIN
+#!$T/abin/pi
+if [[ -n \$1 ]]; then
+	clear; cat "\$1"
+	until [[ -e \$2.closed ]]; do IFS= read -r -t 0.2 line && echo "dialog \$line" >>"\$2"; done
+fi
+clear
+printf '%s\n' 'Done. In the form: ↑↓ navigate • Enter to select • Esc to cancel.' 'Type your answer, then press Enter to submit, Esc to cancel.' '' '$pirule' '' '$pirule' '/tmp/pi' '12K (1.2%) • model • low' 'i3: 1 open'
+printf '\033[5;1H'
+while IFS= read -r line; do echo "sent \$line" >>"\$2"; done
+PIBIN
+chmod +x "$T/bin/pidlg"
+PQ1=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-q1.txt; sleep 600; :'")
+PQ2=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-q2.txt; sleep 600; :'")
+PQ3=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-q3.txt; sleep 600; :'")
+PQD=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/bin/pidlg $T/pi-q1.txt $T/pi-qd.log")
+PQI=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/bin/pidlg '' $T/pi-qi.log")
+panes PQ1 PQ2 PQ3 PQD PQI
+sleep 0.5
+tmux set-option -p -t "$PQ1" @agent pi-q1
+tmux set-option -p -t "$PQD" @agent pi-qd
+tmux set-option -p -t "$PQI" @agent pi-qi
+piidle() { bash -c 'source "$1" && s=$(tmux capture-pane -p -t "$2") && agent_idle "$2" pi 0 "$s" >/dev/null' _ "$ROOT/bin/agent-say" "$1"; }
+check "Pi's question tool, its text box (Enter to submit • Esc to go back), counts as busy" "bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PQ1"
+check "so does the questionnaire's choice (Tab/←→ navigate • ↑↓ select • Enter confirm • Esc cancel)" "bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PQ2"
+check "and its text box (Enter to submit • Esc to cancel), a status line under the footer" "bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PQ3"
+check "neither text box reads as idle, though the box between its rules is empty" "bash -c 'source \"\$1\" && input_empty \"\$2\" && input_empty \"\$3\"' _ $ROOT/bin/agent-say $PQ1 $PQ3 && ! piidle $PQ1 && ! piidle $PQ3"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-q1 "not into the text box" 2>&1)
+check "nothing is typed into Pi's question: queued ($out)" "[[ \$out == *'is working'*'queued'* ]] && sleep 1 && ! seen $PQ1 'not into the text box'"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-qd "after the question" 2>&1)
+sleep 3
+check "a message for Pi with a question open waits in the queue ($out)" "[[ \$out == *'is working'*'queued'* ]] && [[ ! -s $T/pi-qd.log ]]"
+touch "$T/pi-qd.log.closed"
+check "and is sent once the question closes, not into it" "pigot 'after the question' $T/pi-qd.log && [[ \$(grep -c . $T/pi-qd.log) == 1 && \$(cat $T/pi-qd.log) == 'sent '*'after the question'* ]]"
+check "Pi at its prompt, its reply quoting those key hints, is idle" "piidle $PQI && ! bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PQI"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-qi "past the quoted hints" 2>&1)
+check "and a message for it is sent at once, not queued ($out)" "[[ \$out != *queued* ]] && pigot 'past the quoted hints' $T/pi-qi.log && [[ \$(cat $T/pi-qi.log) == 'sent '*'past the quoted hints'* ]]"
 pilines() { bash -c 'eval "$(grep -E "^(Q_RE|W_RE)=" "$1")"; source <(sed -n "/^lines_state() {/,/^}/p" "$1"); mapfile -t SL <"$2"; lines_state SL; echo "$LSTATE"' _ "$ROOT/scripts/panel.sh" "$1"; }
 printf '%s\n' 'Would you like to proceed? Do you want to run it?' '────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────' '/tmp/pi' '12K (1.2%) • model • low' >"$T/pi-idle.txt"
 check "panel lines_state: Pi at its prompt (transcript asking a question) is waiting, not asking" "[[ \$(pilines $T/pi-idle.txt) == waiting ]]"
 check "panel lines_state: Pi's Working border is working" "[[ \$(pilines $T/pi-work.txt) == working ]]"
 check "panel lines_state: Pi's trust dialog is asking" "[[ \$(pilines $T/pi-trust.txt) == asking ]]"
-for p in PI PIB PIDR PIT; do tmux kill-pane -t "${!p}"; done
+for p in PI PIB PIDR PIT PQ1 PQ2 PQ3 PQD PQI; do tmux kill-pane -t "${!p}"; done
 
 echo "a link to a machine you ssh into"
 # A second private tmux server stands in for the machine you ssh into, and a fake ssh runs
