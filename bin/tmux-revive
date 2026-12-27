@@ -76,11 +76,25 @@ tmx() {
 	exec tmux "$@"
 }
 
-agent_kind() { # agent_kind ARGS -> claude/codex/cursor/crush/gemini/opencode or nothing (as panel.sh does)
-	local w=${1%% *}
+agent_kind() { # agent_kind ARGS -> claude/codex/cursor/crush/gemini/opencode/pi or nothing (as panel.sh does)
+	local w=${1%% *} a first
 	# OpenCode's TUI, never a subcommand (serve, run...): alone, or a flag, path or . first.
 	if [[ ${w##*/} == opencode ]]; then
 		case " ${1#"$w"} " in "  " | "  -"* | "  /"* | "  ."* | "  ~"*) echo opencode ;; esac
+		return
+	fi
+	# Pi's TUI alone: no subcommand (install, list, auth, mcp, ...), no one-shot or non-TUI
+	# mode (-p/--print, --mode, --export, --list-models, --help, --version).
+	if [[ ${w##*/} == pi ]]; then
+		a=${1#"$w"}; a=${a#"${a%%[![:space:]]*}"}
+		first=${a%% *}
+		case " install remove uninstall update list config auth mcp help " in
+		*" $first "*) return ;;
+		esac
+		case " $a " in
+		*" -p "* | *" --print "* | *" --print="* | *" --mode "* | *" --mode="* | *" --export "* | *" --export="* | *" --list-models "* | *" --help "* | *" -h "* | *" --version "* | *" -v "*) return ;;
+		esac
+		echo pi
 		return
 	fi
 	case " $1 " in
@@ -527,7 +541,7 @@ list)
 		mark=" "
 		[[ $d == "$cur" ]] && mark="*"
 		jq -r --arg m "$mark" --arg id "${d##*/}" \
-			'"\($m) \($id)  \(.saved_at)  \(.reason)  \([.sessions[].windows[].panes[]] | length) panes, \([.sessions[].windows[].panes[] | select(.kind | test("^(claude|codex|cursor|crush|gemini|opencode)$"))] | length) agents"' \
+			'"\($m) \($id)  \(.saved_at)  \(.reason)  \([.sessions[].windows[].panes[]] | length) panes, \([.sessions[].windows[].panes[] | select(.kind | test("^(claude|codex|cursor|crush|gemini|opencode|pi)$"))] | length) agents"' \
 			"$d/state.json" 2>/dev/null
 	done
 	;;

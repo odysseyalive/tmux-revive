@@ -41,7 +41,7 @@ chmod +x "$T/ib/tmux" "$T/ib/sudo"
 H=$T/h APP=$T/h/.local/share/tmux-revive/app
 # inst [VAR=VALUE...] CMD...: run CMD in the sandbox home, stdout+stderr to $T/out.
 inst() {
-	env -u ZDOTDIR -u CLAUDE_CONFIG_DIR HOME="$H" XDG_DATA_HOME="$H/.local/share" XDG_CONFIG_HOME="$H/.config" \
+	env -u ZDOTDIR -u CLAUDE_CONFIG_DIR -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR HOME="$H" XDG_DATA_HOME="$H/.local/share" XDG_CONFIG_HOME="$H/.config" \
 		XDG_STATE_HOME="$H/.local/state" XDG_CACHE_HOME="$H/.cache" TMUX_TMPDIR="$H" CODEX_HOME="$H/.codex" \
 		REVIVE_RELEASE_BASE="$T/rel" PATH="$T/ib:$PATH" "$@" >"$T/out" 2>&1
 }
@@ -560,6 +560,21 @@ check "opencode: installed again, one note" "[[ \$(grep -cxF '<!-- >>> tmux-revi
 inst sh "$T/repo/install.sh" --uninstall; rc=$?
 check "opencode: uninstall takes only its note" \
 	"((rc == 0)) && ! grep -q 'tmux-revive\|agent-say' $OC/AGENTS.md && [[ \$(cat $OC/AGENTS.md) == \$(printf '# My rules\n\nKeep replies short.') ]] && cmp -s $OC/opencode.json $T/oc.json"
+# Pi is told about agent-say in its global AGENTS.md (Pi reads it natively and doesn't ask before
+# running agent-say); uninstall takes only our note.
+fresh
+PI=$H/.pi/agent
+mkdir -p "$H/.local/bin" "$PI" && : >"$H/.bashrc"
+printf '#!/bin/sh\n[ "$1" = -V ] && { echo "tmux 3.8"; exit 0; }\nexit 1\n' >"$H/.local/bin/tmux" && chmod +x "$H/.local/bin/tmux"
+printf '# My pi rules\n\nBe brief.\n' >"$PI/AGENTS.md"
+inst env REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-no" sh "$T/repo/install.sh"; rc=$?
+check "pi: install adds the agent-say note to its AGENTS.md, the user's text kept" \
+	"((rc == 0)) && grep -qxF '<!-- >>> tmux-revive agent-say >>> -->' $PI/AGENTS.md && grep -qF -- '--from NAME' $PI/AGENTS.md && grep -qxF 'Be brief.' $PI/AGENTS.md && grep -qxF '# My pi rules' $PI/AGENTS.md && said 'Pi can use agent-say'"
+inst env REVIVE_OS_RELEASE="$T/osr/alma8" REVIVE_TTY="$T/tty-no" sh "$T/repo/install.sh"
+check "pi: installed again, one note" "[[ \$(grep -cxF '<!-- >>> tmux-revive agent-say >>> -->' $PI/AGENTS.md) == 1 ]]"
+inst sh "$T/repo/install.sh" --uninstall; rc=$?
+check "pi: uninstall takes only its note" \
+	"((rc == 0)) && ! grep -q 'tmux-revive\|agent-say' $PI/AGENTS.md && [[ \$(cat $PI/AGENTS.md) == \$(printf '# My pi rules\n\nBe brief.') ]]"
 stops "a pinned version is asked for again the same way" "| REVIVE_VERSION=1.0.0 sh" PATH="$T/notmux" REVIVE_OS_RELEASE="$T/osr/arch" REVIVE_VERSION=1.0.0
 inst env PATH="$T/notmux" sh "$T/repo/install.sh" --uninstall; rc=$?
 check "uninstall doesn't need tmux" "((rc == 0)) && said 'uninstalled'"

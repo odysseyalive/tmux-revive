@@ -5,7 +5,7 @@
 #
 # Options (after `sh -s --`):  --uninstall   --purge (uninstall + delete snapshots)
 #                              --no-config   (don't touch tmux.conf, shell rc files,
-#                                             or Claude Code / Codex settings)
+#                                             or Claude Code / Codex / OpenCode / Pi settings)
 # Environment:  REVIVE_VERSION=x.y.z  (that signed release; default: the latest one)
 #               REVIVE_REF=main|branch|tag|commit  (follow it instead: not signed, so
 #                                                   it trusts only HTTPS and GitHub)
@@ -44,6 +44,7 @@ MD_BEGIN='<!-- >>> tmux-revive agent-say >>> -->'
 MD_END='<!-- <<< tmux-revive agent-say <<< -->'
 CODEX=${CODEX_HOME:-$HOME/.codex}
 OPENCODE_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/opencode
+PI_AGENT=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}
 AGENT_SAY_PERM='Bash(agent-say:*)'
 # Our Claude Code hooks are the ones whose command names this path.
 HOOK_TAG=tmux-revive/app/scripts/claude-hook.sh
@@ -584,9 +585,17 @@ RULES
 			'If agent-say says it can'"'"'t tell which pane you'"'"'re in, add `--from NAME` with your pane'"'"'s name.' &&
 			say "OpenCode can use agent-say"
 	fi
+	# Pi reads its global AGENTS.md natively; its shell runs agent-say without asking.
+	if [ -d "$PI_AGENT" ] || have pi; then
+		mkdir -p "$PI_AGENT"
+		agent_note "$PI_AGENT/AGENTS.md" 'agent-say NAME "message"' \
+			'If agent-say says it can'"'"'t tell which pane you'"'"'re in, add `--from NAME` with your pane'"'"'s name.' &&
+			say "Pi can use agent-say"
+	fi
 	# while-read, not for-in-$(...): a path with a space in it stays one path.
 	claude_dirs | while IFS= read -r d; do
-		agent_note "$d/CLAUDE.md" 'agent-say NAME "message"' || true
+		agent_note "$d/CLAUDE.md" 'agent-say NAME "message"' \
+			'If agent-say says it can'"'"'t tell which pane you'"'"'re in, add `--from NAME` with your pane'"'"'s name.' || true
 		f=$d/settings.json
 		grep -qF "$AGENT_SAY_PERM" "$f" 2>/dev/null && continue
 		if json_edit "$f" --arg p "$AGENT_SAY_PERM" '.permissions.allow += [$p]'; then
@@ -605,6 +614,9 @@ agent_unsetup() {
 	fi
 	if grep -qxF "$MD_BEGIN" "$OPENCODE_CONFIG/AGENTS.md" 2>/dev/null && set_block "$OPENCODE_CONFIG/AGENTS.md" "$MD_BEGIN" "$MD_END"; then
 		say "removed agent-say from $OPENCODE_CONFIG/AGENTS.md"
+	fi
+	if grep -qxF "$MD_BEGIN" "$PI_AGENT/AGENTS.md" 2>/dev/null && set_block "$PI_AGENT/AGENTS.md" "$MD_BEGIN" "$MD_END"; then
+		say "removed agent-say from $PI_AGENT/AGENTS.md"
 	fi
 	claude_dirs | while IFS= read -r d; do
 		if grep -qxF "$MD_BEGIN" "$d/CLAUDE.md" 2>/dev/null && set_block "$d/CLAUDE.md" "$MD_BEGIN" "$MD_END"; then

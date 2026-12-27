@@ -799,6 +799,40 @@ printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"task_started"}}\
 out=$(cframe 160)
 check "a new turn after the limit: no LIMIT or READY" "! grep -q 'codex *◷ \|codex *◆ READY' <<<\"\$out\""
 tm kill-window -t work:cxa
+# Pi (1.10.0): its editor sits between two rules, its work border says "── ⠸ Working ──",
+# and its dialogs end in "escape/ctrl+c cancel". A stand-in TUI (bash named pi) shows captured
+# screens; its session file lives in an explicit session store, matched by its pane title.
+piw=$T/piw; mkdir -p "$piw" "$T/pi-store"
+piw=$(cd "$piw" && pwd -P)
+cp "$(command -v bash)" "$T/bin/pi"
+cat >"$T/pi-store/2026-01-02T03-04-05-678Z_pi-fixture-id.jsonl" <<PIJSON
+{"type":"session","version":3,"id":"pi-fixture-id","timestamp":"2026-01-02T03:04:05.678Z","cwd":"$piw"}
+{"type":"session_info","id":"x","parentId":null,"timestamp":"2026-01-02T03:04:06.000Z","name":"Pi fixture"}
+PIJSON
+touch -d '-2 hours' "$T/pi-store/2026-01-02T03-04-05-678Z_pi-fixture-id.jsonl"
+printf '%s\n' 'Would you like to proceed? Do you want to run it?' '────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────' '/tmp/pi' '250K (25.0%) • 10 tok/s  model • low' >"$T/pi-idle.txt"
+printf '%s\n' 'x' '── ⠸ Working ────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────' '/tmp/pi' '0.3%/1.0M (auto)  model • high' >"$T/pi-work.txt"
+printf '%s\n' ' Trust project folder?' ' /tmp/pi' '' ' → Trust' '   Do not trust' '' ' ↑↓ navigate  enter select  escape/ctrl+c cancel' '' '────────────────────────────────────────────────────────' >"$T/pi-trust.txt"
+printf '%s\n' '→ ✓ model [provider] · default' '    other model' '' '  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel' '────────────────────────────────────────────────────────' '/tmp/pi' '0.3%/1.0M (auto)  model • high' >"$T/pi-model.txt"
+pistate() { bash -c 'eval "$(grep -E "^(Q_RE|W_RE)=" "$1")"; source <(sed -n "/^lines_state() {/,/^}/p" "$1")
+	mapfile -t SL <"$2"; lines_state SL; echo "$LSTATE"' _ "$ROOT/scripts/panel.sh" "$1"; }
+check "a Pi at its prompt, its transcript asking a question, is waiting, not asking" "[[ \$(pistate $T/pi-idle.txt) == waiting ]]"
+check "a Pi saying Working in its border is working" "[[ \$(pistate $T/pi-work.txt) == working ]]"
+check "Pi's trust dialog (escape/ctrl+c cancel) is asking" "[[ \$(pistate $T/pi-trust.txt) == asking ]]"
+check "Pi's model picker (Enter to select / Escape/Ctrl+C to cancel) is asking, not its prompt" "[[ \$(pistate $T/pi-model.txt) == asking ]]"
+tm new-window -d -t work -n pi -c "$piw" "env PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi -c 'cat $T/pi-idle.txt; sleep 300; :'"
+sleep 0.4
+piid=$(tm display -p -t work:pi '#{pane_id}')
+tm select-pane -t "$piid" -T 'π - Pi fixture - piw'
+piframe() { tm run-shell "HOME=$H REVIVE_PANEL_SEL=$piid REVIVE_PANEL_PEEK=0 COLUMNS=160 LINES=60 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$AGENT_SAY_MAILBOX $PANEL --once" | plain; }
+out=$(piframe)
+check "a Pi TUI is an agent row, with its context left from the footer (25% used: 75% left)" "grep -q 'pi *' <<<\"\$out\" && grep -q 'pi *◇ IDLE  *piw .* 75% ║' <<<\"\$out\""
+check "a Pi waiting before the panel started, its session old: IDLE, not ---" "grep -q 'pi *◇ IDLE  *piw ' <<<\"\$out\" && ! grep -q 'pi *--- ' <<<\"\$out\""
+touch "$T/pi-store/2026-01-02T03-04-05-678Z_pi-fixture-id.jsonl"
+out=$(piframe)
+check "its session written a moment ago: WAITING ON YOU, not ---" "grep -q 'pi *◆ WAITING ON YOU *piw ' <<<\"\$out\" && ! grep -q 'pi *--- ' <<<\"\$out\""
+tm kill-window -t work:pi
+
 # OpenCode (v2.4.6): a stand-in TUI (a copy of bash named opencode) showing screens captured
 # from the real one, its session named in its pane's title ("OC | <title>"), and on the PATH a
 # stand-in opencode command answering what the panel asks its server (opencode session list,

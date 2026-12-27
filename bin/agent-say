@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# agent-say: let agent CLIs in tmux panes (Claude Code, Codex, ...) message each other,
+# agent-say: let agent CLIs in tmux panes (Claude Code, Codex, Pi, ...) message each other,
 # on one machine or across machines over ssh. Works across accounts: it only types into panes.
 #
 #   agent-say name [name]              tag the current pane (e.g. claude, codex); also renames
 #                                      its window and the agent's session (Claude Code, Codex,
-#                                      Cursor, OpenCode; Crush and Gemini have no rename command).
+#                                      Cursor, OpenCode, Pi; Crush and Gemini have no rename command).
 #                                      No name: use the agent session's own name.
 #   agent-say list                     show tagged panes
 #   agent-say <to> <message...>        send; <to> is a name, a %pane-id, or name@ssh-host
@@ -564,13 +564,15 @@ pane_of() {
 	return 1
 }
 
-# Which agent a command line runs, if any: AK=claude, codex, cursor, crush, gemini, opencode
+# Which agent a command line runs, if any: AK=claude, codex, cursor, crush, gemini, opencode, pi
 # or nothing. (Codex's shared command server, codex app-server, is none: it is no pane's agent.)
 # OpenCode by its first word, and only its TUI: opencode with nothing after it, or a flag or a
 # folder (-, /, ., ~), never a subcommand (serve, run, session, ...) nor opencode-pty.
+# Pi by its first word, and only its TUI: never a subcommand (install, list, auth, mcp, ...)
+# nor a non-interactive mode (-p/--print, --mode, --export, --list-models, help/version).
 agent_cmd() {
 	AK=""
-	local l=${1#"${1%%[![:space:]]*}"} w a
+	local l=${1#"${1%%[![:space:]]*}"} w a first
 	w=${l%% *}
 	case ${w##*/} in
 		opencode)
@@ -578,6 +580,18 @@ agent_cmd() {
 			case $a in "" | [-/.~]*) AK=opencode ;; esac
 			return 0 ;;
 		opencode-*) return 0 ;;
+		pi)
+			a=${l#"$w"}; a=${a#"${a%%[![:space:]]*}"}
+			first=${a%% *}
+			case " install remove uninstall update list config auth mcp help " in
+				*" $first "*) return 0 ;;
+			esac
+			case " $a " in
+				*" -p "* | *" --print "* | *" --print="* | *" --mode "* | *" --mode="* | *" --export "* | *" --export="* | *" --list-models "* | *" --help "* | *" -h "* | *" --version "* | *" -v "*) return 0 ;;
+			esac
+			AK=pi
+			return 0 ;;
+		pi-*) return 0 ;;
 	esac
 	case " $1 " in
 		*app-server*) ;;
@@ -657,12 +671,20 @@ claude_record() {
 
 # The name the agent in a pane already gave its session, if any.
 session_name() { # session_name KIND PID [PANE]
-	local f db t
+	local f db t cwd base n
 	case $1 in
 		opencode)
 			# OpenCode titles its pane with its session's title.
 			t="$(tmux display-message -p -t "${3:-}" '#{pane_title}' 2>/dev/null)"
 			[[ $t == "OC | "?* ]] && echo "${t#OC | }" ;;
+		pi)
+			# Pi titles its pane "π - <folder>" or "π - <session name> - <folder>".
+			t="$(tmux display-message -p -t "${3:-}" '#{pane_title}' 2>/dev/null)"
+			cwd="$(tmux display-message -p -t "${3:-}" '#{pane_current_path}' 2>/dev/null)"
+			base=${cwd%/}; base=${base##*/}
+			if [[ -n $t && $t == "π - "* && $t != "π - $base" && $t == *" - $base" ]]; then
+				n=${t#"π - "}; n=${n%" - $base"}; echo "$n"
+			fi ;;
 		claude)
 			f="$(claude_record "$2")"
 			[[ -n $f ]] && jq -r 'select(.nameSource == "user") | .name // empty' "$f" 2>/dev/null ;;
@@ -698,11 +720,32 @@ input_empty() {
 		return 0
 	fi
 	# Drop the prompt sign and the space after it, with any styling around them.
-	[[ "$line" =~ ^(${e}\[[0-9\;]*m)*(❯|›|[>])(${e}\[[0-9\;]*m)*(\ (.*))?$ ]] || return 1
-	rest="${BASH_REMATCH[5]}" # tmux trims trailing spaces: an empty prompt can be just the sign
-	# Empty, or only dim placeholder text.
-	[[ -z "$(sed "s/${e}\[[0-9;]*m//g; s/[[:space:]]//g" <<<"$rest")" ]] && return 0
-	[[ "$rest" =~ ^(${e}\[0m)?[[:space:]]*${e}\[2m ]]
+	if [[ "$line" =~ ^(${e}\[[0-9\;]*m)*(❯|›|[>])(${e}\[[0-9\;]*m)*(\ (.*))?$ ]]; then
+		rest="${BASH_REMATCH[5]}" # tmux trims trailing spaces: an empty prompt can be just the sign
+		# Empty, or only dim placeholder text.
+		[[ -z "$(sed "s/${e}\[[0-9;]*m//g; s/[[:space:]]//g" <<<"$rest")" ]] && return 0
+		[[ "$rest" =~ ^(${e}\[0m)?[[:space:]]*${e}\[2m ]] && return 0
+		return 1
+	fi
+	# Pi draws its editor between two horizontal rules, the cursor on an editor row: empty
+	# when every row between those rules is blank.
+	local r top=-1 bot=-1 n
+	local -a rows=()
+	mapfile -t rows < <(tmux capture-pane -p -t "$1" 2>/dev/null)
+	n=${#rows[@]}
+	for ((r = cy; r >= 0 && r >= cy - 20; r--)); do
+		[[ ${rows[r]:-} =~ ^[[:space:]]*─{3,} ]] && { top=$r; break; }
+	done
+	for ((r = cy; r < n && r <= cy + 20; r++)); do
+		[[ ${rows[r]:-} =~ ^[[:space:]]*─{3,} ]] && { bot=$r; break; }
+	done
+	if ((top >= 0 && bot > top)) && [[ ${rows[bot]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then
+		for ((r = top + 1; r < bot; r++)); do
+			[[ -z ${rows[r]//[[:space:]]/} ]] || return 1
+		done
+		return 0
+	fi
+	return 1
 }
 
 # Is the agent waiting for input, with nothing on screen asking a question? Its screen must
@@ -721,6 +764,13 @@ agent_idle() { # agent_idle PANE KIND PID PREVIOUS-SCREEN -> prints the screen; 
 	[[ "$screen" == "$4" ]] || return 1
 	input_empty "$1" || return 1
 	[[ $2 == claude ]] && return 0
+	# Pi's transcript often ends in a question of its own; its work border and dialogs are the
+	# only things that mean it is not at an empty prompt.
+	if [[ $2 == pi ]]; then
+		! grep -v '^[[:space:]]*$' <<<"$screen" | tail -n 15 | grep -qiE \
+			'^[[:space:]]*─+.*[[:space:]]Working[[:space:]].*─+|escape/ctrl\+c cancel|enter to select'
+		return
+	fi
 	! grep -v '^[[:space:]]*$' <<<"$screen" | tail -n 15 | grep -qiE \
 		'esc to (interrupt|cancel)|esc interrupt|ctrl\+c to (interrupt|cancel)|yes, proceed|do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|trust (this|the) folder'
 }
@@ -747,6 +797,13 @@ opencode_rename() {
 opencode_busy() {
 	tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | grep -qiE \
 		'esc interrupt|allow (once|always)|enter (submit|confirm|select|choose|toggle|edit|done|continue|open link)[^[:alnum:]]{1,8}esc (dismiss|close|cancel)'
+}
+
+# pi_busy PANE: does Pi show it is working (its border "── ⠸ Working ──"), or a dialog open
+# (its footer "escape/ctrl+c cancel", as on the trust and model pickers)?
+pi_busy() {
+	tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | grep -qiE \
+		'^[[:space:]]*─+.*[[:space:]]Working[[:space:]].*─+|escape/ctrl\+c cancel|enter to select'
 }
 
 # claude_status PID: what this Claude Code's record says it is doing (idle, busy, waiting), or
@@ -803,7 +860,7 @@ check_target() {
 		[[ "$SHELLS" == *" $cmd "* ]] && ! fg_agent "${ppid:-}" &&
 			die "no agent is running in $to ($p), just a $cmd prompt that would run the message as a command; not sent"
 		[[ -n "${ppid:-}" && -n "$(pane_agent_pid "$ppid")" ]] ||
-			die "no agent (claude, codex, cursor, crush, gemini, opencode) is running in $to ($p), just ${cmd:-nothing}, which would take the message as its own input; not sent"
+			die "no agent (claude, codex, cursor, crush, gemini, opencode, pi) is running in $to ($p), just ${cmd:-nothing}, which would take the message as its own input; not sent"
 		[[ "$mode" == 1 ]] || return 0
 		((i >= MODE_WAIT * 2)) && soft_die "$to ($p) is scrolled back in copy mode (press q there to leave it)"
 		sleep 0.5
@@ -2602,17 +2659,20 @@ send_message() { # send_message TO MESSAGE... ("-" reads it from stdin)
 	take_pane_lock "$target"
 	check_target "$target" "$to"
 	# Someone typing in that pane: wait for them to send or clear it, so the message isn't
-	# typed on top of their draft. (Claude Code, Codex and OpenCode, whose prompts we can read.) A Claude
+	# typed on top of their draft. (Claude Code, Codex, OpenCode and Pi, whose prompts we can read.) A Claude
 	# Code with a dialog of its own open (its record says "waiting": a question being answered,
 	# here or from the panel's peek, or an approval) is waited out too: what is typed then goes
 	# into the dialog, or is left in the prompt unsent once the dialog takes the Enter.
 	read -r tkind tapid < <(pane_agent_pid "$(tmux display-message -p -t "$target" '#{pane_pid}')") || true
-	if [[ "${tkind:-}" == claude || "${tkind:-}" == codex || "${tkind:-}" == opencode ]]; then
+	if [[ "${tkind:-}" == claude || "${tkind:-}" == codex || "${tkind:-}" == opencode || "${tkind:-}" == pi ]]; then
 		for ((i = 0; ; i++)); do
 			if [[ $tkind == claude ]] && claude_waiting "$tapid"; then
 				((i >= TYPING_WAIT * 2)) && soft_die "$to ($target) has a question or approval open"
 			elif [[ $tkind == opencode ]] && opencode_busy "$target"; then
 				# OpenCode working, or asking: nothing is typed into it until it's done.
+				((i >= TYPING_WAIT * 2)) && soft_die "$to ($target) is working"
+			elif [[ $tkind == pi ]] && pi_busy "$target"; then
+				# Pi working, or a dialog open: nothing is typed into it until it's done.
 				((i >= TYPING_WAIT * 2)) && soft_die "$to ($target) is working"
 			else
 				input_empty "$target" && break
@@ -2932,8 +2992,8 @@ case "$cmd" in
 		fi
 		# The agent's own session, the way you would: its /rename command, typed once it's idle.
 		case "${kind:-}" in
-			claude | codex | cursor)
-				if [[ "$(session_name "$kind" "$apid")" == "$newname" ]]; then
+			claude | codex | cursor | pi)
+				if [[ "$(session_name "$kind" "$apid" "$p")" == "$newname" ]]; then
 					: # already its name
 				else
 					# Detached: the agent is busy running this very command, so typing now would
@@ -2957,15 +3017,15 @@ case "$cmd" in
 		# its rename command. Holds the pane lock so a message can't be typed at the same time.
 		# What it types is a command to that agent, so every argument must say exactly which
 		# agent, in which pane, under which name, and still hold when it types.
-		p="${2:-}" kind="${3:-}" apid="${4:-}" newname="${5:-}" prev="" deadline=$((SECONDS + ${AGENT_SAY_RENAME_WAIT:-1800}))
+		p="${2:-}" kind="${3:-}" apid="${4:-}" newname="${5:-}" prev="" deadline=$((SECONDS + ${AGENT_SAY_RENAME_WAIT:-1800})) rcmd=""
 		agent_there() {
 			local k a
 			read -r k a < <(pane_agent_pid "$(tmux display-message -p -t "$p" '#{pane_pid}')" "$kind") || true
 			[[ "${k:-} ${a:-}" == "$kind $apid" ]]
 		}
 		[[ "$p" =~ ^%[0-9]+$ && "$apid" =~ ^[0-9]+$ ]] && tmux list-panes -a -F '#{pane_id}' | grep -qxF -- "$p" &&
-			[[ "$kind" == claude || "$kind" == codex || "$kind" == cursor ]] && valid_name "$newname" && agent_there ||
-			die "usage: agent-say _rename <%pane-id> claude|codex|cursor <agent-pid> <name>, for that agent in that pane"
+			[[ "$kind" == claude || "$kind" == codex || "$kind" == cursor || "$kind" == pi ]] && valid_name "$newname" && agent_there ||
+			die "usage: agent-say _rename <%pane-id> claude|codex|cursor|pi <agent-pid> <name>, for that agent in that pane"
 		while ((SECONDS < deadline)); do
 			kill -0 "$apid" 2>/dev/null || exit 0 # the agent quit
 			screen="$(agent_idle "$p" "$kind" "$apid" "$prev")" && {
@@ -2975,7 +3035,9 @@ case "$cmd" in
 				fi
 				agent_there || exit 0 # something else runs there now
 				check_target "$p" "$p"
-				tmux send-keys -t "$p" -l -- "/rename $newname"
+				# Pi names its session with /name; the others with /rename.
+				if [[ $kind == pi ]]; then rcmd="/name $newname"; else rcmd="/rename $newname"; fi
+				tmux send-keys -t "$p" -l -- "$rcmd"
 				sleep "$ENTER_DELAY"
 				tmux send-keys -t "$p" Enter
 				exit 0
@@ -2984,7 +3046,7 @@ case "$cmd" in
 			prev="$screen"
 			sleep 1
 		done
-		note="agent-say: $kind never went idle; type /rename $newname there yourself"
+		note="agent-say: $kind never went idle; type $([[ $kind == pi ]] && echo /name || echo /rename) $newname there yourself"
 		tmux display-message -t "$p" "${note//#/##}" 2>/dev/null # ## so no #{...} or #(...) in it runs
 		exit 1 ;;
 	_submit)

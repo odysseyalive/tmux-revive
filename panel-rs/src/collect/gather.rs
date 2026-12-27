@@ -11,7 +11,7 @@ use std::collections::HashMap;
 /// The pane list's -F, as gather passes it
 pub const PANES_FMT: &[u8] = b"#{pane_id}\t#{session_name}:#{window_index}.#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent}";
 
-/// agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/opencode or nothing (as agent-say does)
+/// agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/opencode/pi or nothing (as agent-say does)
 pub fn agent_kind(args: &[u8]) -> &'static [u8] {
     // case " $1 " in
     let s = sh::path(&[b" ", args, b" "]);
@@ -36,6 +36,37 @@ pub fn agent_kind(args: &[u8]) -> &'static [u8] {
         let tui = w.first().is_some_and(|a| sh::basename(a) == b"opencode") && w.get(1).is_none_or(|a| matches!(a.first(), Some(b'-' | b'/' | b'.' | b'~')));
         if tui {
             b"opencode"
+        } else {
+            b""
+        }
+    } else if has("/pi ") || starts(" pi ") {
+        // Pi's TUI alone: no subcommand (install, list, auth, mcp...), no one-shot or non-TUI
+        // mode (-p/--print, --mode, --export, --list-models, --help, --version).
+        let w = words(args);
+        let mut ok = w.first().is_some_and(|a| sh::basename(a) == b"pi");
+        if ok {
+            if let Some(a) = w.get(1) {
+                ok = !matches!(a.as_slice(), b"install" | b"remove" | b"uninstall" | b"update" | b"list" | b"config" | b"auth" | b"mcp" | b"help");
+            }
+        }
+        if ok {
+            for a in w.iter().skip(1) {
+                if a.as_slice() == b"--" {
+                    break;
+                }
+                let flag = matches!(a.as_slice(), b"-p" | b"--print" | b"--mode" | b"--export" | b"--list-models" | b"--help" | b"-h" | b"--version" | b"-v")
+                    || a.starts_with(b"--print=")
+                    || a.starts_with(b"--mode=")
+                    || a.starts_with(b"--export=")
+                    || a.starts_with(b"--list-models=");
+                if flag {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            b"pi"
         } else {
             b""
         }
@@ -407,6 +438,9 @@ pub mod tests {
             b"opencode /dir", b"opencode .", b"opencode ~/w", b"opencode serve --service", b"opencode run fix it", b"opencode session list",
             b"/x/opencode-pty/0.6/opencode-pty daemon --runtime-dir /r", b"opencode-pty daemon", b"opencode auth", b"opencode mini", b"/usr/lib/opencode/opencode serve",
             b"bash -c opencode", b"xopencode", b"opencode  --auto",
+            b"pi", b"/usr/lib/pi-coding-agent/pi", b"pi --session abc", b"pi -c", b"pi --model x", b"pi hello", b"pi --name foo",
+            b"pi install x", b"pi list", b"pi auth print", b"pi mcp list", b"pi -p hi", b"pi --print hi", b"pi --mode json",
+            b"pi --mode=rpc", b"pi --export f", b"pi --list-models", b"pi --help", b"pi -h", b"pi --version", b"pi -v", b"pi-extra", b"notpi",
         ];
         for c in cases {
             let theirs = bash(&format!("{}\nagent_kind \"$1\"; printf %s \"$AKIND\"", f), &[c]);
@@ -422,6 +456,20 @@ pub mod tests {
             assert_eq!(agent_kind(c.as_bytes()), b"opencode", "{}", c);
         }
         for c in ["opencode serve --service", "opencode run fix it", "opencode session list", "opencode-pty daemon", "opencode auth", "opencode mini", "xopencode"] {
+            assert_eq!(agent_kind(c.as_bytes()), b"", "{}", c);
+        }
+    }
+
+    /// Pi's TUI is an agent, its subcommands and non-interactive modes aren't.
+    #[test]
+    fn agent_kind_pi_tui_only() {
+        for c in ["pi", "/usr/lib/pi-coding-agent/pi", "pi --session abc", "pi -c", "pi --model x", "pi hello", "pi --name foo"] {
+            assert_eq!(agent_kind(c.as_bytes()), b"pi", "{}", c);
+        }
+        for c in [
+            "pi install x", "pi list", "pi auth print", "pi mcp list", "pi -p hi", "pi --print hi", "pi --mode json",
+            "pi --mode=rpc", "pi --export f", "pi --list-models", "pi --help", "pi -h", "pi --version", "pi -v", "pi-extra", "notpi",
+        ] {
             assert_eq!(agent_kind(c.as_bytes()), b"", "{}", c);
         }
     }

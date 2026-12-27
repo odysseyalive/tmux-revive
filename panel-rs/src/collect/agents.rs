@@ -11,8 +11,8 @@ use super::sh::{self, Bytes};
 use super::{m, n, procs, G};
 use crate::compat::{re, Ere};
 
-pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(y/n\\)|\\[y/n\\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\\. submit answers|enter (select|confirm|submit|choose|toggle|edit|done)[^[:alnum:]]{1,8}esc (back|cancel|close|dismiss)|△ permission required";
-pub const W_RE: &str = "esc to interrupt|ctrl\\+c to interrupt|esc interrupt";
+pub const Q_RE: &str = "do you want to|would you like to|allow (once|always)|\\(y/n\\)|\\[y/n\\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\\. submit answers|enter (select|confirm|submit|choose|toggle|edit|done)[^[:alnum:]]{1,8}esc (back|cancel|close|dismiss)|△ permission required|escape/ctrl\\+c cancel";
+pub const W_RE: &str = "esc to interrupt|ctrl\\+c to interrupt|esc interrupt|─+.*[[:space:]]Working[[:space:]].*─+";
 pub const UUID_RE: &str = "/claude-[0-9]+/[^/]+/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)";
 pub const LIM_MON: &[u8] = b" jan feb mar apr may jun jul aug sep oct nov dec";
 pub const LIM_RE: &str = "(resets|try again at|automatically at)( at)? ((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ([0-9]{1,2})(st|nd|rd|th)?,( ([0-9]{4}),?)? )?([0-9]{1,2})(:([0-9]{2}))? ?([ap]m)?( \\(([A-Za-z][A-Za-z0-9_+/-]*)\\))?";
@@ -36,6 +36,8 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
     let mut cnt = 0;
     let mut tail: Bytes = Vec::new();
     let mut prompt = false;
+    let mut pi_rule = false;
+    let mut pi_footer = false;
     let mut i = l.len() as i64 - 1;
     while i >= 0 && cnt < 12 {
         let s = &l[i as usize];
@@ -50,6 +52,9 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
         }
         tail.extend_from_slice(s);
         tail.push(b'\n');
+        if cnt == 1 && sh::contains(s, b"%") {
+            pi_footer = true;
+        }
         // ${L[i]//$'\xc2\xa0'/ }
         let nb = crate::render::panes::sub_all(s, b"\xc2\xa0", b" ");
         if cnt <= 6
@@ -61,6 +66,16 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
         // OpenCode's prompt is a box, its bottom edge ╹▀▀▀; a dialog over it has none.
         if cnt <= 6 && re("^[[:space:]]*╹▀").is_match(s) {
             prompt = true;
+        }
+        // Pi's editor sits between two rules, then its path/footer below: a pure rule a few
+        // rows from the bottom, with no dialog key hint above it, is its prompt.
+        if (2..=5).contains(&cnt) && re("^[[:space:]]*─{3,}[[:space:]]*$").is_match(s) {
+            pi_rule = true;
+        } else if pi_rule {
+            if pi_footer && !re("[Ee]nter to select|[Ee]scape/ctrl\\+c cancel").is_match(s) {
+                prompt = true;
+            }
+            pi_rule = false;
         }
     }
     if !prompt && re_i(Q_RE).is_match(&tail) {
@@ -1560,6 +1575,9 @@ impl G {
         } else if kind == b"opencode" {
             self.opencode_look(apid, pane);
             return self.oc_ctx.get(apid).cloned().unwrap_or_default();
+        } else if kind == b"pi" {
+            self.pi_look(apid, pane);
+            return self.pi_ctx.get(apid).cloned().unwrap_or_default();
         }
         Vec::new()
     }
@@ -1799,6 +1817,12 @@ impl G {
                 if w0.is_empty() || n(&u) > n(&w0) {
                     self.p.w_since.insert(i, u);
                 }
+            } else if kind == b"pi" && st == b"waiting" {
+                // Pi's session file is written only while it works: its last write is when it
+                // began to wait (an old one reads IDLE).
+                if let Some(u) = self.pi_upd.get(&apid).filter(|v| !v.is_empty()) {
+                    self.p.w_since.insert(i, u.clone());
+                }
             }
             if !lst.is_empty() {
                 self.p.state[iu] = lst;
@@ -1848,6 +1872,10 @@ mod tests {
             "Would you like to?\n  ┃\n  ┃  Build · Model\n  ╹▀▀▀▀\n  ~/w   17.4K (2%)  ctrl+p commands",
             "x\n  ╹▀▀▀\n   ■■⬝⬝ esc interrupt   ctrl+p commands",
             "a\nb\nc\nd\ne\nf\n  ╹▀▀▀\ng\nh\ni\nj\nk\nl\nwould you like to",
+            "Should I run it? Do you want to proceed?\n────────────────────────────────────\n\n────────────────────────────────────\n/home/me • work\n12K (1.2%) • model • low",
+            "x\n── ⠸ Working ──────────────────────────────────────\n\n────────────────────────────────────\n/home/me\n0.3%/1.0M (auto)  model • high",
+            "Trust project folder?\n/path\n\n → Trust\n   Trust parent folder (/tmp)\n   Do not trust\n\n ↑↓ navigate  enter select  escape/ctrl+c cancel\n\n────────────────────────────────────",
+            "→ ✓ model [provider] · default\n    other model\n\n  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel\n────────────────────────────────────\n/tmp\n0.3%/1.0M (auto)  model • high",
             "∷ Usage limit reached · set to continue automatically at 8:30pm\n────────────────────────────────────\n❯ \n────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 8:30pm\n    Continuing automatically at 8:30pm · esc to cancel · /usage-credits to continue now\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage\n\n  ● main\n  ◯ helper  waiting on 1 shell · First task · since 5:35 PM",
         ];
         for c in cases {

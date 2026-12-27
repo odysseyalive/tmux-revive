@@ -140,6 +140,7 @@ cut_short() {
 	[[ -n $saved_s ]] || return 0
 	read -r kind sid st < <(jq -r '[.kind, .detail.sessionId // "-", .detail.status // "-"] | @tsv' <<<"$1")
 	if [[ $kind == opencode ]]; then [[ $sid =~ ^ses_[A-Za-z0-9]+$ ]] || return 0
+	elif [[ $kind == pi ]]; then [[ $sid =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
 	else [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 0; fi
 	case $kind in
 	claude)
@@ -228,6 +229,30 @@ cut_short() {
 		[[ -f $f ]] && command -v sqlite3 >/dev/null || return 0
 		CUT=$(timeout 3 sqlite3 -readonly -separator ' ' "file:$f?mode=ro" "select coalesce(time_busy, 0), coalesce(time_idle, 0), coalesce(idle_outcome, '-') from session_v2 where id = '$sid'" 2>/dev/null |
 			awk -v saved="$saved_s" '$1 > $2 { print "interrupted"; exit } $3 == "interrupted" && $2 / 1000 >= saved - 5 { print "interrupted" }') ;;
+	pi)
+		# Its JSONL session, as save found it: the last message was a user prompt, a tool result
+		# or an assistant tool call with no answer after it (cut mid-turn); or an aborted turn
+		# stopped at or after the snapshot. An assistant stop/length/error is a finished turn.
+		f=$(jq -r '.detail.sessionFile // empty' <<<"$1")
+		if [[ -z $f || ! -f $f ]]; then
+			home=$(jq -r '.detail.sessionDir // empty' <<<"$1")
+			[[ $home == /* ]] || home=$HOME/.pi/agent/sessions
+			f=$(find "$home" -type f -name "*_$sid.jsonl" 2>/dev/null | head -n 1)
+		fi
+		[[ -f $f ]] || return 0
+		CUT=$(grep -E '"type":"(message|compaction|branch_summary)"' "$f" 2>/dev/null | tail -n 1 |
+			jq -Rr --argjson saved "$saved_s" '
+			(fromjson? // {}) as $e
+			| if $e.type == "message" then
+				if ($e.message.role // "") == "assistant" then
+					($e.message.stopReason // "") as $r
+					| if $r == "stop" or $r == "length" or $r == "error" then empty
+					  elif $r == "aborted" then
+						(($e.timestamp // "") | sub("\\.[0-9]+"; "") | fromdateiso8601? // 0) as $t
+						| if $t >= $saved - 5 then "interrupted" else empty end
+					  else "interrupted" end
+				else "interrupted" end
+			  else empty end' 2>/dev/null) ;;
 	esac
 	[[ $CUT == declined || $CUT == interrupted ]] || CUT=""
 	[[ $tasks == tasks ]] && CUT=${CUT:+$CUT,}tasks
@@ -318,7 +343,7 @@ while read -r sjson; do
 				at=$(jq -r '.agent_at // empty' <<<"$pjson")
 				[[ $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && tm set-option -p -t "$last" @agent-at "$at"
 			fi
-			if [[ $(jq -r '.kind' <<<"$pjson") =~ ^(claude|codex|cursor|crush|gemini|opencode)$ ]]; then
+			if [[ $(jq -r '.kind' <<<"$pjson") =~ ^(claude|codex|cursor|crush|gemini|opencode|pi)$ ]]; then
 				((agents++))
 				cut_short "$pjson"
 				[[ -n $CUT ]] || ((ARTS)) && cut_panes+=("$last") cut_kinds+=("${CUT:--}")

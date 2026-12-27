@@ -458,6 +458,89 @@ detect_opencode() {
 	DETAIL=$(jq -c --argjson e "$exact" --arg d "${data:-$HOME/.local/share}/opencode" '.exact = (.exact and $e) | . + {dataDir: $d}' <<<"$DETAIL")
 }
 
+# -------------------------------------------------------------------- pi
+# The TUI only: `pi`, or its path, with none of the one-shot/subcommand modes. A positional
+# prompt is fine (pi starts its TUI with it); `-p`, `--mode`, subcommands and opencode-style
+# helpers are not.
+is_pi() {
+	read_argv "$1"
+	local a0=${ARGV[0]:-} a i=1
+	[[ ${a0##*/} == pi ]] || return 1
+	a=${ARGV[1]:-}
+	case " install remove uninstall update list config auth mcp help " in *" $a "*) return 1 ;; esac
+	while ((i < ${#ARGV[@]})); do
+		a=${ARGV[i]}
+		case $a in
+		--) break ;;
+		-p | --print | --print=* | --mode | --mode=* | --export | --export=* | --list-models | --list-models=* | --help | -h | --version | -v) return 1 ;;
+		esac
+		((i++))
+	done
+	return 0
+}
+
+# Flags worth carrying over to the resumed TUI. The session/prompt flags are dropped and the
+# exact session is put back below; secrets (--api-key) are never copied into a snapshot.
+pi_keep_args() {
+	local -a out=()
+	local i=1 a
+	while ((i < ${#ARGV[@]})); do
+		a=${ARGV[i]}
+		case $a in
+		--) break ;;
+		--provider | --model | --models | --thinking | --tools | --exclude-tools | --extension | -e | --skill | --prompt-template | --theme | --use-theme | --tui-mode | --append-system-prompt)
+			out+=("$a" "${ARGV[i + 1]:-}")
+			((i += 2))
+			continue ;;
+		--provider=* | --model=* | --models=* | --thinking=* | --tools=* | --exclude-tools=* | --extension=* | --skill=* | --prompt-template=* | --theme=* | --use-theme=* | --tui-mode=* | --append-system-prompt=*)
+			out+=("$a") ;;
+		-t | -xt)
+			out+=("$a" "${ARGV[i + 1]:-}")
+			((i += 2))
+			continue ;;
+		--approve | -a | --no-approve | -na | --offline | --no-extensions | -ne | --no-mcp | --no-skills | -ns | --no-prompt-templates | -np | --no-themes | --no-context-files | -nc | --verbose | --no-builtin-tools | -nbt | --no-tools | -nt)
+			out+=("$a") ;;
+		esac
+		((i++))
+	done
+	((${#out[@]})) && quote_argv ${out[@]+"${out[@]}"}
+}
+
+# The running Pi's session, from its own arguments, environment and pane title (common.sh's
+# pi_session_locate). Its session ID or file path on --session/--session-id is exact; a title
+# name is exact; a new session or --continue is matched in its sessions folder; anything less
+# sure is marked inexact and falls back to --continue. The agent/session directories, when
+# away from the defaults, are carried in the environment so restore opens the same store.
+detect_pi() {
+	local pid=$1 id="" how="" exact=true cwd start file adir sdir args prefix="" f
+	is_pi "$pid" || return 1
+	cwd=$(proc_cwd "$pid")
+	start=$(proc_start_epoch "$pid")
+	pi_session_locate "$pid" "$cwd" "${PANE_TITLE:-}" "$start"
+	file=$PI_FILE id=$PI_SID adir=$PI_ADIR sdir=$PI_SDIR how=$PI_HOW exact=$PI_EXACT
+	[[ $PI_NO_SESSION == 1 ]] && exact=false
+	[[ $id =~ ^[A-Za-z0-9._-]+$ ]] || id=""
+	read_argv "$pid"
+	args=$(pi_keep_args)
+	[[ -n $adir && $adir != "$HOME/.pi/agent" ]] && prefix+="PI_CODING_AGENT_DIR=$(printf '%q' "$adir") "
+	[[ -n $sdir && $sdir != "$adir/sessions" ]] && prefix+="PI_CODING_AGENT_SESSION_DIR=$(printf '%q' "$sdir") "
+	if [[ -n $id ]]; then
+		CMD="${prefix}pi --session $(printf '%q' "$id")${args:+ $args}"
+		DETAIL=$(jq -cn --arg id "$id" --arg how "$how" --argjson exact "$exact" --arg f "$file" --arg sd "$sdir" --arg ad "$adir" \
+			'{sessionId: $id, exact: $exact, how: $how, sessionFile: (if $f == "" then null else $f end), sessionDir: $sd, agentDir: $ad}')
+	else
+		if [[ $PI_NO_SESSION == 1 ]]; then
+			CMD="${prefix}pi${args:+ $args}" how=no-session
+		else
+			CMD="${prefix}pi --continue${args:+ $args}"
+		fi
+		DETAIL=$(jq -cn --arg how "${how:-fallback}" --arg sd "$sdir" --arg ad "$adir" \
+			'{sessionId: null, exact: false, how: $how, sessionFile: null, sessionDir: $sd, agentDir: $ad}')
+	fi
+	CWD_OVERRIDE=$cwd
+	return 0
+}
+
 # Ordinary programs worth relaunching. ":all:" relaunches anything.
 PROGRAMS=" $(opt @revive-programs 'vim nvim vi man less more tail top htop btop watch ssh mosh journalctl lazygit lazydocker yazi ranger k9s tmux-revive') "
 INTERPRETERS=" sh bash zsh dash ksh python python3 node perl ruby "
@@ -605,10 +688,11 @@ while IFS=$S read -r sess attached widx wname layout wactive autoren zoomed pidx
 		if detect_crush "$p"; then kind=crush; break; fi
 		if detect_gemini "$p"; then kind=gemini; break; fi
 		if detect_opencode "$p"; then kind=opencode; break; fi
+		if detect_pi "$p"; then kind=pi; break; fi
 	done
 	PANE_TAG=${pid#%}
 	if [[ $kind == shell ]] && detect_program "$ppid"; then kind=program; fi
-	[[ $kind =~ ^(claude|codex|cursor|crush|gemini|opencode)$ ]] && ((agents++))
+	[[ $kind =~ ^(claude|codex|cursor|crush|gemini|opencode|pi)$ ]] && ((agents++))
 	# Agents resume by project directory: start each where its session lives.
 	[[ -n $CWD_OVERRIDE ]] && cwd=$CWD_OVERRIDE
 

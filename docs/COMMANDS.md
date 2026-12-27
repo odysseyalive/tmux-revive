@@ -46,7 +46,7 @@ Installer options go after `sh -s --`:
 |---|---|
 | `--uninstall` | remove tmux-revive |
 | `--purge` | uninstall and delete your saves too |
-| `--no-config` | don't touch tmux.conf, shell rc files, or the settings for Claude Code, Codex or OpenCode |
+| `--no-config` | don't touch tmux.conf, shell rc files, or the settings for Claude Code, Codex, OpenCode or Pi |
 
 For example:
 
@@ -71,7 +71,7 @@ There's nothing new to learn. Work in tmux the way you always have, detach or
 close the terminal, shut down, and when you come back, type `tmux`. Everything
 reopens: sessions, windows, splits, the programs running in them, and your AI
 agents in the exact conversation they were in. That covers Claude Code (Remote
-Control link and all), Codex and OpenCode.
+Control link and all), Codex, OpenCode and Pi.
 
 The installer adds a small `tmux` wrapper to your shell. A bare `tmux` outside
 tmux, and `tmux attach`, go to `tmux-revive open`. Every other tmux command
@@ -152,7 +152,8 @@ panes, so all its rows show `[U]`. **U** updates it over ssh.
 green, then yellow at 40%, then red at 15%. It reads Claude Code's and Codex's own
 session records. An OpenCode started by `krull-opencode` is read from OpenCode's
 database (this needs `sqlite3`), any other from OpenCode's background service while
-one runs. Other agents show a dash. Claude Code doesn't record its window size, so
+one runs. Pi's footer gives the percentage used, so its remaining share is shown.
+Other agents show a dash. Claude Code doesn't record its window size, so
 the panel assumes a million tokens for models that have one and 200k otherwise. Set
 `REVIVE_CLAUDE_WINDOW` to override it.
 
@@ -253,7 +254,7 @@ there, so a question on that computer can't pull you away from what you're doing
 
 `agent-say` lets an agent in one tmux pane send a message to an agent in another
 pane, and the answer finds its way back on its own. It works across accounts, and
-across AI tools like Claude Code, Codex and OpenCode.
+across AI tools like Claude Code, Codex, OpenCode and Pi.
 
 First, give each pane a name. You only do this once. Press **N** in the panel,
 or in Claude Code, type this into its prompt:
@@ -275,7 +276,7 @@ Then just ask your agent in plain words:
 
 | Command | What it does |
 |---|---|
-| `agent-say name [name]` | name this pane. It also renames the window and the agent's session in Claude Code, Codex or OpenCode. With no name, it uses the name the session already has |
+| `agent-say name [name]` | name this pane. It also renames the window and the agent's session in Claude Code, Codex, OpenCode or Pi. With no name, it uses the name the session already has |
 | `agent-say list` | every pane and its name |
 | `agent-say <to> <message...>` | send. `<to>` is a name, a `%pane-id`, or `name@ssh-host` |
 | `agent-say <to> -` | send the message read from stdin |
@@ -318,6 +319,12 @@ each turn, for the panel's CTX LEFT. And when another agent's message
 starts a turn that ends without a reply, the hook sends that agent a
 `(no reply)` message so it isn't left waiting. `--no-config` skips the
 hook, uninstall takes it out, and `tmux-revive doctor` shows whether it's there.
+
+Codex gets a rule in `$CODEX_HOME/rules/agent-say.rules` so its sandbox lets
+`agent-say` reach tmux. OpenCode and Pi read a note appended to their global
+`AGENTS.md` (`~/.config/opencode/AGENTS.md` and `~/.pi/agent/AGENTS.md`) telling
+them how to answer another agent's message. Uninstall removes these notes and
+rules; `--no-config` skips them.
 
 Sessions started as another user, like root after `sudo -i`, get the hook from
 that user's own tmux-revive (see below).

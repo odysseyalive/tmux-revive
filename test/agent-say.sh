@@ -835,6 +835,79 @@ check "OpenCode's approval (Allow once) counts as busy" "bash -c 'source \"\$1\"
 check "and so does its box for saying why it's turned down (enter confirm, esc cancel)" "bash -c 'source \"\$1\" && opencode_busy \"\$2\"' _ $ROOT/bin/agent-say $F4"
 for p in OA OB OC OD OE F1 F2 F3 F4; do tmux kill-pane -t "${!p}"; done
 
+echo "Pi: its prompt, Working border, dialogs, naming and delivery"
+pi_kinds() {
+	bash -c 'source "$1"
+		for c in pi /usr/lib/pi-coding-agent/pi "pi --session abc" "pi -c" "pi --model x" "pi hello" "pi --name foo"; do
+			agent_cmd "$c"; [[ $AK == pi ]] || { echo "not taken: $c"; exit 1; }
+		done
+		for c in "pi install x" "pi list" "pi auth print" "pi mcp list" "pi -p hi" "pi --print hi" "pi --mode json" "pi --mode=rpc" "pi --export f" "pi --list-models" "pi --help" "pi -h" "pi --version" "pi -v" "pi-extra" "notpi"; do
+			agent_cmd "$c"; [[ -z $AK ]] || { echo "taken: $c ($AK)"; exit 1; }
+		done' _ "$ROOT/bin/agent-say"
+}
+check "only Pi's TUI is an agent: no subcommand, no -p/--mode/--export/--list-models/help or version" "pi_kinds"
+cp "$(command -v bash)" "$T/abin/pi"
+# A stand-in Pi TUI: draws its editor between rules, records every submitted line, and handles
+# /name as Pi does. It reads from the terminal, so tmux's send-keys is what delivers a message.
+cat >"$T/bin/pi" <<PIBIN
+#!$T/abin/pi
+draw() {
+	clear
+	printf '%s\n' 'Would you like to proceed? Do you want to run it?' '' '────────────────────────────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────────────────────────────' '/tmp/pi' '12K (1.2%) • model • low'
+	printf '\033[4;1H'
+}
+draw
+while IFS= read -r line; do
+	if [[ \$line == '/name '* ]]; then echo "\$line" >>"$T/pi.names"; else echo "\$line" >>"$T/pi.typed"; fi
+	draw
+done
+PIBIN
+chmod +x "$T/bin/pi"
+mkdir -p "$T/piw"
+PI=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T/piw" "$T/bin/pi")
+panes PI
+sleep 0.5
+tmux select-pane -t "$PI" -T 'π - piw'
+check "Pi's editor between its rules is empty" "bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $PI"
+out=$(AGENT_SAY_PANE=$PI say name pi-one 2>&1)
+check "naming a Pi says its session will be renamed as soon as it is idle ($out)" "[[ \$out == *'pi session will be renamed'* ]] && [[ \$(tmux display -p -t $PI '#{window_name}') == pi-one ]]"
+pigot() { for _ in $(seq 60); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.25; done; return 1; }
+check "Pi's rename is /name, typed once it is idle" "pigot '/name pi-one' $T/pi.names"
+tmux select-pane -t "$PI" -T 'π - FromTitle - piw'
+out=$(AGENT_SAY_PANE=$PI say name 2>&1)
+check "name with no name takes Pi's pane title ($out)" "[[ \$(tmux display -p -t $PI '#{@agent}') == FromTitle ]] && ! grep -q 'session will be renamed' <<<\"\$out\""
+tmux set-option -p -t "$PI" @agent pi-one
+AGENT_SAY_PANE=$A say pi-one "hello pi" >/dev/null 2>&1
+check "a message lands in Pi's prompt and is sent" "pigot '] hello pi -- If you answer, run the shell command: agent-say --from pi-one alpha2 \"<your reply>\"' $T/pi.typed"
+# Pi's Working border and its dialogs count as busy; a draft is not empty.
+printf '%s\n' 'x' '── ⠸ Working ────────────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────────────────────────' '/tmp/pi' '0.3%/1.0M (auto)  model • high' >"$T/pi-work.txt"
+printf '%s\n' 'x' '' '────────────────────────────────────────────────────────────────────────────' 'half a draft' '────────────────────────────────────────────────────────────────────────────' '/tmp/pi' '12K (1.2%)  model • low' >"$T/pi-draft.txt"
+printf '\033[4;13H' >>"$T/pi-draft.txt"
+PIB=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-work.txt; sleep 600; :'")
+PIDR=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-draft.txt; sleep 600; :'")
+panes PIB PIDR
+sleep 0.4
+tmux set-option -p -t "$PIB" @agent pi-busy
+tmux set-option -p -t "$PIDR" @agent pi-draft
+check "Pi's Working border counts as busy" "bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PIB"
+check "Pi's editor with a draft in it is not empty" "! bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $PIDR"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-busy "not mid-turn" 2>&1)
+check "nothing is typed while Pi shows Working: queued ($out)" "[[ \$out == *'is working'*'queued'* ]] && ! seen $PIB 'not mid-turn'"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-draft "not on the draft" 2>&1)
+check "a draft in Pi's prompt is waited for, then the message queued ($out)" "[[ \$out == *'someone is typing'*'queued'* ]] && ! seen $PIDR 'not on the draft'"
+# A trust dialog also counts as busy, and lines_state calls it asking.
+printf '%s\n' ' Trust project folder?' ' /tmp/pi' '' ' → Trust' '   Do not trust' '' ' ↑↓ navigate  enter select  escape/ctrl+c cancel' '' '────────────────────────────────────────────────────────────────────────────' >"$T/pi-trust.txt"
+PIT=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-trust.txt; sleep 600; :'")
+panes PIT
+sleep 0.4
+check "Pi's trust dialog (escape/ctrl+c cancel) counts as busy" "bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PIT"
+pilines() { bash -c 'eval "$(grep -E "^(Q_RE|W_RE)=" "$1")"; source <(sed -n "/^lines_state() {/,/^}/p" "$1"); mapfile -t SL <"$2"; lines_state SL; echo "$LSTATE"' _ "$ROOT/scripts/panel.sh" "$1"; }
+printf '%s\n' 'Would you like to proceed? Do you want to run it?' '────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────' '/tmp/pi' '12K (1.2%) • model • low' >"$T/pi-idle.txt"
+check "panel lines_state: Pi at its prompt (transcript asking a question) is waiting, not asking" "[[ \$(pilines $T/pi-idle.txt) == waiting ]]"
+check "panel lines_state: Pi's Working border is working" "[[ \$(pilines $T/pi-work.txt) == working ]]"
+check "panel lines_state: Pi's trust dialog is asking" "[[ \$(pilines $T/pi-trust.txt) == asking ]]"
+for p in PI PIB PIDR PIT; do tmux kill-pane -t "${!p}"; done
+
 echo "a link to a machine you ssh into"
 # A second private tmux server stands in for the machine you ssh into, and a fake ssh runs
 # commands "there": its own tmux, state and mailbox. Nothing reaches a real ssh or tmux.

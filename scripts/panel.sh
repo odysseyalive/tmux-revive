@@ -891,11 +891,13 @@ shell_job() {
 # OpenCode's question ends in key hints too: "↑↓ select  enter submit  esc dismiss" (enter
 # confirm with more than one; toggle, edit or done in a multi-select; esc close while typing).
 # Working, OpenCode says "esc interrupt".
-Q_RE='do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\. submit answers|enter (select|confirm|submit|choose|toggle|edit|done)[^[:alnum:]]{1,8}esc (back|cancel|close|dismiss)|△ permission required'
-W_RE='esc to interrupt|ctrl\+c to interrupt|esc interrupt'
+# Pi's dialog footer (trust, model, session pickers) says "escape/ctrl+c cancel"; its work
+# border says "── ⠸ Working ──".
+Q_RE='do you want to|would you like to|allow (once|always)|\(y/n\)|\[y/n\]|enter to select|esc to cancel|trust (this|the) folder|yes, proceed|press enter to continue|ready to submit your answers|[0-9]\. submit answers|enter (select|confirm|submit|choose|toggle|edit|done)[^[:alnum:]]{1,8}esc (back|cancel|close|dismiss)|△ permission required|escape/ctrl\+c cancel'
+W_RE='esc to interrupt|ctrl\+c to interrupt|esc interrupt|─+.*[[:space:]]Working[[:space:]].*─+'
 # The line a question's dialog starts under: a horizontal rule, or the top of a box.
 
-agent_kind() { # agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/opencode or nothing (as agent-say does)
+agent_kind() { # agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/opencode/pi or nothing (as agent-say does)
 	local -a w=()
 	AKIND=""
 	case " $1 " in
@@ -910,6 +912,25 @@ agent_kind() { # agent_kind ARGS -> AKIND: claude/codex/cursor/crush/gemini/open
 		# (serve, run, session...), nor opencode-pty.
 		read -ra w <<<"$1"
 		[[ ${w[0]##*/} == opencode && (${#w[@]} == 1 || ${w[1]} == [-/.~]*) ]] && AKIND=opencode ;;
+	*/pi\ * | " pi "*)
+		# Pi's TUI alone: no subcommand (install, list, auth, mcp...), no one-shot or non-TUI
+		# mode (-p/--print, --mode, --export, --list-models, --help, --version).
+		read -ra w <<<"$1"
+		if [[ ${w[0]##*/} == pi ]]; then
+			case " install remove uninstall update list config auth mcp help " in
+			*" ${w[1]:-} "*) ;;
+			*)
+				local i a ok=1
+				for ((i = 1; i < ${#w[@]}; i++)); do
+					a=${w[i]}
+					case $a in
+					--) break ;;
+					-p | --print | --print=* | --mode | --mode=* | --export | --export=* | --list-models | --list-models=* | --help | -h | --version | -v) ok=0; break ;;
+					esac
+				done
+				((ok)) && AKIND=pi ;;
+			esac
+		fi ;;
 	esac
 }
 
@@ -1157,6 +1178,34 @@ opencode_look() { # opencode_look PID PANE -> OC_CTX, OC_ACCT, OC_LIM, OC_UPD fo
 	[[ ${r:-} =~ ^[0-9]{1,12}$ ]] && OC_LIM[$1]="$r ${pl:--}"
 	return 0
 }
+# Pi's context and session: the footer it draws shows the percent of its window used (for
+# example "155K (15.5%)" or "0.3%/1.0M"); its JSONL session (pi_session_locate in common.sh)
+# gives the time its last turn was written. Asked at most every 30 s per Pi process. PI_CTX:
+# percent left; PI_UPD: when its session file was last written (epoch). Only this user's
+# session file is read.
+declare -A PI_AT=() PI_CTX=() PI_UPD=()
+pi_look() { # pi_look PID PANE -> PI_CTX, PI_UPD for PID
+	local line pct l title cwd
+	[[ $1 =~ ^[0-9]+$ ]] || return 0
+	[[ -z ${PI_AT[$1]:-} ]] || ((SECONDS - PI_AT[$1] >= 30)) || return 0
+	PI_AT[$1]=$SECONDS PI_CTX[$1]="" PI_UPD[$1]=""
+	line=$(tm capture-pane -p -t "$2" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1)
+	if [[ $line =~ ([0-9]{1,3}([.][0-9]+)?)% ]]; then
+		pct=${BASH_REMATCH[1]}
+		l=$(awk -v p="$pct" 'BEGIN { n = 100 - int(p + 0.5); if (n < 0) n = 0; if (n > 100) n = 100; printf "%d", n }')
+		[[ $l =~ ^[0-9]+$ ]] && PI_CTX[$1]=$l
+	fi
+	[[ ${PUID[$1]:-$UID} == "$UID" ]] || return 0
+	title=$(tm display-message -p -t "$2" '#{pane_title}' 2>/dev/null)
+	cwd=$(proc_cwd "$1")
+	pi_session_locate "$1" "$cwd" "$title"
+	if [[ -n $PI_FILE && -f $PI_FILE ]]; then
+		pi_stat_mtime "$PI_FILE"
+		PI_UPD[$1]=$REPLY
+	fi
+	return 0
+}
+
 # Claude Code's record says idle between turns even while agents it started in the background
 # (the Agent tool's run_in_background, background shells) go on working, and it has no field
 # that says so. Their output files do: each is under its temp folder, as
@@ -1729,6 +1778,9 @@ ctx_left() { # ctx_left KIND AGENT_PID PANE PID... -> CTX: percent of its contex
 	opencode)
 		opencode_look "$apid" "$pane"
 		CTX=${OC_CTX[$apid]:-} ;;
+	pi)
+		pi_look "$apid" "$pane"
+		CTX=${PI_CTX[$apid]:-} ;;
 	esac
 }
 
@@ -1962,7 +2014,7 @@ screen_state() { # screen_state PANE -> LSTATE: asking / working / waiting, read
 lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already read (a linked computer's peek)
 	local _ls_r="$1[@]"
 	local -a _LS_L=(${!_ls_r+"${!_ls_r}"})
-	local n=0 i tail="" prompt=0
+	local n=0 i tail="" prompt=0 pi_rule=0 pi_footer=0
 	for ((i = ${#_LS_L[@]} - 1; i >= 0 && n < 12; i--)); do
 		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] && continue
 		((n++))
@@ -1970,12 +2022,21 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 		# cancel · /usage-credits to continue now") is not a question: its esc cancels the retry.
 		if [[ ${_LS_L[i]} =~ ^[[:space:]]*Continuing\ automatically\ at\ .*esc\ to\ cancel ]]; then continue; fi
 		tail+="${_LS_L[i]}"$'\n'
+		((n == 1)) && [[ ${_LS_L[i]} == *%* ]] && pi_footer=1 # Pi's footer gives its context use
 		# The agent's own input prompt near the bottom: it is waiting for you, not asking.
 		# A menu's cursor isn't it: on a numbered choice, or set apart by a gap, as on a
 		# multi-select's "❯    Submit" (read as the prompt, Enter there left the question).
 		if ((n <= 6)) && [[ ${_LS_L[i]//$'\xc2\xa0'/ } =~ ^(❯|›|\>)\ ? ]] && ! [[ ${_LS_L[i]} =~ ^(❯|›|\>)[[:space:]]+[0-9]+\. || ${_LS_L[i]} =~ ^(❯|›|\>)[[:space:]]{2,}[^[:space:]] ]]; then prompt=1; fi
 		# OpenCode's prompt is a box, its bottom edge ╹▀▀▀; a dialog over it has none.
 		((n <= 6)) && [[ ${_LS_L[i]} =~ ^[[:space:]]*╹▀ ]] && prompt=1
+		# Pi's editor sits between two rules, then its path/footer below: a pure rule a few
+		# rows from the bottom, with no dialog key hint above it, is its prompt.
+		if ((n >= 2 && n <= 5)) && [[ ${_LS_L[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then
+			pi_rule=1
+		elif ((pi_rule)); then
+			((pi_footer)) && ! [[ ${_LS_L[i]} =~ [Ee]nter\ to\ select|[Ee]scape/ctrl\+c\ cancel ]] && prompt=1
+			pi_rule=0
+		fi
 	done
 	shopt -s nocasematch
 	if ((!prompt)) && [[ $tail =~ $Q_RE ]]; then LSTATE=asking
@@ -2173,6 +2234,10 @@ agents_look() {
 		elif [[ $kind == opencode && $st == waiting && -n ${OC_UPD[$apid]:-} ]]; then
 			w0=${WW_W0[${P_ID[i]}]:-}
 			[[ -n $w0 ]] && ((OC_UPD[$apid] <= w0)) || W_SINCE[i]=${OC_UPD[$apid]}
+		# Pi's session file is written only while it works: its last write is when it began to
+		# wait, though the panel started long after (and an old one reads IDLE).
+		elif [[ $kind == pi && $st == waiting && -n ${PI_UPD[$apid]:-} ]]; then
+			W_SINCE[i]=${PI_UPD[$apid]}
 		fi
 		[[ -n $LST ]] && P_STATE[i]=$LST
 	done

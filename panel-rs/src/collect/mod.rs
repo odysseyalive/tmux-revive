@@ -11,6 +11,7 @@ pub mod jq;
 pub mod links;
 pub mod mail;
 pub mod once;
+pub mod pi;
 pub mod procs;
 pub mod sh;
 
@@ -122,6 +123,9 @@ pub struct G {
     pub oc_acct: HashMap<Bytes, Bytes>,
     pub oc_lim: HashMap<Bytes, Bytes>,
     pub oc_upd: HashMap<Bytes, Bytes>,
+    pub pi_at: HashMap<Bytes, i64>,
+    pub pi_ctx: HashMap<Bytes, Bytes>,
+    pub pi_upd: HashMap<Bytes, Bytes>,
     pub listens: HashSet<Bytes>,
     pub listen_at: Option<i64>,
     pub jq_st: HashMap<Bytes, (Bytes, Bytes, Bytes, Bytes)>,

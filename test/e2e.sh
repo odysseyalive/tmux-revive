@@ -261,6 +261,34 @@ jq -n --arg d "$T/ocdir" --arg a "$T/ocalone" --arg o "$T/ocother" --argjson n "
 	{id: "ses_recent", title: "Delta", updated: ($n + 5000), directory: $a},
 	{id: "ses_old", title: "Old", updated: 1000, directory: $a}]' >"$T/ocdata/opencode/list.json"
 
+# A stand-in Pi TUI: it answers nothing, records how it was launched, and stays running. Its
+# sessions are JSONL files in an explicit store named by PI_CODING_AGENT_SESSION_DIR; a named
+# session shows in its pane's title ("π - NAME - folder").
+cat >"$T/bin/pi" <<EOF
+#!/usr/bin/env bash
+echo "\$PWD \$*" >>"$T/pi-launches"
+exec -a "\$0" bash -c 'while :; do sleep 1; done' "\$0" "\$@"
+EOF
+chmod +x "$T/bin/pi"
+mkdir -p "$T/pi-agent" "$T/pi-store" "$T/pidir"
+pidir=$(cd "$T/pidir" && pwd -P)
+cat >"$T/pi-store/2026-01-02T03-04-05-678Z_pi-demo-id.jsonl" <<PIJSON
+{"type":"session","version":3,"id":"pi-demo-id","timestamp":"2026-01-02T03:04:05.678Z","cwd":"$pidir"}
+{"type":"session_info","id":"x","parentId":null,"timestamp":"2026-01-02T03:04:06.000Z","name":"Pi demo"}
+PIJSON
+pi_pane() { # pi_pane WINDOW DIR TITLE [ARGS]: a stand-in Pi in its own window of session pi
+	local w=$1 d=$2 ti=$3; shift 3
+	if t has-session -t pi 2>/dev/null; then
+		t new-window -d -t "pi:$w" -c "$d" "env PI_CODING_AGENT_DIR=$T/pi-agent PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi $*"
+	else
+		t new-session -d -s pi -c "$d" "env PI_CODING_AGENT_DIR=$T/pi-agent PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi $*"
+	fi
+	[[ -n $ti ]] && t select-pane -t "pi:$w" -T "$ti"
+}
+pi_pane 0 "$pidir" 'π - Pi demo - pidir' --model gpt-9 'old prompt'
+pi_pane 1 "$pidir" 'π - pidir' --session pi-argv-id --approve
+sleep 0.5
+
 echo "save"
 HOME=$FAKEHOME bash "$ROOT/scripts/save.sh" manual --quiet
 state=$REVIVE_DIR/last/state.json
@@ -300,8 +328,13 @@ check "krull-opencode: saved as itself, its session and --auto kept, without the
 check "krull-opencode: its session not known: its own --continue ($(ocw 6))" "[[ \$(ocw 6) == 'XDG_DATA_HOME=$T/ocdata '*'krull-opencode --continue --auto' ]]"
 check "opencode with a krull session's variable inherited: plain opencode, --standalone kept" "[[ \$(ocw 7) == 'XDG_DATA_HOME=$T/ocdata '*'opencode --session ses_inherited --auto --standalone' && \$(ocw 7) != *krull* ]]"
 check "krull-opencode: the key in its environment is nowhere in what was saved" "grep -q sk-e2e-krull /proc/\$(head -n 1 $T/krull-pids)/environ && ! grep -rq -e sk-e2e-krull -e OPENCODE_CONFIG -e apiKey $REVIVE_DIR"
+piw() { jq -r --argjson w "$1" '.sessions[] | select(.name == "pi") | .windows[] | select(.index == $w) | .panes[0] | '"${2:-.cmd}" "$state"; }
+check "pi: its pane's title names its session: that one, exact, --model kept, prompt dropped" "[[ \$(piw 0) == 'PI_CODING_AGENT_DIR=$T/pi-agent PI_CODING_AGENT_SESSION_DIR=$T/pi-store pi --session pi-demo-id --model gpt-9' && \$(piw 0 '.detail | \"\(.exact) \(.how)\"') == 'true title' && \$(piw 0) != *resend* ]]"
+check "pi: --session on its command line: that one, exact, --approve kept" "[[ \$(piw 1) == 'PI_CODING_AGENT_DIR=$T/pi-agent PI_CODING_AGENT_SESSION_DIR=$T/pi-store pi --session pi-argv-id --approve' && \$(piw 1 '.detail.how') == argv ]]"
+pkill -f "$T/bin/pi"
 pkill -f "$T/bin/opencode"
 : >"$T/krull-launches"
+: >"$T/pi-launches"
 
 echo "reboot"
 gone "$T/sock"
@@ -326,6 +359,7 @@ want='agent work '
 ((AGENTS)) && want='agent cu cx work '
 ((NVIM)) && want=${want/work /ed work }
 want=${want/work /oc work } # the stand-in OpenCode panes
+want=${want/work /pi work } # the stand-in Pi panes
 check "sessions back, placeholder gone ($sessions)" "[[ '$sessions' == '$want' ]]"
 check "work has 2 windows" "[[ \$(t list-windows -t work | wc -l) -eq 2 ]]"
 check "first window has 2 panes" "[[ \$(t list-panes -t work:0 | wc -l) -eq 2 ]]"
@@ -355,6 +389,7 @@ fi
 
 check "opencode panes relaunched into their sessions" "grep -qx '$T/ocdir --session ses_alpha' $T/opencode-launches && grep -qx '$T/ocdir --session ses_fromargv --auto' $T/opencode-launches && grep -qx '$T/ocdir --continue' $T/opencode-launches"
 check "krull-opencode panes relaunched through it, into their sessions" "grep -qx '$T/ocdir --session ses_krull --auto' $T/krull-launches && grep -qx '$T/ocdir --continue --auto' $T/krull-launches && [[ \$(wc -l <$T/krull-launches) == 2 ]]"
+check "pi panes relaunched into their sessions, flags kept" "grep -qx '$T/pidir --session pi-demo-id --model gpt-9' $T/pi-launches && grep -qx '$T/pidir --session pi-argv-id --approve' $T/pi-launches && [[ \$(wc -l <$T/pi-launches) == 2 ]]"
 HOME=$FAKEHOME REVIVE_DIR=$T/ocresave bash "$ROOT/scripts/save.sh" manual --quiet
 kr_again=$(state=$T/ocresave/last/state.json ocw 5)
 check "a restored krull-opencode is saved again as itself ($kr_again)" "[[ \$kr_again == 'XDG_DATA_HOME=$T/ocdata '*'krull-opencode --session ses_krull --auto' ]]"
@@ -1194,6 +1229,29 @@ if command -v sqlite3 >/dev/null; then
 	mv -f "$OCD/opencode.db" "$OCD/moved.db"
 	check "opencode: no database: nothing" "[[ \$(ocuts) == - ]]"
 fi
+# Pi's turn, from its JSONL session: a prompt, a tool result or a tool call without an answer
+# after it was cut mid-turn; an aborted turn only when stopped at or after the snapshot.
+PIC=$CH/pi-sessions/2026-01-02T03-04-05-678Z_pi-cut-id.jsonl
+mkdir -p "${PIC%/*}"
+picuts() {
+	HOME=$CH bash -c 'saved_s=$1; source <(sed -n "/^cut_short() {/,/^}/p" "$2"); cut_short "$3"; echo "${CUT:--}"' _ \
+		"$(date -d '-10 seconds' +%s)" "$ROOT/scripts/restore.sh" \
+		"{\"kind\":\"pi\",\"cmd\":\"pi --session pi-cut-id\",\"detail\":{\"sessionId\":\"pi-cut-id\",\"sessionFile\":\"$PIC\",\"sessionDir\":\"${PIC%/*}\"}}"
+}
+printf '{"type":"message","timestamp":"%s","message":{"role":"user","content":"go"}}\n' "$(ts '-1 minute')" >"$PIC"
+check "pi: a prompt with no answer: interrupted" "[[ \$(picuts) == interrupted ]]"
+printf '{"type":"message","timestamp":"%s","message":{"role":"assistant","stopReason":"stop","content":[]}}\n' "$(ts '-30 seconds')" >>"$PIC"
+check "pi: its turn finished: nothing" "[[ \$(picuts) == - ]]"
+printf '{"type":"message","timestamp":"%s","message":{"role":"assistant","stopReason":"aborted","content":[]}}\n' "$(ts '-5 seconds')" >>"$PIC"
+check "pi: aborted as it shut down: interrupted" "[[ \$(picuts) == interrupted ]]"
+printf '{"type":"message","timestamp":"%s","message":{"role":"assistant","stopReason":"aborted","content":[]}}\n' "$(ts '-2 minutes')" >>"$PIC"
+check "pi: aborted before the snapshot: nothing" "[[ \$(picuts) == - ]]"
+printf '{"type":"message","timestamp":"%s","message":{"role":"toolResult","toolCallId":"c1","content":[]}}\n' "$(ts '-30 seconds')" >>"$PIC"
+check "pi: a tool result with no answer after it: interrupted" "[[ \$(picuts) == interrupted ]]"
+printf '{"type":"message","timestamp":"%s","message":{"role":"assistant","stopReason":"toolUse","content":[]}}\n' "$(ts '-30 seconds')" >>"$PIC"
+check "pi: a tool call cut off: interrupted" "[[ \$(picuts) == interrupted ]]"
+mv -f "$PIC" "$PIC.moved"
+check "pi: no session file: nothing" "[[ \$(picuts) == - ]]"
 
 # What the restore then sends, as agent-say types it: into a session that has loaded (an agent
 # in its pane, its screen settled, a Claude Code's record saying idle), as tmux-revive, needing
