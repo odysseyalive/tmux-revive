@@ -431,6 +431,15 @@ pub mod tests {
             }
         }
         assert!(out.len() >= 10, "test/panel.sh's PIQ block");
+        // each with an extension's agent list between the bottom rule and the footer (test/panel.sh's pilist)
+        let list = ["↓ to select an agent", "  ● main", "  ○ coder  Fix the tests  waiting for the heavy queue      39s · ↓ 83.6k tokens", "  ○ coder  Write the docs  finished     11m 31s · ↓ 5.7M tokens", "552K (52.6%) • 328 tok/s      model • high", "i12: 1 open · 1 agent · 0 scripts"];
+        for (n, s) in out.clone() {
+            let ls: Vec<&str> = s.lines().collect();
+            if let Some(r) = ls.iter().rposition(|l| l.trim_start_matches(' ').starts_with('─')) {
+                let v: Vec<&str> = ls[..=r].iter().copied().chain(list.iter().copied()).collect();
+                out.push((format!("l-{}", n), v.join("\n")));
+            }
+        }
         out
     }
 

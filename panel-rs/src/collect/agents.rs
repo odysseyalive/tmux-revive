@@ -32,7 +32,50 @@ pub fn re_i(pat: &str) -> &'static Ere {
 }
 
 /// lines_state ARRAY -> LSTATE: asking / working / waiting, read off the bottom of a screen
+/// pi_cut ARRAY -> PCUT: the screen without an extension's list between Pi's bottom rule and
+/// its footer (under a Pi footer, in its last three lines, more than one line between it and
+/// the rule over it: one is its folder, and stays)
+pub fn pi_cut(l: &[Bytes]) -> Vec<Bytes> {
+    let blank = re("^[[:space:]]*$");
+    let rule = re("^[[:space:]]*─{3,}[[:space:]]*$");
+    let ctx = re(r"(^|[[:space:]])([0-9]{1,3}([.][0-9]+)?%|\?)/|\([0-9]{1,3}([.][0-9]+)?%\)");
+    let mut f: Option<usize> = None;
+    let mut n = 0;
+    for i in (0..l.len()).rev() {
+        if n >= 3 {
+            break;
+        }
+        if blank.is_match(&l[i]) {
+            continue;
+        }
+        n += 1;
+        if ctx.is_match(&l[i]) {
+            f = Some(i);
+            break;
+        }
+    }
+    let f = match f {
+        Some(f) if f > 0 => f,
+        _ => return l.to_vec(),
+    };
+    let (mut r, mut n) = (None, 0);
+    for i in (0..f).rev() {
+        if rule.is_match(&l[i]) {
+            r = Some(i);
+            break;
+        }
+        if !blank.is_match(&l[i]) {
+            n += 1;
+        }
+    }
+    match r {
+        Some(r) if n > 1 => l[..=r].iter().chain(l[f..].iter()).cloned().collect(),
+        _ => l.to_vec(),
+    }
+}
+
 pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
+    let l = &pi_cut(l)[..];
     let mut cnt = 0;
     let mut tail: Bytes = Vec::new();
     let mut prompt = false;
@@ -82,7 +125,7 @@ pub fn lines_state(l: &[Bytes]) -> &'static [u8] {
         if (2..=5).contains(&cnt) && re("^[[:space:]]*─{3,}[[:space:]]*$").is_match(s) {
             pi_rule = true;
         } else if pi_rule {
-            if pi_footer && !re("[Ee]nter to select|[Ee]scape/ctrl\\+c cancel").is_match(s) {
+            if pi_footer {
                 prompt = true;
             }
             pi_rule = false;
@@ -879,6 +922,51 @@ impl G {
             }
         }
         true
+    }
+
+    /// pi_work PID -> (PBG, PSRV): a Pi at its prompt with a subagent of its own running (pi with
+    /// --mode or -p/--print), or a script (bash, sh or zsh with -c and no input, as its bash tool
+    /// starts them; not its MCP servers, whose input is a pipe); PSRV: only scripts serving
+    pub fn pi_work(&mut self, pid: &[u8]) -> (bool, bool) {
+        let mut s = false;
+        let kids: Vec<Bytes> = self.t.children(pid).to_vec();
+        for p in kids {
+            let w = super::gather::words(self.t.args_of(&p));
+            let w0 = w.first().map(|a| a.rsplit(|&c| c == b'/').next().unwrap_or(b"").to_vec()).unwrap_or_default();
+            match w0.as_slice() {
+                b"pi" => {
+                    for a in &w[1..] {
+                        if a == b"--" {
+                            break;
+                        }
+                        if a == b"-p" || a == b"--print" || a.starts_with(b"--print=") || a == b"--mode" || a.starts_with(b"--mode=") {
+                            return (true, false);
+                        }
+                    }
+                }
+                b"bash" | b"sh" | b"zsh" => {
+                    if w.get(1).map(|a| a.as_slice()) != Some(b"-c") || !super::procs::stdin_null(&p) {
+                        continue;
+                    }
+                    self.listen_load();
+                    let mut t: std::collections::VecDeque<Bytes> = std::collections::VecDeque::from([p.clone()]);
+                    let mut n = false;
+                    while let Some(a) = t.pop_front() {
+                        if self.listens.contains(&a) {
+                            n = true;
+                            break;
+                        }
+                        t.extend(self.t.children(&a).iter().cloned());
+                    }
+                    if !n {
+                        return (true, false);
+                    }
+                    s = true;
+                }
+                _ => {}
+            }
+        }
+        (false, s)
     }
 
     /// claude_look PID -> CST (busy/idle/waiting or nothing), CBG, CSRV, CSU, CSA
@@ -1785,6 +1873,15 @@ impl G {
                     self.p.srv.insert(i, b"1".to_vec());
                 }
             }
+            if kind == b"pi" && st == b"waiting" {
+                let (bg, srv) = self.pi_work(&apid);
+                if bg {
+                    st = b"agents".to_vec();
+                }
+                if srv {
+                    self.p.srv.insert(i, b"1".to_vec());
+                }
+            }
             let tree = self.a_tree[j].clone();
             let pane = super::at(&self.p.id, i).to_vec();
             let ctx = self.ctx_left(&kind, &apid, &pane, &tree);
@@ -1889,6 +1986,10 @@ mod tests {
             "∷ Usage limit reached · set to continue automatically at 8:30pm\n────────────────────────────────────\n❯ \n────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 8:30pm\n    Continuing automatically at 8:30pm · esc to cancel · /usage-credits to continue now\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage\n\n  ● main\n  ◯ helper  waiting on 1 shell · First task · since 5:35 PM",
             "Would you like to proceed?\n──────────────────────────────────\n❯ \n──────────────────────────────────\n  ctx 45.3% · model",
             "x\n────────────────\n Pick?\n\n> 2. Pear\n\n Enter to submit • Esc to go back\n────────────────",
+            // an extension's list under Pi's editor: an idle Pi asking in its transcript, a working one with a long list
+            "Would you like to proceed? Do you want to run it?\n────────────────\n\n────────────────\n↓ to select an agent\n  ● main\n  ○ coder  Task  running\n  ○ coder  Docs  finished\n/tmp/pi\n250K (25.0%) • 10 tok/s  model • low",
+            "x\n── ⠸ Working ────────────\n\n────────────────\n↓ to select an agent\n  ● main\n  ○ a\n  ○ b\n  ○ c\n  ○ d\n  ○ e\n  ○ f\n  ○ g\n  ○ h\n  ○ i\n/tmp/pi\n0.3%/1.0M (auto)  model • high\ni12: 1 open · 9 agents",
+            "Press Enter to submit, or Esc to cancel. Enter to select • Esc to cancel\n\n────────────\n\n────────────\n/tmp/pi\n0.3%/1.0M (auto)  model\ni3: 1 open",
         ];
         // Pi 1.12's dialogs, captured (test/panel.sh's), and each with its status line gone
         let piq = crate::collect::gather::tests::piq_fixtures();
@@ -1901,6 +2002,53 @@ mod tests {
             let theirs = bash(&format!("{}\nmapfile -t L <<<\"$1\"; lines_state L; printf %s \"$LSTATE\"", f), &[c.as_bytes()]);
             let ours = lines_state(&sh::here(c.as_bytes()));
             assert_eq!(ours, theirs.as_slice(), "{:?}", c);
+        }
+    }
+
+    #[test]
+    fn pi_work_as_bash() {
+        use std::process::{Command, Stdio};
+        let mut kids = vec![
+            Command::new("bash").args(["-c", "sleep 30; :"]).stdin(Stdio::null()).spawn().unwrap(),
+            Command::new("sh").args(["-c", "sleep 30; :"]).stdin(Stdio::piped()).spawn().unwrap(),
+        ];
+        let (a, b) = (kids[0].id().to_string(), kids[1].id().to_string());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let f = format!("{}\n{}", bash_fn("listen_load"), bash_fn("pi_work"));
+        // (a listening pid or -, then each child's pid and args)
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["-", "9", "pi --mode rpc --agent-dir /x --session-id y"],
+            vec!["-", "9", "/usr/lib/pi-coding-agent/pi -p hi"],
+            vec!["-", "9", "pi --print=x"],
+            vec!["-", "9", "pi --mode=json"],
+            vec!["-", "9", "pi -- --mode"],
+            vec!["-", "9", "pi --session abc"],
+            vec!["-", &a, "bash -c sleep 30; :"],
+            vec!["-", &a, "/bin/zsh -c x"],
+            vec!["-", &b, "sh -c sleep 30; :"],
+            vec!["-", &a, "bash --noprofile --norc"],
+            vec!["-", &a, "bash -lc x"],
+            vec!["-", "9", "node /x/some-mcp/dist/index.js", &b, "sh -c x"],
+            vec![&a, &a, "bash -c npm run dev"],
+            vec![&a, &a, "bash -c npm run dev", "9", "pi --mode rpc"],
+            vec!["-"],
+        ];
+        for c in &cases {
+            let mut g = G::default();
+            g.listen_at = Some(g.gather_n);
+            if c[0] != "-" {
+                g.listens.insert(c[0].as_bytes().to_vec());
+            }
+            let rows: Vec<procs::Row> = c[1..].chunks(2).map(|p| procs::Row { pid: p[0].as_bytes().to_vec(), ppid: b"1".to_vec(), args: p[1].as_bytes().to_vec(), ..Default::default() }).collect();
+            g.t = procs::Table::from_rows(&rows);
+            let (bg, srv) = g.pi_work(b"1");
+            let args: Vec<&[u8]> = c.iter().map(|x| x.as_bytes()).collect();
+            let theirs = bash(&format!("{}\ndeclare -A PCHILD=() PARGS=() LISTENS=(); GATHER_N=1 LISTEN_AT=1\n[[ $1 != - ]] && LISTENS[$1]=1; shift\nwhile (($#)); do PCHILD[1]+=\"$1 \"; PARGS[$1]=$2; shift 2; done\npi_work 1; printf '%s %s' \"$PBG\" \"$PSRV\"", f), &args);
+            assert_eq!(format!("{} {}", bg as u8, srv as u8).as_bytes(), theirs.as_slice(), "{:?}", c);
+        }
+        for k in &mut kids {
+            let _ = k.kill();
+            let _ = k.wait();
         }
     }
 

@@ -1008,11 +1008,38 @@ i3: 1 open
 ────────────────────────────────────────────────────────────
 /tmp/pi
 0.0%/200k (auto)                                      model
+=== quote
+Press Enter to submit, or Esc to cancel. Enter to select • Esc to cancel
+
+────────────────────
+
+────────────────────
+/tmp/pi
+0.3%/1.0M (auto)  model
+i3: 1 open
 PIQ
 for f in qsel qlong qcon qinp qedi eq eq-type eqq eqq-type; do
 	check "Pi 1.12's $f dialog is asking" "[[ \$(pistate $T/piq-$f.txt) == asking ]]"
 done
 check "an idle Pi, an extension's status line under its footer, its transcript asking, is waiting" "[[ \$(pistate $T/piq-idle.txt) == waiting ]]"
+check "an idle Pi whose reply ends like a dialog's key hint (Enter to select • Esc to cancel) is waiting" "[[ \$(pistate $T/piq-quote.txt) == waiting ]]"
+# An extension's list of its agents between Pi's bottom rule and its footer (an extension draws
+# it under the editor or a dialog, as long as it likes): each screen the same with it.
+pilist() { { tac "$1" | awk '!r && /^ *─/ {r = 1} r' | tac
+	printf '%s\n' '↓ to select an agent' '  ● main' '  ○ coder  Fix the tests  waiting for the heavy queue      39s · ↓ 83.6k tokens' \
+		'  ○ coder  Write the docs  finished     11m 31s · ↓ 5.7M tokens' '552K (52.6%) • 328 tok/s      model • high' 'i12: 1 open · 1 agent · 0 scripts'; } >"$2"; }
+for f in qsel qlong qcon qinp qedi eq eq-type eqq eqq-type; do
+	pilist "$T/piq-$f.txt" "$T/piq-l-$f.txt"
+	check "Pi 1.12's $f dialog, an agent list under it, is asking" "[[ \$(pistate $T/piq-l-$f.txt) == asking ]]"
+done
+pilist "$T/piq-idle.txt" "$T/piq-l-idle.txt"
+pilist "$T/piq-quote.txt" "$T/piq-l-quote.txt"
+check "an idle Pi with an agent list, its transcript asking, or its reply ending like a key hint: waiting" "[[ \$(pistate $T/piq-l-idle.txt) == waiting && \$(pistate $T/piq-l-quote.txt) == waiting ]]"
+pil=('↓ to select an agent' '  ● main'); for k in 1 2 3 4 5 6 7 8 9; do pil+=("  ○ coder$k  Task $k  running     ${k}m · ↓ 1.${k}k tokens"); done
+printf '%s\n' 'Would you like to proceed? Do you want to run it?' "$(printf '─%.0s' {1..56})" '' "$(printf '─%.0s' {1..56})" "${pil[@]:0:4}" '/tmp/pi' '250K (25.0%) • 10 tok/s  model • low' >"$T/pi-idle-list.txt"
+printf '%s\n' 'x' '── ⠸ Working ────────────────────────────────────────────────────────' '' "$(printf '─%.0s' {1..56})" "${pil[@]}" '/tmp/pi' '0.3%/1.0M (auto)  model • high' 'i12: 1 open · 9 agents' >"$T/pi-work-list.txt"
+check "an idle Pi, its transcript asking would you like, a list under its editor: waiting" "[[ \$(pistate $T/pi-idle-list.txt) == waiting ]]"
+check "a Pi working, a long list under its editor: working" "[[ \$(pistate $T/pi-work-list.txt) == working ]]"
 printf '%s\n' 'Would you like to proceed?' "$(printf '─%.0s' {1..50})" '❯ ' "$(printf '─%.0s' {1..50})" '  ctx 45.3% · model' >"$T/piq-claude.txt"
 check "a Claude Code at its prompt, a percent in its status line, is still waiting" "[[ \$(pistate $T/piq-claude.txt) == waiting ]]"
 # piqs FILE: question_parts on it, each line "STYLE|LINE" (QBAND Q, B B, BWHT W...).
@@ -1033,6 +1060,8 @@ piqfree() { bash -c 'f=$1; shift; source <(sed -n "/^question_free() {/,/^}/p" "
 	for s; do mapfile -t QL <"$s"; question_free; printf "%s|%s|%s " "$QFREE" "$QFREEN" "$QON"; done' _ "$ROOT/scripts/panel.sh" "$@"; }
 printf '%s\n' "$(printf '─%.0s' {1..50})" ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' '   3. Type something.' '' ' Enter to select · Esc to cancel' >"$T/piq-cc.txt"
 check "a Pi dialog has no free-text choice for the panel: letters go to Pi as typed, Enter as it is" "[[ \$(piqfree $T/piq-eq.txt $T/piq-eq-type.txt $T/piq-eqq.txt $T/piq-qinp.txt $T/piq-qsel.txt) == '0||0 0||0 0||0 0||0 0||0 ' ]]"
+check "and the same with an agent list under the dialog" "[[ \$(piqfree $T/piq-cc.txt $T/piq-l-eq.txt $T/piq-l-eq-type.txt $T/piq-l-qinp.txt) == '1|3|0 0||0 0||0 0||0 ' ]]"
+check "a dialog with an agent list: its question yellow, its choice on the band, the list grey like a footer" "o=\$(piqs $T/piq-l-eq-type.txt) && grep -qxF 'QBW|> 3. Type something. ✎' <<<\"\$o\" && grep -qxF 'g|  ● main' <<<\"\$o\" && grep -qxF 'g|552K (52.6%) • 328 tok/s      model • high' <<<\"\$o\" && grep -qxF 'm|$pirule' <<<\"\$o\""
 check "and one a Claude Code question set is cleared by it; Claude Code's own still found" "[[ \$(piqfree $T/piq-cc.txt $T/piq-eq.txt $T/piq-cc.txt) == '1|3|0 0||0 1|3|0 ' ]]"
 tm new-window -d -t work -n pi -c "$piw" "env PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi -c 'cat $T/pi-idle.txt; sleep 300; :'"
 sleep 0.4
@@ -1061,6 +1090,46 @@ sleep 0.4
 tm select-pane -t "$piid" -T 'π - Pi fixture - piw'
 out=$(piframe)
 check "?/1.0M (not known yet): no figure, not the status line's 40%" "grep -q 'pi .* piw ' <<<\"\$out\" && ! grep -q 'pi .* 60% ║' <<<\"\$out\""
+# A Pi at its prompt with work of its own running is WORKING, and takes input: a subagent it
+# started (pi --mode rpc or json, pi -p), or a script its bash tool started (a shell run with -c
+# and no input). Its MCP servers don't count, one started through sh -c (its input a pipe) and
+# what runs under them neither. Stand-ins: perl naming itself, shells with or without input.
+printf '%s\n' "perl -e '\$0=\"pi --mode rpc --session-id kid\"; sleep 3011' &" >"$T/pikid-sub"
+printf '%s\n' "bash -c 'sleep 3011; :' </dev/null &" >"$T/pikid-sh"
+printf '%s\n' "perl -e '\$0=\"node /x/some-mcp/dist/index.js\"; sleep 3011' &" "sh -c 'bash -c \"sleep 3011; :\" </dev/null; :' < <(sleep 3011) &" >"$T/pikid-mcp"
+printf '%s\n' "perl -e '\$0=\"pi --mode json --session-id kid2\"; system(\"bash -c \\\"sleep 3011; :\\\" </dev/null\")' &" >"$T/pikid-nest"
+pikids() {
+	pkill -f 'session-id kid' 2>/dev/null; pkill -f '/x/some-mcp/' 2>/dev/null; pkill -f 'sleep 3011' 2>/dev/null
+	[[ -n ${1:-} ]] || return 0
+	tm respawn-pane -k -t "$piid" -c "$piw" "env PI_CODING_AGENT_SESSION_DIR=$T/pi-store $T/bin/pi -c 'cat $T/pi-idle.txt; . $T/pikid-$1; sleep 300; :'"
+	sleep 0.6
+	tm select-pane -t "$piid" -T 'π - Pi fixture - piw'
+	touch "$T/pi-store/2026-01-02T03-04-05-678Z_pi-fixture-id.jsonl"
+}
+pikids sub
+out=$(piframe)
+check "a Pi at its prompt with a subagent running: WORKING, its context left still shown" "grep -q 'pi *. WORKING  *piw .* 75% ║' <<<\"\$out\""
+pikids sh
+out=$(piframe)
+check "a Pi at its prompt with a script of its own running (a shell, -c, no input): WORKING" "grep -q 'pi *. WORKING  *piw ' <<<\"\$out\""
+pikids mcp
+out=$(piframe)
+check "only MCP servers under it, one through sh -c and a shell under that: WAITING ON YOU, not WORKING" "pgrep -f '/x/some-mcp/' >/dev/null && grep -q 'pi *◆ WAITING ON YOU *piw ' <<<\"\$out\""
+pikids nest
+out=$(piframe)
+check "a subagent running a script of its own: WORKING" "grep -q 'pi *. WORKING  *piw ' <<<\"\$out\""
+# A message it sent another session, not answered: WORKING while its subagent runs, then
+# WAITING ON AGENT once that has ended.
+pikids sub
+tm set-option -p -t "$piid" @agent pi-asks
+printf '## [pi-asks -> qa-work %s] #p1\nwhat now?\n\n' "$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)" >"$T/pi-mbox"
+pimframe() { tm run-shell "HOME=$H REVIVE_PANEL_SEL=$piid REVIVE_PANEL_PEEK=0 COLUMNS=160 LINES=60 REVIVE_DIR=$REVIVE_DIR AGENT_SAY_MAILBOX=$T/pi-mbox $PANEL --once" | plain; }
+out=$(pimframe)
+check "a message not answered, its subagent running: WORKING, not WAITING ON AGENT" "grep -q 'pi-asks .*pi *. WORKING ' <<<\"\$out\" && ! grep -q 'WAITING ON AGENT' <<<\"\$out\""
+pkill -f 'session-id kid'; sleep 0.3
+out=$(pimframe)
+check "the subagent ended: WAITING ON AGENT" "grep -q 'pi-asks .*pi *◆ WAITING ON AGENT' <<<\"\$out\""
+pikids
 tm kill-window -t work:pi
 
 # OpenCode (v2.4.6): a stand-in TUI (a copy of bash named opencode) showing screens captured

@@ -192,7 +192,7 @@ pub fn question_free(q: &mut Q) {
     // has none: letters go to its own text box, Enter as it is.
     {
         let (mut n, mut low) = (0, 0);
-        for l in q.ql.iter().rev() {
+        for l in crate::collect::agents::pi_cut(&q.ql).iter().rev() {
             if n >= 12 {
                 break;
             }

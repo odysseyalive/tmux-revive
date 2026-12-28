@@ -373,3 +373,14 @@ mod tests {
         assert_eq!(ps_escape(b"tab\there nl\nthere \xc3\xa9 \x7f \xff \xc2\x85 \xe2\x80\x8b end"), b"tab?here nl there \xc3\xa9 ? ? ?? \xe2\x80\x8b end".to_vec());
     }
 }
+
+/// `[[ /proc/PID/fd/0 -ef /dev/null ]]`: its input is /dev/null (false where it can't be read)
+pub fn stdin_null(pid: &[u8]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let f = [b"/proc/".as_slice(), pid, b"/fd/0"].concat();
+    let f = std::path::PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(f));
+    match (std::fs::metadata(f), std::fs::metadata("/dev/null")) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}

@@ -1323,6 +1323,42 @@ claude_look() { # claude_look PID -> CST: its record's status (busy/idle/waiting
 	((m && NOW - m <= BG_SECS)) && CBG=1 CSRV=0
 	return 0
 }
+# A Pi at its prompt works on all the same while a subagent it started runs (pi with --mode or
+# -p/--print: one exists only while it runs), or a script: a shell (bash, sh, zsh) run with -c
+# and no input, as Pi's bash tool starts them. Its MCP servers don't count, though one starts
+# through sh -c: Pi talks to them through their input. Only its own children (what runs under
+# them is theirs), and a script that left it (setsid, nohup) isn't under it any more. Where
+# its input can't be read (no /proc, another user's), a script doesn't count.
+# pi_work PID -> PBG=1: such work runs; PSRV=1: what runs is only scripts serving (bg_serving's).
+pi_work() {
+	local p a s=0 n
+	local -a w=() t=()
+	PBG=0 PSRV=0
+	# shellcheck disable=SC2086
+	for p in ${PCHILD[$1]:-}; do
+		read -ra w <<<"${PARGS[$p]:-}"
+		case ${w[0]##*/} in
+		pi)
+			for a in ${w[@]+"${w[@]:1}"}; do
+				case $a in --) break ;; -p | --print | --print=* | --mode | --mode=*) PBG=1; return 0 ;; esac
+			done ;;
+		bash | sh | zsh)
+			[[ ${w[1]:-} == -c && /proc/$p/fd/0 -ef /dev/null ]] || continue
+			listen_load
+			t=("$p") n=0
+			while ((${#t[@]})); do
+				a=${t[0]} t=(${t[@]+"${t[@]:1}"})
+				[[ -n ${LISTENS[$a]:-} ]] && { n=1; break; }
+				# shellcheck disable=SC2206
+				[[ -n ${PCHILD[$a]:-} ]] && t+=(${PCHILD[$a]})
+			done
+			((n)) || { PBG=1; return 0; }
+			s=1 ;;
+		esac
+	done
+	((s)) && PSRV=1
+	return 0
+}
 
 # ------------------------------------------------------------------ waiting on you
 # How long each pane has waited on you, and who started the turn that ended there: you (u), or
@@ -2022,6 +2058,22 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 	local -a _LS_L=(${!_ls_r+"${!_ls_r}"})
 	local n=0 i tail="" prompt=0 pi_rule=0 pi_footer=0 pi_low=0 pi_dlg=0
 	local hint='[Ee]nter( to)? (select|submit|confirm) .*[Ee]sc'
+	local f=-1 foot='(^|[[:space:]])([0-9]{1,3}([.][0-9]+)?%|\?)/|\([0-9]{1,3}([.][0-9]+)?%\)'
+	# An extension can draw a list of its own (its agents, say) between Pi's bottom rule and its
+	# footer, as long as it likes: under a Pi footer (its context use, in its last three lines),
+	# more than one line between it and the rule over it is that list, and is passed over (one
+	# line is its folder, and stays).
+	for ((i = ${#_LS_L[@]} - 1; i >= 0 && n < 3; i--)); do
+		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] && continue
+		((n++))
+		[[ ${_LS_L[i]} =~ $foot ]] && { f=$i; break; }
+	done
+	n=0
+	for ((i = f - 1; f > 0 && i >= 0; i--)); do
+		[[ ${_LS_L[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]] && { ((n > 1)) && _LS_L=(${_LS_L[@]+"${_LS_L[@]:0:i+1}"} ${_LS_L[@]+"${_LS_L[@]:f}"}); break; }
+		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] || ((n++))
+	done
+	n=0
 	for ((i = ${#_LS_L[@]} - 1; i >= 0 && n < 12; i--)); do
 		[[ ${_LS_L[i]} =~ ^[[:space:]]*$ ]] && continue
 		((n++))
@@ -2048,7 +2100,7 @@ lines_state() { # lines_state ARRAY -> LSTATE: the same, for a screen already re
 		if ((n >= 2 && n <= 5)) && [[ ${_LS_L[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then
 			pi_rule=1
 		elif ((pi_rule)); then
-			((pi_footer)) && ! [[ ${_LS_L[i]} =~ [Ee]nter\ to\ select|[Ee]scape/ctrl\+c\ cancel ]] && prompt=1
+			((pi_footer)) && prompt=1
 			pi_rule=0
 		fi
 	done
@@ -2218,6 +2270,12 @@ agents_look() {
 			claude_look "$apid"
 			case $CST in busy) st=working ;; "") A_LOAD[i]=$apid ;; *) st=waiting; ((CBG)) && st=agents ;; esac
 			[[ $st == waiting ]] && ((CSRV)) && P_SRV[i]=1
+		fi
+		# Pi at its prompt with a subagent or a script of its own running: working, the same.
+		if [[ $kind == pi && $st == waiting ]]; then
+			pi_work "$apid"
+			((PBG)) && st=agents
+			((PSRV)) && P_SRV[i]=1
 		fi
 		# shellcheck disable=SC2086
 		ctx_left "$kind" "$apid" "${P_ID[i]}" ${A_TREE[j]}
@@ -5024,12 +5082,29 @@ question_free() {
 	local i cur="" ph="" chat="" nums=" " last="" sub=0 ask=0 n=0 low=0
 	# A Pi dialog (its key hint the first line over the bottom rule, as lines_state finds it)
 	# has none: letters go to its own text box, Enter as it is.
-	for ((i = ${#QL[@]} - 1; i >= 0 && n < 12; i--)); do
-		[[ ${QL[i]} =~ ^[[:space:]]*$ ]] && continue
+	local -a ql=(${QL[@]+"${QL[@]}"})
+	local f=-1 foot='(^|[[:space:]])([0-9]{1,3}([.][0-9]+)?%|\?)/|\([0-9]{1,3}([.][0-9]+)?%\)'
+	# An extension can draw a list of its own (its agents, say) between Pi's bottom rule and its
+	# footer, as long as it likes: under a Pi footer (its context use, in its last three lines),
+	# more than one line between it and the rule over it is that list, and is passed over (one
+	# line is its folder, and stays).
+	for ((i = ${#ql[@]} - 1; i >= 0 && n < 3; i--)); do
+		[[ ${ql[i]} =~ ^[[:space:]]*$ ]] && continue
 		((n++))
-		if ((!low && n <= 6)) && [[ ${QL[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then low=$n
+		[[ ${ql[i]} =~ $foot ]] && { f=$i; break; }
+	done
+	n=0
+	for ((i = f - 1; f > 0 && i >= 0; i--)); do
+		[[ ${ql[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]] && { ((n > 1)) && ql=(${ql[@]+"${ql[@]:0:i+1}"} ${ql[@]+"${ql[@]:f}"}); break; }
+		[[ ${ql[i]} =~ ^[[:space:]]*$ ]] || ((n++))
+	done
+	n=0
+	for ((i = ${#ql[@]} - 1; i >= 0 && n < 12; i--)); do
+		[[ ${ql[i]} =~ ^[[:space:]]*$ ]] && continue
+		((n++))
+		if ((!low && n <= 6)) && [[ ${ql[i]} =~ ^[[:space:]]*─{3,}[[:space:]]*$ ]]; then low=$n
 		elif ((low)); then
-			[[ ${QL[i]} =~ [Ee]nter(\ to)?\ (select|submit|confirm)\ .*[Ee]sc ]] && { QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QCUR="" QFTXT=""; return 0; }
+			[[ ${ql[i]} =~ [Ee]nter(\ to)?\ (select|submit|confirm)\ .*[Ee]sc ]] && { QFREE=0 QFREEN="" QON=0 QEMPTY=0 QHAS=0 QCUR="" QFTXT=""; return 0; }
 			break
 		fi
 	done
