@@ -767,9 +767,7 @@ agent_idle() { # agent_idle PANE KIND PID PREVIOUS-SCREEN -> prints the screen; 
 	# Pi's transcript often ends in a question of its own; its work border and dialogs are the
 	# only things that mean it is not at an empty prompt.
 	if [[ $2 == pi ]]; then
-		! grep -v '^[[:space:]]*$' <<<"$screen" | tail -n 15 | grep -qiE \
-			'^[[:space:]]*─+.*[[:space:]]Working[[:space:]].*─+|escape/ctrl\+c cancel' &&
-			! pi_dialog "$screen"
+		! pi_shows_busy "$screen"
 		return
 	fi
 	! grep -v '^[[:space:]]*$' <<<"$screen" | tail -n 15 | grep -qiE \
@@ -800,35 +798,46 @@ opencode_busy() {
 		'esc interrupt|allow (once|always)|enter (submit|confirm|select|choose|toggle|edit|done|continue|open link)[^[:alnum:]]{1,8}esc (dismiss|close|cancel)'
 }
 
-# pi_busy PANE: does Pi show it is working (its border "── ⠸ Working ──"), or a dialog open
-# (its footer "escape/ctrl+c cancel", as on the trust and model pickers, or pi_dialog's)?
+# pi_busy PANE: does Pi show it is working, or a dialog open (pi_shows_busy)?
 pi_busy() {
 	local screen
 	screen="$(tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
-	grep -v '^[[:space:]]*$' <<<"$screen" | tail -n 15 | grep -qiE \
+	pi_shows_busy "$screen"
+}
+# pi_shows_busy SCREEN: does Pi show it is working (its border "── ⠸ Working ──"), or a dialog
+# open (its footer "escape/ctrl+c cancel", as on the trust and model pickers, or pi_dialog's)?
+# Read in the last 15 lines down to its bottom rule (pi_above), so that a long list an
+# extension draws under it can't push them out of sight.
+pi_shows_busy() {
+	pi_above "$1" | tail -n 15 | grep -qiE \
 		'^[[:space:]]*─+.*[[:space:]]Working[[:space:]].*─+|escape/ctrl\+c cancel' ||
-		pi_dialog "$screen"
+		pi_dialog "$1"
+}
+# pi_above SCREEN: its non-blank lines down to Pi's bottom rule, the lowest line of only ─ (the
+# whole screen with none), leaving out what is drawn under it: the footer, and an extension's
+# own lines there, like a list of its agents, which can be any length.
+pi_above() {
+	local -a rows=()
+	local i
+	mapfile -t rows <<<"$1"
+	for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
+		[[ ${rows[i]} =~ ^[[:space:]]*(─){3,}[[:space:]]*$ ]] && break
+	done
+	((i >= 0)) || i=$((${#rows[@]} - 1))
+	printf '%s\n' ${rows[@]+"${rows[@]:0:i+1}"} | grep -v '^[[:space:]]*$' || true
 }
 # pi_dialog SCREEN: does Pi show a dialog of an extension's, with a key hint like those of Pi's
 # example question tools ("Enter to select • Esc to cancel", "Enter to submit • Esc to go back",
 # "↑↓ select • Enter confirm • Esc cancel")?
-# Only as the first line over the bottom rule, with Pi's footer under that rule (path, stats,
-# a status line), as the panel reads it: higher up, it is a reply quoting those words.
+# Only as the first line over the bottom rule, as the panel reads it: higher up, it is a reply
+# quoting those words. Whatever is under that rule (the footer, an extension's list of its
+# agents) doesn't matter.
 pi_dialog() {
 	local -a rows=()
-	local i n=0 low=0 hint='[Ee]nter( to)? (select|submit|confirm) .*[Ee]sc'
-	mapfile -t rows <<<"$1"
-	for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
-		[[ ${rows[i]} =~ ^[[:space:]]*$ ]] && continue
-		((++n))
-		if ((low)); then
-			[[ ${rows[i]} =~ $hint ]]
-			return
-		fi
-		((n <= 6)) || return 1
-		[[ ${rows[i]} =~ ^[[:space:]]*(─){3,}[[:space:]]*$ ]] && low=1
-	done
-	return 1
+	local n hint='[Ee]nter( to)? (select|submit|confirm) .*[Ee]sc'
+	mapfile -t rows < <(pi_above "$1")
+	n=${#rows[@]}
+	((n >= 2)) && [[ ${rows[n - 1]} =~ ^[[:space:]]*(─){3,}[[:space:]]*$ && ${rows[n - 2]} =~ $hint ]]
 }
 
 # claude_status PID: what this Claude Code's record says it is doing (idle, busy, waiting), or

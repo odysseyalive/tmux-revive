@@ -911,8 +911,8 @@ printf '%s\n' ' ←  □ Fruit   □ Color   ✓ Submit  →' '' ' Pick a fruit?
 printf '%s\n' ' Pick a fruit?' '' '> 3. Type something. ✎' '' ' Your answer:' "$pibox" '' "$pibox" '' ' Enter to submit • Esc to cancel' '' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' 'i3: 1 open' >"$T/pi-q3.txt"
 printf '\033[7;2H' >>"$T/pi-q3.txt"
 # A stand-in Pi that shows a dialog (if given one) until told to close it, logging any line
-# typed meanwhile as "dialog LINE", then sits at its prompt, its last reply quoting those key
-# hints, and logs each line sent to it as "sent LINE".
+# typed meanwhile as "dialog LINE", then sits at its prompt (the screen given third, else its
+# last reply quoting those key hints), and logs each line sent to it as "sent LINE".
 cat >"$T/bin/pidlg" <<PIBIN
 #!$T/abin/pi
 if [[ -n \$1 ]]; then
@@ -920,8 +920,10 @@ if [[ -n \$1 ]]; then
 	until [[ -e \$2.closed ]]; do IFS= read -r -t 0.2 line && echo "dialog \$line" >>"\$2"; done
 fi
 clear
-printf '%s\n' 'Done. In the form: ↑↓ navigate • Enter to select • Esc to cancel.' 'Type your answer, then press Enter to submit, Esc to cancel.' '' '$pirule' '' '$pirule' '/tmp/pi' '12K (1.2%) • model • low' 'i3: 1 open'
-printf '\033[5;1H'
+if [[ -n \${3:-} ]]; then cat "\$3"; else
+	printf '%s\n' 'Done. In the form: ↑↓ navigate • Enter to select • Esc to cancel.' 'Type your answer, then press Enter to submit, Esc to cancel.' '' '$pirule' '' '$pirule' '/tmp/pi' '12K (1.2%) • model • low' 'i3: 1 open'
+	printf '\033[5;1H'
+fi
 while IFS= read -r line; do echo "sent \$line" >>"\$2"; done
 PIBIN
 chmod +x "$T/bin/pidlg"
@@ -950,12 +952,76 @@ check "and is sent once the question closes, not into it" "pigot 'after the ques
 check "Pi at its prompt, its reply quoting those key hints, is idle" "piidle $PQI && ! bash -c 'source \"\$1\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PQI"
 out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-qi "past the quoted hints" 2>&1)
 check "and a message for it is sent at once, not queued ($out)" "[[ \$out != *queued* ]] && pigot 'past the quoted hints' $T/pi-qi.log && [[ \$(cat $T/pi-qi.log) == 'sent '*'past the quoted hints'* ]]"
+# An extension can draw a list of its agents under the bottom rule, over the footer, as long as
+# it likes. Pi's dialogs, its Working border and a draft must still be seen over it, and a Pi at
+# its prompt over it still takes a message. withlist FILE N: FILE's screen down to its last rule,
+# then such a list of N rows and the footer under it.
+withlist() {
+	local -a l=()
+	local i r=-1
+	mapfile -t l <"$1"
+	for ((i = 0; i < ${#l[@]}; i++)); do [[ ${l[i]} =~ ^(─)+$ ]] && r=$i; done
+	for ((i = 0; i <= r; i++)); do printf '%s\n' "${l[i]}"; done
+	printf '%s\n' '↓ to select an agent' '  ● main' '  ○ coder  Fix the tests  waiting for the heavy queue      39s · ↓ 83.6k tokens' '  ○ coder  Write the docs  finished     11m 31s · ↓ 5.7M tokens'
+	for ((i = 5; i <= $2; i++)); do printf '  ○ helper%d  Task %d  running a script      %ds · ↓ 1.%dk tokens\n' "$i" "$i" "$i" "$i"; done
+	printf '%s\n' '552K (52.6%) • 328 tok/s      model • high' 'i12: 1 open · 1 agent · 0 scripts'
+}
+printf '%s\n' ' Which fruit should I use for the demo?' '   Apple' ' → Banana' '   Type something...' ' ↑↓ navigate  enter select  escape/ctrl+c cancel' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' >"$T/pi-sel.txt"
+printf '%s\n' ' Pick a fruit?' '' '> 1. Apple' '  2. Pear' '' ' Enter to select • Esc to cancel' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' >"$T/pi-eq.txt"
+printf '%s\n' ' Pick a fruit?' ' Your answer:' "$pibox" '' "$pibox" ' Enter to submit • Esc to cancel' "$pirule" '/tmp/pi' '0.0%/0 (auto)  model' >"$T/pi-tb.txt"
+printf '%s\n' 'Done. In the form: ↑↓ navigate • Enter to select • Esc to cancel.' '' "$pirule" '' "$pirule" '/tmp/pi' '12K (1.2%) • model • low' >"$T/pi-quote.txt"
+printf '%s\n' 'Would you like to proceed? Do you want to run it?' '' "$pirule" '' "$pirule" '/tmp/pi' '12K (1.2%) • model • low' >"$T/pi-idle0.txt"
+pilisted() { # pilisted WANT SCREEN...: pi_busy reads each screen, with a list of 0, 4 and 16 rows under it, as WANT (busy or idle)
+	local f n got bad=""
+	for f in "${@:2}"; do
+		for n in 0 4 16; do
+			if ((n)); then got=$(withlist "$f" "$n"); else got=$(cat "$f"); fi
+			PI_SCREEN=$got bash -c 'source "$1" && tmux() { printf "%s\n" "$PI_SCREEN"; } && pi_busy x' _ "$ROOT/bin/agent-say" && got=busy || got=idle
+			[[ $got == "$1" ]] || bad+=" ${f##*/}+$n:$got"
+		done
+	done
+	[[ -z $bad ]] || { echo "$bad"; return 1; }
+}
+check "with a list of an extension's agents under the bottom rule, short or long, Pi's dialogs and Working border still count as busy" "pilisted busy $T/pi-q1.txt $T/pi-q2.txt $T/pi-q3.txt $T/pi-sel.txt $T/pi-eq.txt $T/pi-tb.txt $T/pi-work.txt $T/pi-trust.txt"
+check "and Pi at its prompt with such a list, its reply quoting key hints or not, does not" "pilisted idle $T/pi-quote.txt $T/pi-idle0.txt"
+{ withlist "$T/pi-quote.txt" 4; printf '\033[4;1H'; } >"$T/pi-lidle.txt"
+{ withlist "$T/pi-quote.txt" 14; printf '\033[4;1H'; } >"$T/pi-llidle.txt"
+{ withlist "$T/pi-q1.txt" 4; printf '\033[9;2H'; } >"$T/pi-lq1.txt"
+withlist "$T/pi-sel.txt" 14 >"$T/pi-llsel.txt"
+{ withlist "$T/pi-tb.txt" 14; printf '\033[4;2H'; } >"$T/pi-lltb.txt"
+withlist "$T/pi-work.txt" 14 >"$T/pi-llwork.txt"
+{ withlist "$T/pi-draft.txt" 4; printf '\033[4;13H'; } >"$T/pi-ldraft.txt"
+PLI=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/bin/pidlg '' $T/pi-li.log $T/pi-lidle.txt")
+PLD=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/bin/pidlg $T/pi-lq1.txt $T/pi-ld.log $T/pi-lidle.txt")
+PLL=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-llidle.txt; sleep 600; :'")
+PLS=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-llsel.txt; sleep 600; :'")
+PLE=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-lltb.txt; sleep 600; :'")
+PLW=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-llwork.txt; sleep 600; :'")
+PLR=$(tmux new-window -d -P -F '#{pane_id}' -t s: -c "$T" "$T/abin/pi -c 'cat $T/pi-ldraft.txt; sleep 600; :'")
+panes PLI PLD PLL PLS PLE PLW PLR
+sleep 0.5
+tmux set-option -p -t "$PLI" @agent pi-li
+tmux set-option -p -t "$PLD" @agent pi-ld
+tmux set-option -p -t "$PLR" @agent pi-lr
+check "Pi's empty editor over a list of its agents is empty, and Pi idle; over a long list too" "bash -c 'source \"\$1\" && input_empty \"\$2\" && input_empty \"\$3\" && ! pi_busy \"\$2\" && ! pi_busy \"\$3\"' _ $ROOT/bin/agent-say $PLI $PLL && piidle $PLI && piidle $PLL"
+check "over a long list, Pi's own picker (escape/ctrl+c cancel), a question tool's text box (Enter to submit • Esc to cancel) and its Working border count as busy" "bash -c 'source \"\$1\" && pi_busy \"\$2\" && pi_busy \"\$3\" && pi_busy \"\$4\"' _ $ROOT/bin/agent-say $PLS $PLE $PLW && ! piidle $PLS && ! piidle $PLE"
+check "a draft in Pi's editor over the list is not empty" "! bash -c 'source \"\$1\" && input_empty \"\$2\"' _ $ROOT/bin/agent-say $PLR"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-lr "not on the listed draft" 2>&1)
+check "and a message for it is held back, then queued ($out)" "[[ \$out == *'someone is typing'*'queued'* ]] && ! seen $PLR 'not on the listed draft'"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-li "past the list" 2>&1)
+check "a message for Pi at its prompt over a list of its agents is sent at once ($out)" "[[ \$out != *queued* ]] && pigot 'past the list' $T/pi-li.log && [[ \$(cat $T/pi-li.log) == 'sent '*'past the list'* ]]"
+check "Pi with a question's text box open over the list, its box empty, is not idle" "bash -c 'source \"\$1\" && input_empty \"\$2\" && pi_busy \"\$2\"' _ $ROOT/bin/agent-say $PLD && ! piidle $PLD"
+out=$(AGENT_SAY_TYPING_WAIT=1 AGENT_SAY_PANE=$A say pi-ld "after the listed question" 2>&1)
+sleep 3
+check "a message for Pi with a question open over the list waits in the queue ($out)" "[[ \$out == *'is working'*'queued'* ]] && [[ ! -s $T/pi-ld.log ]]"
+touch "$T/pi-ld.log.closed"
+check "and is sent once the question closes, once, not into it" "pigot 'after the listed question' $T/pi-ld.log && [[ \$(grep -c . $T/pi-ld.log) == 1 && \$(cat $T/pi-ld.log) == 'sent '*'after the listed question'* ]]"
 pilines() { bash -c 'eval "$(grep -E "^(Q_RE|W_RE)=" "$1")"; source <(sed -n "/^lines_state() {/,/^}/p" "$1"); mapfile -t SL <"$2"; lines_state SL; echo "$LSTATE"' _ "$ROOT/scripts/panel.sh" "$1"; }
 printf '%s\n' 'Would you like to proceed? Do you want to run it?' '────────────────────────────────────────────────────────' '' '────────────────────────────────────────────────────────' '/tmp/pi' '12K (1.2%) • model • low' >"$T/pi-idle.txt"
 check "panel lines_state: Pi at its prompt (transcript asking a question) is waiting, not asking" "[[ \$(pilines $T/pi-idle.txt) == waiting ]]"
 check "panel lines_state: Pi's Working border is working" "[[ \$(pilines $T/pi-work.txt) == working ]]"
 check "panel lines_state: Pi's trust dialog is asking" "[[ \$(pilines $T/pi-trust.txt) == asking ]]"
-for p in PI PIB PIDR PIT PQ1 PQ2 PQ3 PQD PQI; do tmux kill-pane -t "${!p}"; done
+for p in PI PIB PIDR PIT PQ1 PQ2 PQ3 PQD PQI PLI PLD PLL PLS PLE PLW PLR; do tmux kill-pane -t "${!p}"; done
 
 echo "a link to a machine you ssh into"
 # A second private tmux server stands in for the machine you ssh into, and a fake ssh runs
